@@ -18,7 +18,6 @@
 //! Factory for `Word2VecSynonymFilter`, ported from
 //! `org.apache.lucene.analysis.synonym.word2vec.Word2VecSynonymFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::java_fmt::float_to_string;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
@@ -74,7 +74,7 @@ impl Word2VecSynonymFilterFactory {
     /// `IllegalArgumentException` for a missing `model`, an unsupported
     /// `format`, a leftover argument, a `minAcceptedSimilarity` outside `(0,
     /// 1]` and a `maxSynonymsPerTerm` below 1, with Java's messages.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let max_synonyms_per_term = AbstractAnalysisFactory::get_int(
             args,
@@ -156,7 +156,7 @@ impl Word2VecSynonymFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

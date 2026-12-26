@@ -1,7 +1,7 @@
 //! The flush of a segment that holds document blocks and carries an index
 //! sort.
 //!
-//! Pins rmp #268 against Apache Lucene Core 10.5.0: with a parent field
+//! Pins rmp #268 against Apache Lucene Core 10.6.1: with a parent field
 //! declared (`IndexWriterConfig.setParentField`), `IndexingChain.maybeSortSegment`
 //! (`IndexingChain.java:248-296`) wraps every comparator so that it compares
 //! the parent (last) document of each block, which keeps every block
@@ -16,7 +16,7 @@
 //! # Where the expected bytes come from
 //!
 //! `SortedBlocksFlushFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar SortedBlocksFlushFixture.java <dir>`)
+//! (`java -cp lucene-core-10.6.1.jar SortedBlocksFlushFixture.java <dir>`)
 //! writes the same blocks with a real `IndexWriter` and commits one segment.
 //! Every file but the `.si` (whose diagnostics name the JVM) is compared with
 //! Lucene's after Lucene's segment id is replaced by Rucene's; the footer
@@ -139,15 +139,7 @@ struct JavaSegment {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn java_flush() -> JavaSegment {

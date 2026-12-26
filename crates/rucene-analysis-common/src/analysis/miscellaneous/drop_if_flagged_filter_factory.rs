@@ -17,7 +17,6 @@
 //! Factory for `DropIfFlaggedFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.DropIfFlaggedFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::drop_if_flagged_filter::new_drop_if_flagged_filter;
 
@@ -69,7 +69,7 @@ impl DropIfFlaggedFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and what an unparsable `dropFlags` raises.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let drop_flags = AbstractAnalysisFactory::get_int(args, "dropFlags", 2)?;
         Ok(Self { base, drop_flags })
@@ -104,7 +104,7 @@ impl DropIfFlaggedFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

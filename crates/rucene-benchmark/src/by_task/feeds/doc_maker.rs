@@ -85,6 +85,19 @@ impl DocField {
         }
     }
 
+    /// Whether `field`, an entry of a document, is this field object.
+    fn is_entry(&self, field: &Arc<dyn IndexableField>) -> bool {
+        let entry = Arc::as_ptr(field);
+        match self {
+            DocField::Field(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+            DocField::String(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+            DocField::Int(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+            DocField::Long(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+            DocField::Float(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+            DocField::Double(f) => std::ptr::addr_eq(Arc::as_ptr(f), entry),
+        }
+    }
+
     fn setters(&self) -> &dyn FieldValueSetters {
         match self {
             DocField::Field(f) => &**f,
@@ -147,29 +160,93 @@ pub enum NumericType {
     Double,
 }
 
-/// FNV-1a over the bytes of a field name, the hasher of [`DocState`]'s maps.
+/// `doc.clear()` and the `doc.add(field)` calls of `createDocument` on the
+/// reused document.
+///
+/// PERF: Java clears a list of references and adds the same reused field
+/// objects again. Doing so on shared handles takes two locked reference
+/// counts per field; an entry that already is the field to add is kept
+/// instead, so a document with the fields of the one before costs none
+/// (rmp #786).
+struct DocFields<'a> {
+    doc: &'a mut Document,
+    /// The number of fields added since `doc.clear()`; the entries from here
+    /// on are those of the previous document.
+    added: usize,
+}
+
+impl<'a> DocFields<'a> {
+    /// `doc.clear()`.
+    fn clear(doc: &'a mut Document) -> Self {
+        DocFields { doc, added: 0 }
+    }
+
+    /// `doc.add(field)`.
+    fn add(&mut self, field: &DocField) {
+        let kept = self
+            .doc
+            .get_fields()
+            .get(self.added)
+            .is_some_and(|entry| field.is_entry(entry));
+        if !kept {
+            self.drop_previous();
+            self.doc.add_shared(field.indexable());
+        }
+        self.added += 1;
+    }
+
+    /// Drops the entries of the previous document that no `add` kept.
+    fn drop_previous(&mut self) {
+        if self.doc.get_fields().len() > self.added {
+            let mut doc = Document::new();
+            for field in &self.doc.get_fields()[..self.added] {
+                doc.add_shared(Arc::clone(field));
+            }
+            *self.doc = doc;
+        }
+    }
+}
+
+/// A multiply-rotate hash over the words of a field name, the hasher of
+/// [`DocState`]'s maps.
 ///
 /// PERF: Java's `HashMap<String, Field>` hashes with the name's cached
 /// `String.hashCode`, so the per-document lookups of the constant field
 /// names cost no hashing; std's default SipHash costs ~7 % of `createDocument`
-/// here. The maps are never iterated, so the hasher changes no behaviour.
+/// here, and a byte-wise hash two multiplications per four characters more
+/// than this one. The maps are never iterated, so the hasher changes no
+/// behaviour.
+#[derive(Default)]
 struct FieldNameHasher(u64);
 
-impl Default for FieldNameHasher {
-    fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
+impl FieldNameHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(26) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 }
 
 impl Hasher for FieldNameHasher {
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        let mut rest = bytes;
+        while let Some((word, tail)) = rest.split_first_chunk::<8>() {
+            self.add(u64::from_le_bytes(*word));
+            rest = tail;
+        }
+        if let Some((word, tail)) = rest.split_first_chunk::<4>() {
+            self.add(u64::from(u32::from_le_bytes(*word)));
+            rest = tail;
+        }
+        for &b in rest {
+            self.add(u64::from(b));
         }
     }
 
+    /// The `0xff` that ends the hash of a `str`: it keeps the names of a
+    /// composite key apart, which these maps do not have.
+    fn write_u8(&mut self, _byte: u8) {}
+
     fn finish(&self) -> u64 {
-        self.0
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -184,13 +261,21 @@ pub struct DocState {
     numeric_fields: Option<FieldMap>,
     reuse_fields: bool,
     /// `doc`.
-    pub(crate) doc: Option<Document>,
+    ///
+    /// The object `makeDocument` returns, shared with the caller as Java
+    /// shares it. A caller that still holds the previous document when the
+    /// next one is made keeps it as it is, and this state starts a new one.
+    pub(crate) doc: Option<Arc<Document>>,
     /// `docData`.
     pub doc_data: DocData,
     /// The doc maker's settings as of the `setConfig` this state belongs to
     /// (see [`DocMaker::get_doc_state`]); `None` for a state not made by a
     /// doc maker.
     settings: Option<DocSettings>,
+    /// The thread's `dateParsers` value: Java keeps it in a thread-local of
+    /// its own, which `setConfig` does not reset, so a renewed state takes it
+    /// over from the one it replaces.
+    date_util: Option<DateUtil>,
 }
 
 /// The fields of `DocMaker` that `makeDocument` and `createDocument` read,
@@ -281,9 +366,10 @@ impl DocState {
                 fields: Some(fields),
                 numeric_fields: Some(numeric_fields),
                 reuse_fields,
-                doc: Some(Document::new()),
+                doc: Some(Arc::new(Document::new())),
                 doc_data: DocData::new(),
                 settings: None,
+                date_util: None,
             })
         } else {
             Ok(DocState {
@@ -293,6 +379,7 @@ impl DocState {
                 doc: None,
                 doc_data: DocData::new(),
                 settings: None,
+                date_util: None,
             })
         }
     }
@@ -330,7 +417,7 @@ impl DocState {
     /// reused field from the map rather than cloning its handle.
     ///
     /// PERF: the caller adds the field to the document through
-    /// [`DocField::indexable`], which takes the one reference the document
+    /// [`DocFields::add`], which takes the one reference the document
     /// needs; the clone `get_field` returns was a second, port-only
     /// reference count round trip per field and document (rmp #679).
     fn with_field<R>(
@@ -492,7 +579,8 @@ struct Settings {
 ///   performance of IndexWriter.updateDocument.
 ///
 /// A doc maker is shared by every thread of a run; its per-thread state
-/// (`leftovr`, `docState`, `dateParsers`) is thread-local, as in Java.
+/// (`leftovr`, `docState`, `dateParsers`) is thread-local, as in Java
+/// (`dateParsers` as a part of the `docState` value).
 pub struct DocMaker {
     settings: Mutex<Settings>,
     /// `docState`. Java replaces the thread-local in `setConfig` "to reset
@@ -506,7 +594,6 @@ pub struct DocMaker {
     /// `leftovr`: leftovers are thread local, because it is unsafe to share
     /// residues between threads.
     leftovr: ThreadLocal<LeftOver>,
-    date_parsers: ThreadLocal<DateUtil>,
     num_docs_created: AtomicI32,
 }
 
@@ -551,7 +638,6 @@ impl DocMaker {
             doc_state: ThreadLocal::new(),
             generation: AtomicU64::new(0),
             leftovr: ThreadLocal::new(),
-            date_parsers: ThreadLocal::new(),
             num_docs_created: AtomicI32::new(0),
         }
     }
@@ -585,7 +671,7 @@ impl DocMaker {
         doc_data: &mut DocData,
         size: i32,
         cnt: i32,
-    ) -> Result<Document> {
+    ) -> Result<Arc<Document>> {
         // PERF (F14-2): the settings are the copy the thread's state holds.
         let settings = ds
             .settings
@@ -605,7 +691,7 @@ impl DocMaker {
         doc_data: &mut DocData,
         mut size: i32,
         cnt: i32,
-    ) -> Result<Document> {
+    ) -> Result<Arc<Document>> {
         let DocSettings {
             val_type,
             body_val_type,
@@ -616,12 +702,17 @@ impl DocMaker {
         } = settings;
         let (index_properties, store_bytes) = (*index_properties, *store_bytes);
         let reuse_fields = ds.reuse_fields;
-        let mut doc = if reuse_fields {
-            ds.doc.take().expect("reuseFields")
+        let mut shared = if reuse_fields {
+            ds.doc.take().unwrap_or_default()
         } else {
-            Document::new()
+            Arc::default()
         };
-        doc.clear();
+        if Arc::get_mut(&mut shared).is_none() {
+            // The caller still holds the previous document.
+            shared = Arc::default();
+        }
+        let document = Arc::get_mut(&mut shared).expect("INVARIANT: held only here");
+        let mut doc = DocFields::clear(document);
 
         // Set ID_FIELD
         let random_id = if *random_ids {
@@ -652,7 +743,7 @@ impl DocMaker {
         };
         ds.with_field_lazy_type(Self::ID_FIELD, id_ft, |id_field| {
             id_field.set_string_value(id.to_string())?;
-            doc.add_shared(id_field.indexable());
+            doc.add(id_field);
             Ok(())
         })?;
 
@@ -672,24 +763,20 @@ impl DocMaker {
         };
         ds.with_field(Self::NAME_FIELD, val_type, |name_field| {
             name_field.set_string_value(name)?;
-            doc.add_shared(name_field.indexable());
+            doc.add(name_field);
             Ok(())
         })?;
 
         // Set DATE_FIELD
-        let util = match self.date_parsers.get() {
+        let mut util = match ds.date_util.take() {
             Some(util) => util,
-            None => self
-                .date_parsers
-                .set(Some(DateUtil::new()?))
-                .expect("just set"),
+            None => DateUtil::new()?,
         };
-        let mut util = jdk::lock(&util);
         let mut date: Option<Date> = None;
         let date_string = match doc_data.get_date() {
             Some(date_string) => {
                 util.pos.index = 0;
-                let DateUtil { parser, pos, .. } = &mut *util;
+                let DateUtil { parser, pos, .. } = &mut util;
                 date = parser.parse_position(date_string, pos)?;
                 date_string.to_string()
             }
@@ -697,7 +784,7 @@ impl DocMaker {
         };
         ds.with_field(Self::DATE_FIELD, val_type, |date_string_field| {
             date_string_field.set_string_value(date_string)?;
-            doc.add_shared(date_string_field.indexable());
+            doc.add(date_string_field);
             Ok(())
         })?;
 
@@ -706,7 +793,7 @@ impl DocMaker {
 
         ds.with_numeric_field(Self::DATE_MSEC_FIELD, NumericType::Long, |date_field| {
             date_field.set_long_value(date.get_time())?;
-            doc.add_shared(date_field.indexable());
+            doc.add(date_field);
             Ok(())
         })?;
 
@@ -714,14 +801,14 @@ impl DocMaker {
         let sec = util.cal.get(calendar::HOUR_OF_DAY)? * 3600
             + util.cal.get(calendar::MINUTE)? * 60
             + util.cal.get(calendar::SECOND)?;
-        drop(util);
+        ds.date_util = Some(util);
 
         ds.with_numeric_field(
             Self::TIME_SEC_FIELD,
             NumericType::Integer,
             |time_sec_field| {
                 time_sec_field.set_int_value(sec)?;
-                doc.add_shared(time_sec_field.indexable());
+                doc.add(time_sec_field);
                 Ok(())
             },
         )?;
@@ -732,7 +819,7 @@ impl DocMaker {
         let title = doc_data.get_title_string().unwrap_or_default();
         ds.with_field(Self::TITLE_FIELD, val_type, |title_field| {
             title_field.set_string_value(title)?;
-            doc.add_shared(title_field.indexable());
+            doc.add(title_field);
             Ok(())
         })?;
 
@@ -761,14 +848,14 @@ impl DocMaker {
             let text = body.into_text();
             ds.with_field(Self::BODY_FIELD, body_val_type, |body_field| {
                 body_field.set_string_value(text)?;
-                doc.add_shared(body_field.indexable());
+                doc.add(body_field);
                 Ok(())
             })?;
             if let Some(stored_bytes) = stored_bytes {
                 let stored = Arc::new(StringField::type_stored().clone());
                 let bytes_field = ds.get_field(Self::BYTES_FIELD, &stored)?;
                 bytes_field.set_bytes_value(&stored_bytes)?;
-                doc.add_shared(bytes_field.indexable());
+                doc.add(&bytes_field);
             }
         } else if body_present {
             // PERF: the body is moved out of `doc_data` rather than copied
@@ -791,7 +878,7 @@ impl DocMaker {
             let bdy: &[u16] = &body;
             ds.with_field(Self::BODY_FIELD, body_val_type, |body_field| {
                 body_field.set_string_value(jdk::utf16_to_string(bdy))?;
-                doc.add_shared(body_field.indexable());
+                doc.add(body_field);
                 Ok(())
             })?;
 
@@ -799,7 +886,7 @@ impl DocMaker {
                 let stored = Arc::new(StringField::type_stored().clone());
                 let bytes_field = ds.get_field(Self::BYTES_FIELD, &stored)?;
                 bytes_field.set_bytes_value(&jdk::string_get_bytes_utf8(bdy))?;
-                doc.add_shared(bytes_field.indexable());
+                doc.add(&bytes_field);
             }
         }
 
@@ -808,7 +895,7 @@ impl DocMaker {
                 for (key, value) in props.entries() {
                     ds.with_field(key, val_type, |f| {
                         f.set_string_value(value.to_string())?;
-                        doc.add_shared(f.indexable());
+                        doc.add(f);
                         Ok(())
                     })?;
                 }
@@ -816,16 +903,12 @@ impl DocMaker {
             }
         }
 
-        // The document Java returns is the reused object itself: hand out a
-        // document holding the same fields, and keep the reused one.
-        let mut result = Document::new();
-        for f in doc.get_fields() {
-            result.add_shared(Arc::clone(f));
-        }
+        // The document Java returns is the reused object itself.
+        doc.drop_previous();
         if reuse_fields {
-            ds.doc = Some(doc);
+            ds.doc = Some(Arc::clone(&shared));
         }
-        Ok(result)
+        Ok(shared)
     }
 
     /// `resetLeftovers()`.
@@ -879,7 +962,9 @@ impl DocMaker {
     fn renew_doc_state(&self, ds: &mut DocState) -> Result<()> {
         let current = self.generation.load(Ordering::Acquire);
         if ds.settings.as_ref().map(|s| s.generation) != Some(current) {
-            *ds = self.new_doc_state()?;
+            let mut renewed = self.new_doc_state()?;
+            renewed.date_util = ds.date_util.take();
+            *ds = renewed;
         }
         Ok(())
     }
@@ -913,7 +998,7 @@ impl DocMaker {
     /// # Errors
     ///
     /// The `NoMoreDataException` or `IOException` of the source.
-    pub fn make_document(&self) -> Result<Document> {
+    pub fn make_document(&self) -> Result<Arc<Document>> {
         self.reset_leftovers();
         let ds_cell = self.thread_doc_state()?;
         let mut guard = jdk::lock(&ds_cell);
@@ -933,7 +1018,7 @@ impl DocMaker {
     /// # Errors
     ///
     /// As [`make_document`](Self::make_document).
-    pub fn make_document_of_size(&self, size: i32) -> Result<Document> {
+    pub fn make_document_of_size(&self, size: i32) -> Result<Arc<Document>> {
         let lvr = self.leftovr.get();
         let lvr_usable = lvr.as_ref().is_some_and(|l| {
             let l = jdk::lock(l);
@@ -1109,7 +1194,7 @@ pub trait DocMakerClass: Send + Sync + Any {
     /// # Errors
     ///
     /// As [`DocMaker::make_document`].
-    fn make_document(&self) -> Result<Document> {
+    fn make_document(&self) -> Result<Arc<Document>> {
         self.doc_maker().make_document()
     }
 
@@ -1118,7 +1203,7 @@ pub trait DocMakerClass: Send + Sync + Any {
     /// # Errors
     ///
     /// As [`DocMaker::make_document_of_size`].
-    fn make_document_of_size(&self, size: i32) -> Result<Document> {
+    fn make_document_of_size(&self, size: i32) -> Result<Arc<Document>> {
         self.doc_maker().make_document_of_size(size)
     }
 
@@ -1190,5 +1275,105 @@ fn push_decimal(out: &mut String, value: i32) {
     }
     for &d in &digits[start..] {
         out.push(char::from(d));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::by_task::feeds::content_items_source::{ContentItemsSource, ContentItemsSourceBase};
+    use crate::jdk::properties::Properties;
+
+    /// A source of numbered documents: every third has no body.
+    #[derive(Default)]
+    struct Numbered {
+        base: ContentItemsSourceBase,
+        next: AtomicI32,
+    }
+
+    impl ContentItemsSource for Numbered {
+        fn items_base(&self) -> &ContentItemsSourceBase {
+            &self.base
+        }
+
+        fn java_simple_name(&self) -> &'static str {
+            "Numbered"
+        }
+
+        fn close(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    impl ContentSource for Numbered {
+        fn get_next_doc_data(&self, doc_data: &mut DocData) -> Result<()> {
+            let n = self.next.fetch_add(1, Ordering::SeqCst);
+            doc_data.clear();
+            doc_data.set_id(n);
+            doc_data.set_name(Some(format!("name{n}")));
+            doc_data.set_title(Some(format!("title{n}")));
+            doc_data.set_date(Some("15-DEC-2009 10:11:12".to_string()));
+            doc_data.set_body((n % 3 != 2).then(|| format!("body{n}")));
+            Ok(())
+        }
+    }
+
+    fn doc_maker(reuse_fields: bool) -> DocMaker {
+        let mut props = Properties::new();
+        props.set_property("doc.reuse.fields", reuse_fields.to_string());
+        let dm = DocMaker::new();
+        dm.set_config(
+            Arc::new(Config::from_properties(props)),
+            Arc::new(Numbered::default()),
+        )
+        .unwrap();
+        dm
+    }
+
+    fn values(doc: &Document) -> Vec<(String, Option<String>)> {
+        doc.get_fields()
+            .iter()
+            .map(|f| (f.name().to_string(), f.string_value()))
+            .collect()
+    }
+
+    /// The reused document holds, for every document, the fields and values
+    /// of a document built anew, when a body comes and goes and across a
+    /// `setConfig`, and it is one object while the caller releases it.
+    #[test]
+    fn reused_document_equals_a_new_one() {
+        let (reused, fresh) = (doc_maker(true), doc_maker(false));
+        let mut first = None;
+        for n in 0..12 {
+            if n == 7 {
+                for dm in [&reused, &fresh] {
+                    dm.set_config(dm.config().unwrap(), dm.source()).unwrap();
+                }
+                first = None;
+            }
+            let doc = reused.make_document().unwrap();
+            assert_eq!(values(&doc), values(&fresh.make_document().unwrap()));
+            assert_eq!(doc.get_fields().len(), if n % 3 == 2 { 6 } else { 7 });
+            assert_eq!(doc.get("doctitle").as_deref(), Some(&*format!("title{n}")));
+            assert_eq!(*first.get_or_insert(Arc::as_ptr(&doc)), Arc::as_ptr(&doc));
+        }
+    }
+
+    /// A document the caller still holds keeps its fields when the next one
+    /// is made.
+    #[test]
+    fn held_document_keeps_its_fields() {
+        let dm = doc_maker(true);
+        let held = dm.make_document().unwrap();
+        assert_eq!(held.get_fields().len(), 7);
+        dm.make_document().unwrap();
+        let without_body = dm.make_document().unwrap();
+        assert_eq!(without_body.get_fields().len(), 6);
+        assert_eq!(held.get_fields().len(), 7);
+        assert!(!Arc::ptr_eq(&held, &without_body));
     }
 }

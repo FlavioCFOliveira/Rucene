@@ -200,7 +200,7 @@ impl StemmerOverrideMap {
         while buf_upto < buffer_len {
             let code_point = crate::jdk::character::code_point_at(buffer, buf_upto, buffer_len);
             let label = if self.ignore_case {
-                rucene::util::automaton::case_folding::to_lower_case(code_point)
+                rucene::util::automaton::case_expansion::to_lower_case(code_point)
             } else {
                 code_point
             };

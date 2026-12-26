@@ -9,11 +9,12 @@
 //! abstract `AxiomaticTestCase`, `DistributionTestCase` and
 //! `BasicModelTestCase` through their concrete subclasses, as Lucene runs
 //! them (`TestAxiomaticF1EXP` … `TestAxiomaticF3LOG`, `TestDistributionLL`,
-//! `TestDistributionSPL`, `TestBasicModelG`, `TestBasicModelIF`,
+//! `TestBasicModelG`, `TestBasicModelIF`,
 //! `TestBasicModelIn`, `TestBasicModelIne`).
 //!
-//! `TestBM25Similarity`, `TestBooleanSimilarity`, `TestClassicSimilarity`
-//! and `TestRawTFSimilarity` declare test methods of their own: each is
+//! `TestBM25Similarity`, `TestBooleanSimilarity`, `TestClassicSimilarity`,
+//! `TestDistributionSPL`, `TestRawTFSimilarity` and
+//! `TestStableTflSimilarity` declare test methods of their own: each is
 //! bound once, with them, in `core_search_tests.rs` (rmp #389).
 //! `TestBM25Similarity.getSimilarity` stays here for the draw oracle.
 //!
@@ -30,7 +31,7 @@ use rucene::search::similarities::{
     AfterEffect, AfterEffectB, AfterEffectL, AxiomaticF1EXP, AxiomaticF1LOG, AxiomaticF2EXP,
     AxiomaticF2LOG, AxiomaticF3EXP, AxiomaticF3LOG, BM25Similarity, BasicModel, BasicModelG,
     BasicModelIF, BasicModelIn, BasicModelIne, DFISimilarity, DFRSimilarity, Distribution,
-    DistributionLL, DistributionSPL, IBSimilarity, IndependenceChiSquared, IndependenceSaturated,
+    DistributionLL, IBSimilarity, IndependenceChiSquared, IndependenceSaturated,
     IndependenceStandardized, IndriDirichletSimilarity, LMDirichletSimilarity,
     LMJelinekMercerSimilarity, Lambda, LambdaDF, LambdaTTF, NoNormalization, Normalization,
     NormalizationH1, NormalizationH2, NormalizationH3, NormalizationZ, Similarity,
@@ -368,7 +369,6 @@ similarity_suites! {
     test_axiomatic_f3exp => "TestAxiomaticF3EXP", AXIOMATIC_TEST_CASE, |r| axiomatic(r, |s, q, _k| Ok(Arc::new(AxiomaticF3EXP::with_s_and_query_len(s, q)?)));
     test_axiomatic_f3log => "TestAxiomaticF3LOG", AXIOMATIC_TEST_CASE, |r| axiomatic(r, |s, q, _k| Ok(Arc::new(AxiomaticF3LOG::with_s_and_query_len(s, q)?)));
     test_distribution_ll => "TestDistributionLL", DISTRIBUTION_TEST_CASE, |r| distribution(r, || Box::new(DistributionLL::new()));
-    test_distribution_spl => "TestDistributionSPL", DISTRIBUTION_TEST_CASE, |r| distribution(r, || Box::new(DistributionSPL::new()));
     test_basic_model_g => "TestBasicModelG", BASIC_MODEL_TEST_CASE, |r| basic_model(r, || Box::new(BasicModelG::new()));
     test_basic_model_if => "TestBasicModelIF", BASIC_MODEL_TEST_CASE, |r| basic_model(r, || Box::new(BasicModelIF::new()));
     test_basic_model_in => "TestBasicModelIn", BASIC_MODEL_TEST_CASE, |r| basic_model(r, || Box::new(BasicModelIn::new()));

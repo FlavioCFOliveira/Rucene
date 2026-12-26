@@ -1,5 +1,5 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/analysis/` test
-//! classes of Lucene 10.5.0, each run as a suite by the ported runner:
+//! classes of Lucene 10.6.1, each run as a suite by the ported runner:
 //! `TestCharFilter`, `TestReusableStringReader`, `TestWordlistLoader`,
 //! `TestAbstractAnalysisFactory`, `TestAnalysisSPILoader`,
 //! `TestAnalyzerWrapper`, `TestDelegatingAnalyzerWrapper`,
@@ -110,7 +110,7 @@ fn char_filter_class() -> Arc<Class> {
 
 /// `Reader.read(char[] cbuf, int off, int len)` over Rucene's `CharReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rucene's `CharReader::read` fills a
+/// **Divergence from Lucene 10.6.1.** Rucene's `CharReader::read` fills a
 /// slice and answers 0 at the end of the stream; Java's `Reader` answers
 /// -1 there, and 0 only for an empty request. This maps the one to the
 /// other, and `read()` reads a one-unit array.
@@ -199,7 +199,7 @@ fn reusable_string_reader_class() -> Arc<Class> {
 /// The lines `WordlistLoader.getWordSet(Reader)` reads from `s`
 /// (`getBufferedReader(reader)` and its line loop).
 ///
-/// **Divergence from Lucene 10.5.0.** Rucene's `WordlistLoader` takes the
+/// **Divergence from Lucene 10.6.1.** Rucene's `WordlistLoader` takes the
 /// lines `BufferedReader.readLine()` yields; the reader is turned into them
 /// by `getBufferedReader`, so `getWordSet(new StringReader(s))` and
 /// `getWordSet(new BufferedReader(new StringReader(s)))` read the same lines.

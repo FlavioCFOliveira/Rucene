@@ -1,6 +1,6 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/search/TestDisiPriorityQueue.java`.
 //!
-//! **Divergence from Lucene 10.5.0.** Rucene's `DisiPriorityQueue` holds the
+//! **Divergence from Lucene 10.6.1.** Rucene's `DisiPriorityQueue` holds the
 //! positions of its entries in a caller-owned `DisiWrapper` slice (an arena)
 //! instead of references to the wrappers, so `assertSame(w, pq.…)` compares
 //! positions, the wrappers' `doc` fields are written through the slice, and
@@ -131,7 +131,7 @@ fn test_random() -> Result<()> {
 
 /// `wrapper(iterator)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java calls
+/// **Divergence from Lucene 10.6.1.** Java calls
 /// `q.createWeight(null, …).scorer(null)`; Rucene's `create_weight` takes a
 /// searcher and `scorer` a context by reference, so a searcher over an empty
 /// `MultiReader` and the one leaf of a fixed single-document index stand

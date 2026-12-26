@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ThreadFilter`
-//! (randomizedtesting 2.8.1, `ThreadFilter.java`).
+//! (randomizedtesting 2.9.2, `ThreadFilter.java`).
 
 use crate::jdk::thread::Thread;
 

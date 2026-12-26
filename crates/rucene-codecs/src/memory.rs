@@ -18,7 +18,7 @@
 //! Port of `org.apache.lucene.codecs.memory`: term dictionaries and postings
 //! formats held in RAM.
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`DirectPostingsFormat`] | `DirectPostingsFormat` |
 //! | [`FSTPostingsFormat`] | `FSTPostingsFormat` |

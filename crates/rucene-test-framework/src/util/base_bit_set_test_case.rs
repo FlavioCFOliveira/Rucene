@@ -24,14 +24,10 @@
 //! hooks it overrides) and builds its instances with
 //! [`BitSetTestInstance::new`].
 //!
-//! **Divergences** (declared, each confined to the member named):
+//! **Divergence** (declared, confined to the member named):
 //! * `@Ignore` on the class: JUnit's `@Ignore` is not `@Inherited`, so it
 //!   only stops the abstract class itself from running; the declaration
 //!   carries the annotation for the same effect.
-//! * `randomCopy` case 2 (`RoaringDocIdSet`): Java skips the `or` when the
-//!   set's `iterator()` is `null` (an empty `RoaringDocIdSet`); the port's
-//!   `DocIdSet.iterator()` returns an exhausted iterator instead, whose `or`
-//!   leaves both sets unchanged. Neither path draws randomness.
 
 use std::fmt;
 use std::sync::{Arc, LazyLock};
@@ -424,9 +420,13 @@ pub trait BaseBitSetTestCase: Send + Sync + 'static {
                 )),
                 num_bits as usize,
             )?;
-            let mut other_iterator = other_set.iterator()?;
-            set1.or(&mut *other_iterator)?;
-            set2.or(&mut *other_set.iterator()?)?;
+            if let Some(mut other_iterator) = other_set.iterator()? {
+                set1.or(&mut *other_iterator)?;
+                let mut other_iterator = other_set
+                    .iterator()?
+                    .ok_or_else(rucene::error::LuceneError::null_pointer)?;
+                set2.or(&mut *other_iterator)?;
+            }
             self.assert_equals_sets(&set1, &set2, num_bits as usize);
         }
         Ok(())

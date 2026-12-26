@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.listeners` (randomizedtesting
-//! 2.8.1).
+//! 2.9.2).
 
 mod reproduce_info_printer;
 

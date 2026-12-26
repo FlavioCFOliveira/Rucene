@@ -66,7 +66,7 @@ import org.apache.lucene.store.NIOFSDirectory;
  * <p>{@code tests/codec_header_exceptions.rs} writes the two files, has this tool read them, and
  * reads them with Rucene. {@code write <dir>} writes them with Lucene instead.
  *
- * <p>Command-line usage: {@code java -cp lucene-core-10.5.0.jar CodecHeaderFixture.java
+ * <p>Command-line usage: {@code java -cp lucene-core-10.6.1.jar CodecHeaderFixture.java
  * [write|read] <dir>}.
  */
 public final class CodecHeaderFixture {

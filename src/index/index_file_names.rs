@@ -343,8 +343,8 @@ fn parse_radix36(s: &str) -> Result<i64> {
 ///
 /// Lucene's file sets copy references, never characters:
 /// `SegmentCommitInfo.files()` starts from `new HashSet<>(info.files())`
-/// (`SegmentCommitInfo.java:241`) and `SegmentInfos.files` adds each
-/// segment's set with `addAll` (`SegmentInfos.java:943`). A Rust `String`
+/// (`SegmentCommitInfo.java:285`) and `SegmentInfos.files` adds each
+/// segment's set with `addAll` (`SegmentInfos.java:994`). A Rust `String`
 /// cannot be shared, so this type holds the name either
 ///
 /// * shared, as an `Arc<str>` that a clone shares (one reference-count
@@ -354,7 +354,7 @@ fn parse_radix36(s: &str) -> Result<i64> {
 ///   such as the live-docs name `LiveDocsFormat.files` builds per call.
 ///
 /// Equality, hashing, ordering and formatting are those of the characters,
-/// however the name is held. It has no counterpart in Lucene 10.5.0, whose
+/// however the name is held. It has no counterpart in Lucene 10.6.1, whose
 /// `String` objects are already shared.
 #[derive(Clone)]
 pub struct IndexFileName(NameRepr);

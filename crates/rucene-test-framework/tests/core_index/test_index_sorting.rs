@@ -32,9 +32,9 @@ use rucene::codecs::{
 };
 use rucene::document::{
     BinaryDocValuesField, BinaryPoint, Document, DoubleDocValuesField, Field, FieldType,
-    FloatDocValuesField, IntPoint, NumericDocValuesField, NumericValue, SortedDocValuesField,
-    SortedNumericDocValuesField, SortedSetDocValuesField, Store, StoredField, StringField,
-    TextField,
+    FloatDocValuesField, IntPoint, KeywordField, LongField, NumericDocValuesField, NumericValue,
+    SortedDocValuesField, SortedNumericDocValuesField, SortedSetDocValuesField, Store, StoredField,
+    StringField, TextField,
 };
 use rucene::error::{LuceneErrorKind, Result};
 use rucene::index::directory_reader::{self, DirectoryReader};
@@ -204,6 +204,46 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testMixRandomDocumentsWithBlocks",
                 test_mix_random_documents_with_blocks,
+            ),
+            test(
+                "testFlushAfterInconsistentSchema",
+                test_flush_after_inconsistent_schema,
+            ),
+        ],
+    )
+}
+
+/// Regression cases of the index sort that `TestIndexSorting` does not hold:
+/// `testFlushAfterInconsistentSchema` with the sort always on, one rejected
+/// document per doc-values type of the sort field, and the fields a rejected
+/// update leaves registered.
+pub fn regressions_def() -> Arc<Class> {
+    class(
+        "org.apache.lucene.index.TestRuceneIndexSortingRegressions",
+        vec![
+            test(
+                "testFlushAfterInconsistentSchemaSorted",
+                test_flush_after_inconsistent_schema_sorted,
+            ),
+            test(
+                "testOnlyDocumentRejectedNumericSort",
+                test_only_document_rejected_numeric_sort,
+            ),
+            test(
+                "testOnlyDocumentRejectedSortedSort",
+                test_only_document_rejected_sorted_sort,
+            ),
+            test(
+                "testOnlyDocumentRejectedSortedNumericSort",
+                test_only_document_rejected_sorted_numeric_sort,
+            ),
+            test(
+                "testOnlyDocumentRejectedSortedSetSort",
+                test_only_document_rejected_sorted_set_sort,
+            ),
+            test(
+                "testRejectedSortFieldUpdateRegistersNoField",
+                test_rejected_sort_field_update_registers_no_field,
             ),
         ],
     )
@@ -1767,6 +1807,19 @@ fn test_bad_dv_update() -> Result<()> {
             .to_string(),
     );
     let message = iae_message_of(|| w.update_numeric_doc_value(term("id", "0"), "foo", -1));
+    assert_equals(
+        &message,
+        &"cannot update docvalues field involved in the index sort, field=foo, sort=<long: \"foo\">"
+            .to_string(),
+    );
+    let message =
+        iae_message_of(|| w.update_binary_doc_value(term("id", "0"), "foo", bytes_ref("bar")));
+    assert_equals(
+        &message,
+        &"cannot update docvalues field involved in the index sort, field=foo, sort=<long: \"foo\">"
+            .to_string(),
+    );
+    let message = iae_message_of(|| w.update_sorted_numeric_doc_value(term("id", "0"), "foo", -1));
     assert_equals(
         &message,
         &"cannot update docvalues field involved in the index sort, field=foo, sort=<long: \"foo\">"
@@ -3416,5 +3469,252 @@ fn test_mix_random_documents_with_blocks() -> Result<()> {
         }
         reader.close()?;
     }
+    dir.close()
+}
+
+/// Port of `TestIndexSorting.testFlushAfterInconsistentSchema`.
+fn test_flush_after_inconsistent_schema() -> Result<()> {
+    let sorted = random().next_boolean();
+    do_flush_after_inconsistent_schema(sorted)
+}
+
+/// `testFlushAfterInconsistentSchema` with its `random().nextBoolean()` true:
+/// before 10.6.1 the second commit fails with a `NullPointerException`.
+fn test_flush_after_inconsistent_schema_sorted() -> Result<()> {
+    do_flush_after_inconsistent_schema(true)
+}
+
+/// The `addExtraFields` consumer of `testFlushAfterInconsistentSchema`.
+fn add_extra_fields(doc: &mut Document) -> Result<()> {
+    let extra_fields = random().next_int_bound(100);
+    for i in 0..extra_fields {
+        if random().next_boolean() {
+            doc.add(*ndv(&format!("extra-dv-{i}"), i64::from(i)));
+        }
+        if random().next_boolean() {
+            doc.add(LongField::new(
+                format!("extra-point-{i}"),
+                i64::from(i),
+                Store::NO,
+            ));
+        }
+        if random().next_boolean() {
+            doc.add(KeywordField::new_with_bytes(
+                format!("extra-posting-{i}"),
+                BytesRef::from_char_sequence(&i.to_string()),
+                Store::NO,
+            )?);
+        }
+    }
+    Ok(())
+}
+
+/// The body of `testFlushAfterInconsistentSchema`.
+fn do_flush_after_inconsistent_schema(sorted: bool) -> Result<()> {
+    let iwc = IndexWriterConfig::with_analyzer(Some(Arc::new(MockAnalyzer::new(&*random()))));
+    if sorted {
+        iwc.set_index_sort(sort_of(vec![sort_field(
+            "host.name",
+            SortFieldType::String,
+        )?])?)?;
+    }
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+    // first segment
+    {
+        let mut doc = Document::new();
+        doc.add(*sdv("host.name", "h2"));
+        doc.add(LongField::new("@timestamp", 1, Store::NO));
+        add_extra_fields(&mut doc)?;
+        w.add_document(&doc)?;
+        w.commit()?;
+    }
+    // second segment
+    {
+        let mut doc = Document::new();
+        doc.add(*ndv("@timestamp", 2));
+        add_extra_fields(&mut doc)?;
+        doc.add(*sdv("host.name", "h1"));
+        iae_message_of(|| w.add_document(&doc));
+        w.commit()?;
+    }
+    let reader = directory_reader::open_with_writer(&*w)?;
+    assert_equals(&1, &reader.num_docs());
+    reader.close()?;
+    // third segment
+    {
+        let mut doc = Document::new();
+        add_extra_fields(&mut doc)?;
+        doc.add(LongField::new("@timestamp", 3, Store::NO));
+        doc.add(*sdv("host.name", "h1"));
+        w.add_document(&doc)?;
+        w.commit()?;
+    }
+    let reader = directory_reader::open_with_writer(&*w)?;
+    assert_equals(&2, &reader.num_docs());
+    reader.close()?;
+    w.close()?;
+    drop(w);
+    dir.close()
+}
+
+/// The only document of a segment is rejected before its sort field `s` has a
+/// `FieldInfo`: the flush has no doc values to sort by, the commit succeeds,
+/// the writer stays open, and a later valid document is indexed and read back.
+/// `add_sort` adds `s = value` to a document, and `values` reads the values of
+/// `s` over the merged index, in document order.
+fn check_only_document_rejected(
+    sort: SortField,
+    add_sort: fn(&mut Document, i64),
+    values: fn(&Arc<dyn LeafReader>) -> Result<Vec<String>>,
+    expected: &[&str],
+) -> Result<()> {
+    let iwc = IndexWriterConfig::with_analyzer(Some(Arc::new(MockAnalyzer::new(&*random()))));
+    iwc.set_index_sort(sort_of(vec![sort])?)?;
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+    let mut first = Document::new();
+    add_sort(&mut first, 2);
+    first.add(LongField::new("@timestamp", 1, Store::NO));
+    w.add_document(&first)?;
+    w.commit()?;
+
+    let mut rejected = Document::new();
+    rejected.add(*ndv("@timestamp", 2)); // the first segment made it SORTED_NUMERIC
+    add_sort(&mut rejected, 9);
+    let message = iae_message_of(|| w.add_document(&rejected));
+    assert_contains(&message, "@timestamp");
+    w.commit()?;
+    Assert::assert_true(w.is_open());
+
+    let mut later = Document::new();
+    add_sort(&mut later, 1);
+    later.add(LongField::new("@timestamp", 3, Store::NO));
+    w.add_document(&later)?;
+    w.commit()?;
+    w.force_merge(1)?;
+
+    let reader = directory_reader::open_with_writer(&*w)?;
+    assert_equals(&2, &reader.num_docs());
+    let leaf = Arc::clone(&reader).leaves()?[0].leaf_reader();
+    let expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+    assert_equals(&expected, &values(&leaf)?);
+    drop(leaf);
+    reader.close()?;
+    w.close()?;
+    drop(w);
+    dir.close()
+}
+
+fn test_only_document_rejected_numeric_sort() -> Result<()> {
+    check_only_document_rejected(
+        sort_field("s", SortFieldType::Long)?,
+        |doc, v| doc.add(*ndv("s", v)),
+        |leaf| {
+            let mut dv = numeric(leaf, "s")?;
+            let mut out = Vec::new();
+            while dv.next_doc()? != NO_MORE_DOCS {
+                out.push(dv.long_value()?.to_string());
+            }
+            Ok(out)
+        },
+        &["1", "2"],
+    )
+}
+
+fn test_only_document_rejected_sorted_sort() -> Result<()> {
+    check_only_document_rejected(
+        sort_field("s", SortFieldType::String)?,
+        |doc, v| doc.add(*sdv("s", &format!("v{v}"))),
+        |leaf| {
+            let mut dv = leaf
+                .get_sorted_doc_values("s")?
+                .unwrap_or_else(|| npe("getSortedDocValues"));
+            let mut out = Vec::new();
+            while dv.next_doc()? != NO_MORE_DOCS {
+                let ord = dv.ord_value()?;
+                out.push(dv.lookup_ord(ord)?.utf8_to_string()?);
+            }
+            Ok(out)
+        },
+        &["v1", "v2"],
+    )
+}
+
+fn test_only_document_rejected_sorted_numeric_sort() -> Result<()> {
+    check_only_document_rejected(
+        SortedNumericSortField::new("s", SortFieldType::Long)?.into_sort_field(),
+        |doc, v| {
+            doc.add(*sndv("s", v));
+            doc.add(*sndv("s", v + 10));
+        },
+        |leaf| {
+            let mut dv = leaf
+                .get_sorted_numeric_doc_values("s")?
+                .unwrap_or_else(|| npe("getSortedNumericDocValues"));
+            let mut out = Vec::new();
+            while dv.next_doc()? != NO_MORE_DOCS {
+                for _ in 0..dv.doc_value_count()? {
+                    out.push(dv.next_value()?.to_string());
+                }
+            }
+            Ok(out)
+        },
+        &["1", "11", "2", "12"],
+    )
+}
+
+fn test_only_document_rejected_sorted_set_sort() -> Result<()> {
+    check_only_document_rejected(
+        SortedSetSortField::new("s", false)?.into_sort_field(),
+        |doc, v| {
+            doc.add(SortedSetDocValuesField::new(
+                "s",
+                bytes_ref(&format!("v{v}")),
+            ));
+            doc.add(SortedSetDocValuesField::new(
+                "s",
+                bytes_ref(&format!("w{v}")),
+            ));
+        },
+        |leaf| {
+            let mut dv = leaf
+                .get_sorted_set_doc_values("s")?
+                .unwrap_or_else(|| npe("getSortedSetDocValues"));
+            let mut out = Vec::new();
+            while dv.next_doc()? != NO_MORE_DOCS {
+                for _ in 0..dv.doc_value_count()? {
+                    let ord = dv.next_ord()?;
+                    out.push(dv.lookup_ord(ord)?.utf8_to_string()?);
+                }
+            }
+            Ok(out)
+        },
+        &["v1", "w1", "v2", "w2"],
+    )
+}
+
+/// An update of the index sort field is rejected before the field reaches the
+/// writer's global field numbers (`IndexWriter.java:2013-2022`, 10.6.1).
+fn test_rejected_sort_field_update_registers_no_field() -> Result<()> {
+    let iwc = IndexWriterConfig::with_analyzer(Some(Arc::new(MockAnalyzer::new(&*random()))));
+    iwc.set_index_sort(sort_of(vec![sort_field("foo", SortFieldType::Long)?])?)?;
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+    let expected =
+        "cannot update docvalues field involved in the index sort, field=foo, sort=<long: \"foo\">"
+            .to_string();
+    let message =
+        iae_message_of(|| w.update_binary_doc_value(term("id", "0"), "foo", bytes_ref("bar")));
+    assert_equals(&expected, &message);
+    let message = iae_message_of(|| w.update_sorted_numeric_doc_value(term("id", "0"), "foo", 1));
+    assert_equals(&expected, &message);
+    Assert::assert_true(w.get_field_names().is_empty());
+    // "foo" is still free to become the numeric field the sort reads.
+    let mut doc = Document::new();
+    doc.add(*ndv("foo", 3));
+    w.add_document(&doc)?;
+    w.close()?;
+    drop(w);
     dir.close()
 }

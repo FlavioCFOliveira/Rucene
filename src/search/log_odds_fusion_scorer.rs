@@ -11,6 +11,7 @@ use crate::search::scorable::{ChildScorable, Scorable};
 use crate::search::score_mode::ScoreMode;
 use crate::search::scorer::Scorer;
 use crate::search::two_phase_iterator::TwoPhaseIterator;
+use crate::util::java_math;
 
 /// The lowest probability a sub-score is clamped to.
 ///
@@ -36,7 +37,8 @@ pub fn clamp_probability(p: f32) -> f32 {
 /// Equivalent to `LogOddsFusionScorer.logit(float)`.
 pub fn logit(p: f32) -> f32 {
     let clamped = clamp_probability(p);
-    ((clamped as f64) / (1.0 - clamped as f64)).ln() as f32
+    // The division is a float one: only its result widens to double.
+    f64::from(clamped / (1.0 - clamped)).ln() as f32
 }
 
 /// The logistic function, computed in the numerically stable direction.
@@ -62,7 +64,7 @@ pub fn softplus(x: f32) -> f32 {
     if x > 20.0 {
         return x;
     }
-    (x as f64).exp().ln_1p() as f32
+    java_math::log1p((x as f64).exp()) as f32
 }
 
 /// The scorer of a [`LogOddsFusionQuery`](crate::search::LogOddsFusionQuery).
@@ -101,7 +103,7 @@ pub struct LogOddsFusionScorer {
     /// [`DisjunctionScorer::sub_matches`] — an index into the cost-sorted
     /// clause array — back to the clause's index in the supplied list.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps an
+    /// **Divergence from Lucene 10.6.1.** Java keeps an
     /// `IdentityHashMap<Scorer, Integer>` because it can compare scorer object
     /// identities. Rust has positions instead of identities, so the mapping is
     /// an array; it answers exactly the same index.
@@ -198,6 +200,12 @@ impl LogOddsFusionScorer {
 }
 
 impl DocIdSetIterator for LogOddsFusionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.base.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.base.doc_id()
     }
@@ -268,12 +276,24 @@ impl Scorable for LogOddsFusionScorer {
 }
 
 impl Scorer for LogOddsFusionScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.LogOddsFusionScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.base.doc_id()
     }
 
+    /// `DisjunctionScorer.iterator()`: the approximation itself when no clause
+    /// has a two-phase view, the view that confirms its matches otherwise.
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
-        self
+        if self.base.has_two_phase() {
+            self
+        } else {
+            DisjunctionScorer::approximation(&mut self.base)
+        }
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
@@ -313,5 +333,24 @@ impl Scorer for LogOddsFusionScorer {
             }
         }
         Ok(self.fuse(max_logit_sum))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `LogOddsFusionScorer.logit` divides in `float`. The expected bits come
+    /// from Java; a division in `double` is one unit away in each case.
+    #[test]
+    fn logit_divides_floats_as_java_does() {
+        for (i, bits) in [
+            (17u8, 0xc018_14db_u32),
+            (21, 0xc009_24ac),
+            (24, 0xbfff_07f3),
+            (34, 0xbfca_f5d6),
+        ] {
+            assert_eq!(logit(f32::from(i) / 200.0).to_bits(), bits, "{i}/200");
+        }
     }
 }

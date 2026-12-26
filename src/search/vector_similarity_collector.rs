@@ -24,8 +24,8 @@ use crate::search::total_hits::{TotalHits, TotalHitsRelation};
 /// better recall with more graph exploration.
 ///
 /// Some behaviours deviate from [`KnnCollector`] and should only be used with
-/// queries aware of the differences — [`ByteVectorSimilarityQuery`] and
-/// [`FloatVectorSimilarityQuery`]:
+/// queries aware of the differences — [`ByteVectorSimilarityQueryAdaptive`] and
+/// [`FloatVectorSimilarityQueryAdaptive`]:
 ///
 /// * [`k`](KnnCollector::k) is *not* a good estimate of the number of collected
 ///   results;
@@ -34,8 +34,8 @@ use crate::search::total_hits::{TotalHits, TotalHitsRelation};
 /// * [`collect`](KnnCollector::collect) does *not* report whether the document
 ///   was collected.
 ///
-/// [`ByteVectorSimilarityQuery`]: crate::search::ByteVectorSimilarityQuery
-/// [`FloatVectorSimilarityQuery`]: crate::search::FloatVectorSimilarityQuery
+/// [`ByteVectorSimilarityQueryAdaptive`]: crate::search::ByteVectorSimilarityQueryAdaptive
+/// [`FloatVectorSimilarityQueryAdaptive`]: crate::search::FloatVectorSimilarityQueryAdaptive
 #[derive(Debug, Clone)]
 pub struct VectorSimilarityCollector {
     base: AbstractKnnCollectorState,

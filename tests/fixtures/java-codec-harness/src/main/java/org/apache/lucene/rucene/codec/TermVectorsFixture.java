@@ -48,7 +48,7 @@ import org.apache.lucene.rucene.codec.IndexingChainFixture.ScriptedTokenStream;
 import org.apache.lucene.rucene.codec.IndexingChainFixture.Tok;
 
 /**
- * Writes a single-segment Apache Lucene Core 10.5.0 index whose only content is
+ * Writes a single-segment Apache Lucene Core 10.6.1 index whose only content is
  * term vectors, so that the resulting {@code .tvd}, {@code .tvx} and
  * {@code .tvm} files depend only on the term-vectors consumer and on the
  * term-vectors codec.

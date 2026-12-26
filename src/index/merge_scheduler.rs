@@ -13,13 +13,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crate::error::{LuceneError, LuceneErrorKind, Result};
-use crate::index::merge_policy::{MergeTrigger, OneMerge};
+use crate::index::merge_policy::{MergeTrigger, OneMerge, PauseSignal, INTERRUPTIBLE_WAIT_STRETCH};
 use crate::search::Executor;
 use crate::store::{
     BufferedChecksumIndexInput, Directory, IOContext, IndexInput, IndexOutput, Lock,
     RateLimitedIndexOutput,
 };
-use crate::util::{wait_interruptibly, InfoStream, SameThreadExecutorService};
+use crate::util::concurrent::NamedThreadFactory;
+use crate::util::{wait_interruptibly, IOUtils, InfoStream, SameThreadExecutorService};
 
 /// Where a scheduler gets its merges and how it runs them.
 ///
@@ -43,7 +44,7 @@ pub trait MergeSource: Any + Send + Sync + fmt::Display {
     ///
     /// `IndexWriter`'s source returns [`LuceneErrorKind::IllegalState`] once the
     /// writer hit a tragedy, where Java throws `IllegalStateException`
-    /// (`IndexWriter.java:2498-2502`).
+    /// (`IndexWriter.java:2550-2554`).
     fn get_next_merge(&self) -> Result<Option<OneMerge>>;
 
     /// Reports that a merge finished.
@@ -59,7 +60,7 @@ pub trait MergeSource: Any + Send + Sync + fmt::Display {
     ///
     /// `IndexWriter`'s source returns [`LuceneErrorKind::IllegalState`] once the
     /// writer hit a tragedy, where Java throws `IllegalStateException`
-    /// (`IndexWriter.java:2519-2524`).
+    /// (`IndexWriter.java:2571-2576`).
     fn has_pending_merges(&self) -> Result<bool>;
 
     /// Runs `merge`, replacing its segments with the merged one.
@@ -214,7 +215,7 @@ pub trait MergeScheduler: Send + Sync + fmt::Display {
     /// and `TestUtil.reduceOpenFiles` narrow to `ConcurrentMergeScheduler`,
     /// `TestUtil.java:309-311`, `:1467-1470`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -422,7 +423,7 @@ pub type IntraMergeExecutorOverride = Arc<
 >;
 
 /// Overrides `ConcurrentMergeScheduler.getMergeThread(MergeSource,
-/// OneMerge)` (`ConcurrentMergeScheduler.java:667-673`), as
+/// OneMerge)` (`ConcurrentMergeScheduler.java:668-674`), as
 /// [`DoMergeOverride`] overrides `doMerge`: returns the thread object that
 /// will run `merge`, typically built with [`MergeThread::new`].
 ///
@@ -443,7 +444,7 @@ pub type GetMergeThreadOverride = Arc<
 >;
 
 /// Overrides `ConcurrentMergeScheduler.doStall()`
-/// (`ConcurrentMergeScheduler.java:653-660`), as [`DoMergeOverride`]
+/// (`ConcurrentMergeScheduler.java:654-661`), as [`DoMergeOverride`]
 /// overrides `doMerge`.
 ///
 /// Java's `doStall` is `synchronized`; the hook runs while the scheduler's
@@ -453,7 +454,7 @@ pub type GetMergeThreadOverride = Arc<
 pub type DoStallOverride = Arc<dyn Fn(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send + Sync>;
 
 /// Overrides `ConcurrentMergeScheduler.close()`
-/// (`ConcurrentMergeScheduler.java:466-476`), as [`DoMergeOverride`]
+/// (`ConcurrentMergeScheduler.java:467-477`), as [`DoMergeOverride`]
 /// overrides `doMerge`: a Java subclass that declares `public void close()
 /// {}` (`TestIndexWriter.testCloseWhileMergeIsRunning`) replaces the inherited
 /// body. The hook receives the scheduler, Java's `this`; the inherited body is
@@ -487,7 +488,7 @@ pub type MergeThreadRun = Box<dyn FnOnce(&Arc<MergeThread>) + Send>;
 /// merge threads, which call back into the scheduler as Java's inner
 /// `MergeThread` class calls its enclosing instance.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java's protected `doMerge`, `handleMergeException`, `getMergeThread`
 ///   and `doStall` are overridden by subclassing; here they are overridden
@@ -538,7 +539,7 @@ struct CmsShared {
     /// `initialize` and shut down by `close`.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.intraMergeExecutor`
-    /// (`ConcurrentMergeScheduler.java:116`).
+    /// (`ConcurrentMergeScheduler.java:117`).
     intra_merge_executor: Mutex<Option<Arc<CachedExecutor>>>,
     /// Equivalent to the inherited `MergeScheduler.executor`.
     executor: Arc<SameThreadExecutorService>,
@@ -562,11 +563,53 @@ struct CmsState {
     force_merge_mb_per_sec: f64,
 }
 
+/// A hold of the scheduler's monitor that a wait gives up and takes back.
+///
+/// The methods Java nests in the monitor share one hold by reference, so a
+/// `finally` still has it after a panic of its `try` block.
+struct CmsMonitor<'a>(Option<MutexGuard<'a, CmsState>>);
+
+impl CmsMonitor<'_> {
+    /// `wait(timeout)` on the monitor, interruptible.
+    fn wait(
+        &mut self,
+        condvar: &Arc<Condvar>,
+        timeout: Duration,
+    ) -> std::result::Result<(), crate::util::InterruptedException> {
+        let guard = self
+            .0
+            .take()
+            .expect("INVARIANT: only this method empties the slot, and it fills it again");
+        let (guard, waited) = wait_interruptibly(condvar, guard, Some(timeout))
+            .unwrap_or_else(PoisonError::into_inner);
+        self.0 = Some(guard);
+        waited
+    }
+}
+
+impl std::ops::Deref for CmsMonitor<'_> {
+    type Target = CmsState;
+
+    fn deref(&self) -> &CmsState {
+        self.0
+            .as_ref()
+            .expect("INVARIANT: the monitor is held outside `wait`")
+    }
+}
+
+impl std::ops::DerefMut for CmsMonitor<'_> {
+    fn deref_mut(&mut self) -> &mut CmsState {
+        self.0
+            .as_mut()
+            .expect("INVARIANT: the monitor is held outside `wait`")
+    }
+}
+
 thread_local! {
     /// The [`MergeThread`] the current thread runs, if it is one.
     ///
     /// Java asks `Thread.currentThread()` and casts it to `MergeThread`
-    /// (`ConcurrentMergeScheduler.java:291-302`); a Rust thread is not an
+    /// (`ConcurrentMergeScheduler.java:292-303`); a Rust thread is not an
     /// object the scheduler can subclass, so each merge thread records itself
     /// here when it starts.
     static CURRENT_MERGE_THREAD: RefCell<Option<Arc<MergeThread>>> = const { RefCell::new(None) };
@@ -595,10 +638,10 @@ pub struct MergeThread {
     /// Equivalent to `MergeThread.mergeSource`; `None` once the thread has
     /// terminated.
     ///
-    /// **Divergence from Lucene 10.5.0, with no visible effect.** Java keeps
+    /// **Divergence from Lucene 10.6.1, with no visible effect.** Java keeps
     /// the reference for the life of the `MergeThread` object, and a thread
     /// whose merge failed stays in `mergeThreads` until `updateMergeThreads`
-    /// prunes it (`ConcurrentMergeScheduler.java:327-335`); the garbage
+    /// prunes it (`ConcurrentMergeScheduler.java:328-336`); the garbage
     /// collector reclaims the writer whatever cycle that closes. With
     /// reference counting, `IndexWriter` → config → scheduler →
     /// `mergeThreads` → this source → `IndexWriter` is a cycle that would
@@ -639,7 +682,7 @@ impl MergeThread {
     /// Creates the thread object for one merge.
     ///
     /// Equivalent to `MergeThread(MergeSource, OneMerge)`
-    /// (`ConcurrentMergeScheduler.java:715-720`), whose rate limiter is built
+    /// (`ConcurrentMergeScheduler.java:716-721`), whose rate limiter is built
     /// over the merge's progress; here it shares the merge's abort flag.
     ///
     /// `name` is the thread's name: Java's `getMergeThread` (and a subclass's
@@ -829,6 +872,11 @@ impl ConcurrentMergeScheduler {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Takes the scheduler's monitor, for a method that may wait on it.
+    fn monitor(&self) -> CmsMonitor<'_> {
+        CmsMonitor(Some(self.lock()))
+    }
+
     /// Installs the info stream this scheduler logs to.
     ///
     /// Equivalent to assigning the protected `MergeScheduler.infoStream`
@@ -937,7 +985,7 @@ impl ConcurrentMergeScheduler {
     }
 
     /// The inherited body of `ConcurrentMergeScheduler.close()`
-    /// (`ConcurrentMergeScheduler.java:466-476`), which a [`CloseOverride`]
+    /// (`ConcurrentMergeScheduler.java:467-477`), which a [`CloseOverride`]
     /// replaces.
     ///
     /// # Errors
@@ -945,17 +993,25 @@ impl ConcurrentMergeScheduler {
     /// The errors of `super.close()`.
     pub fn default_close(&self) -> Result<()> {
         merge_scheduler_close(self)?;
-        self.sync();
-        if let Some(executor) = self
-            .shared
-            .intra_merge_executor
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            executor.shutdown();
-        }
-        Ok(())
+        IOUtils::try_finally(
+            &mut (),
+            |()| {
+                self.sync();
+                Ok(())
+            },
+            |()| {
+                if let Some(executor) = self
+                    .shared
+                    .intra_merge_executor
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                {
+                    executor.shutdown();
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Installs, or with `None` removes, the override of
@@ -971,7 +1027,7 @@ impl ConcurrentMergeScheduler {
     }
 
     /// The protected field `ConcurrentMergeScheduler.intraMergeExecutor`
-    /// (`ConcurrentMergeScheduler.java:105`): the executor `initialize`
+    /// (`ConcurrentMergeScheduler.java:117`): the executor `initialize`
     /// creates, `None` before it.
     pub fn intra_merge_executor(&self) -> Option<Arc<dyn Executor>> {
         self.shared
@@ -985,7 +1041,7 @@ impl ConcurrentMergeScheduler {
     /// Sets how many merges may run at once and how many may be queued.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.setMaxMergesAndThreads(int, int)`
-    /// (`ConcurrentMergeScheduler.java:131-157`). Passing
+    /// (`ConcurrentMergeScheduler.java:132-158`). Passing
     /// [`AUTO_DETECT_MERGES_AND_THREADS`] for both arguments resets both counts
     /// to the sentinel, which `initialize` resolves from the machine's core
     /// count.
@@ -1040,10 +1096,10 @@ impl ConcurrentMergeScheduler {
     /// the storage kind.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.setDefaultMaxMergesAndThreads(boolean)`
-    /// (`ConcurrentMergeScheduler.java:165-193`). `spins` selects the
+    /// (`ConcurrentMergeScheduler.java:166-194`). `spins` selects the
     /// conservative defaults for rotational storage; `false` derives both
-    /// counts from [`std::thread::available_parallelism`], Java's
-    /// `Runtime.availableProcessors()`.
+    /// counts from [`available_processors`](crate::util::jvm::available_processors),
+    /// Java's `Runtime.availableProcessors()`.
     pub fn set_default_max_merges_and_threads(&self, spins: bool) {
         let mut state = self.lock();
         Self::set_default_max_merges_and_threads_locked(&mut state, spins);
@@ -1054,12 +1110,10 @@ impl ConcurrentMergeScheduler {
             state.max_thread_count = 1;
             state.max_merge_count = DEFAULT_MAX_MERGE_COUNT;
         } else {
-            let mut core_count = std::thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(1);
+            let mut core_count = crate::util::jvm::available_processors();
             // Let tests override this to help reproducing a failure on a
             // machine that has a different core count than the one where the
-            // test originally failed (`ConcurrentMergeScheduler.java:172-182`):
+            // test originally failed (`ConcurrentMergeScheduler.java:173-183`):
             // a value that does not parse is ignored, as Java's `catch
             // (Throwable ignored)` does.
             if let Some(value) = crate::util::system_property(DEFAULT_CPU_CORE_COUNT_PROPERTY) {
@@ -1164,7 +1218,7 @@ impl ConcurrentMergeScheduler {
     /// ignoring the calling thread if it is a merge thread.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.mergeThreadCount()`
-    /// (`ConcurrentMergeScheduler.java:519-530`).
+    /// (`ConcurrentMergeScheduler.java:520-531`).
     pub fn merge_thread_count(&self) -> usize {
         let state = self.lock();
         Self::merge_thread_count_locked(&state)
@@ -1202,8 +1256,8 @@ impl ConcurrentMergeScheduler {
             .position(|t| t.is_current_thread());
         debug_assert!(
             index.is_some(),
-            "merge thread {:?} was not found",
-            std::thread::current().name()
+            "merge thread {} was not found",
+            current_thread_to_string()
         );
         if let Some(index) = index {
             state.merge_threads.remove(index);
@@ -1213,7 +1267,7 @@ impl ConcurrentMergeScheduler {
     /// Re-rates the running merges whenever the set of merges changes.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.updateMergeThreads()`
-    /// (`ConcurrentMergeScheduler.java:312-420`): dead threads are pruned, the
+    /// (`ConcurrentMergeScheduler.java:315-421`): dead threads are pruned, the
     /// rest are sorted largest first, the biggest merges beyond
     /// `maxThreadCount` are stopped (rate `0`), and every other merge is rated
     /// by the throttle in force — so smaller merges are guaranteed to run
@@ -1337,7 +1391,7 @@ impl ConcurrentMergeScheduler {
     /// left on [`AUTO_DETECT_MERGES_AND_THREADS`].
     ///
     /// Equivalent to `ConcurrentMergeScheduler.initDynamicDefaults(Directory)`
-    /// (`ConcurrentMergeScheduler.java:422-432`), whose `Directory` argument
+    /// (`ConcurrentMergeScheduler.java:444-455`), whose `Directory` argument
     /// Java does not read.
     pub fn init_dynamic_defaults(&self) {
         let mut state = self.lock();
@@ -1355,7 +1409,7 @@ impl ConcurrentMergeScheduler {
     /// Waits for every running merge thread to finish.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.sync()`
-    /// (`ConcurrentMergeScheduler.java:461-498`): joins each live merge thread
+    /// (`ConcurrentMergeScheduler.java:462-499`): joins each live merge thread
     /// in turn, skipping the calling thread, since a merge thread waiting for
     /// itself would never finish.
     pub fn sync(&self) {
@@ -1385,7 +1439,7 @@ impl ConcurrentMergeScheduler {
     /// Blocks the calling thread while merging has fallen too far behind.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.maybeStall(MergeSource)`
-    /// (`ConcurrentMergeScheduler.java:614-645`). Returns `false` to tell the
+    /// (`ConcurrentMergeScheduler.java:615-646`). Returns `false` to tell the
     /// caller not to start any new merge — what Java answers when the caller
     /// is itself a merge thread, because stalling it would block the very
     /// work the stall is waiting for.
@@ -1397,15 +1451,14 @@ impl ConcurrentMergeScheduler {
     /// [`LuceneErrorKind::ThreadInterrupted`] when the thread is interrupted while
     /// it stalls, as `doStall()` throws `ThreadInterruptedException`.
     pub fn maybe_stall(&self, merge_source: &Arc<dyn MergeSource>) -> Result<bool> {
-        let state = self.lock();
-        self.maybe_stall_locked(state, merge_source).1
+        self.maybe_stall_locked(&mut self.monitor(), merge_source)
     }
 
-    fn maybe_stall_locked<'a>(
-        &'a self,
-        mut state: MutexGuard<'a, CmsState>,
+    fn maybe_stall_locked(
+        &self,
+        state: &mut CmsMonitor<'_>,
         merge_source: &Arc<dyn MergeSource>,
-    ) -> (MutexGuard<'a, CmsState>, Result<bool>) {
+    ) -> Result<bool> {
         let hook = self
             .shared
             .maybe_stall_override
@@ -1413,20 +1466,12 @@ impl ConcurrentMergeScheduler {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(hook) = hook {
-            return (state, hook(merge_source));
+            return hook(merge_source);
         }
         let mut start_stall_time: i64 = 0;
-        loop {
-            let has_pending_merges = match merge_source.has_pending_merges() {
-                Ok(has_pending_merges) => has_pending_merges,
-                Err(error) => return (state, Err(error)),
-            };
-            if !(has_pending_merges
-                && Self::merge_thread_count_locked(&state) as i64
-                    >= i64::from(state.max_merge_count))
-            {
-                break;
-            }
+        while merge_source.has_pending_merges()?
+            && Self::merge_thread_count_locked(state) as i64 >= i64::from(state.max_merge_count)
+        {
             // This means merging has fallen too far behind: we have already
             // created maxMergeCount threads, and now there's at least one more
             // merge pending. Only maxThreadCount of those threads actually run;
@@ -1438,7 +1483,7 @@ impl ConcurrentMergeScheduler {
                 // finishing and calling updateMergeThreads, and blocking it
                 // accomplishes nothing anyway (it's not really a segment
                 // producer).
-                return (state, Ok(false));
+                return Ok(false);
             }
             if start_stall_time == 0 {
                 start_stall_time = current_time_millis();
@@ -1446,11 +1491,7 @@ impl ConcurrentMergeScheduler {
                     self.message("    too many merges; stalling...");
                 }
             }
-            let (next_state, stalled) = self.do_stall_locked(state);
-            state = next_state;
-            if let Err(error) = stalled {
-                return (state, Err(error));
-            }
+            self.do_stall_locked(state)?;
         }
         if self.verbose() && start_stall_time != 0 {
             self.message(&format!(
@@ -1458,13 +1499,13 @@ impl ConcurrentMergeScheduler {
                 current_time_millis() - start_stall_time
             ));
         }
-        (state, Ok(true))
+        Ok(true)
     }
 
     /// Pauses the calling thread for a bit, releasing the monitor.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.doStall()`
-    /// (`ConcurrentMergeScheduler.java:653-660`), which waits at most 250 ms
+    /// (`ConcurrentMergeScheduler.java:654-661`), which waits at most 250 ms
     /// defensively, in case a notification is missed, and turns the
     /// `InterruptedException` of an interrupted wait into a
     /// `ThreadInterruptedException`.
@@ -1474,49 +1515,27 @@ impl ConcurrentMergeScheduler {
     /// Returns [`LuceneErrorKind::ThreadInterrupted`] when the thread is
     /// interrupted ([`InterruptHandle::interrupt`](crate::util::InterruptHandle::interrupt))
     /// before or while it waits.
-    fn do_stall_locked<'a>(
-        &'a self,
-        state: MutexGuard<'a, CmsState>,
-    ) -> (MutexGuard<'a, CmsState>, Result<()>) {
+    fn do_stall_locked(&self, state: &mut CmsMonitor<'_>) -> Result<()> {
         let hook = self
             .shared
             .do_stall_override
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(hook) = hook else {
-            return self.default_do_stall_locked(state);
-        };
-        let mut slot = Some(state);
-        let result = hook(&mut || {
-            let state = slot
-                .take()
-                .expect("INVARIANT: the monitor guard is back in its slot between calls");
-            let (state, stalled) = self.default_do_stall_locked(state);
-            slot = Some(state);
-            stalled
-        });
-        (
-            slot.expect("INVARIANT: the monitor guard is back in its slot after the hook"),
-            result,
-        )
+        match hook {
+            Some(hook) => hook(&mut || self.default_do_stall_locked(state)),
+            None => self.default_do_stall_locked(state),
+        }
     }
 
     /// The body of `ConcurrentMergeScheduler.doStall()`, which a
     /// [`DoStallOverride`] calls as `super.doStall()`.
-    fn default_do_stall_locked<'a>(
-        &'a self,
-        state: MutexGuard<'a, CmsState>,
-    ) -> (MutexGuard<'a, CmsState>, Result<()>) {
+    fn default_do_stall_locked(&self, state: &mut CmsMonitor<'_>) -> Result<()> {
         // Defensively wait for only .25 seconds in case we are missing a
         // .notify/All somewhere.
-        let (state, waited) = wait_interruptibly(
-            &self.shared.monitor_cond,
-            state,
-            Some(Duration::from_millis(250)),
-        )
-        .unwrap_or_else(PoisonError::into_inner);
-        (state, waited.map_err(LuceneError::thread_interrupted))
+        state
+            .wait(&self.shared.monitor_cond, Duration::from_millis(250))
+            .map_err(LuceneError::thread_interrupted)
     }
 
     /// Runs one merge.
@@ -1545,7 +1564,7 @@ impl ConcurrentMergeScheduler {
     /// The base `doMerge`: calls `merge_source.merge(merge)`.
     ///
     /// Equivalent to `super.doMerge(mergeSource, merge)` in an overriding
-    /// subclass (`ConcurrentMergeScheduler.java:661-664`).
+    /// subclass (`ConcurrentMergeScheduler.java:668-670`).
     ///
     /// # Errors
     ///
@@ -1561,7 +1580,7 @@ impl ConcurrentMergeScheduler {
     /// Creates and names a new merge thread.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.getMergeThread(MergeSource, OneMerge)`
-    /// (`ConcurrentMergeScheduler.java:667-673`). Java also marks the thread a
+    /// (`ConcurrentMergeScheduler.java:668-674`). Java also marks the thread a
     /// daemon; a Rust thread never keeps the process alive, so there is
     /// nothing to set.
     ///
@@ -1601,7 +1620,7 @@ impl ConcurrentMergeScheduler {
     }
 
     /// The body of `ConcurrentMergeScheduler.getMergeThread(MergeSource,
-    /// OneMerge)` (`ConcurrentMergeScheduler.java:667-673`), which a
+    /// OneMerge)` (`ConcurrentMergeScheduler.java:668-674`), which a
     /// [`GetMergeThreadOverride`] calls as `super.getMergeThread`.
     fn default_get_merge_thread_locked(
         state: &mut CmsState,
@@ -1645,7 +1664,7 @@ impl ConcurrentMergeScheduler {
 
     /// The body of a merge thread.
     ///
-    /// Equivalent to `MergeThread.run()` (`ConcurrentMergeScheduler.java:728-768`):
+    /// Equivalent to `MergeThread.run()` (`ConcurrentMergeScheduler.java:729-769`):
     /// runs the merge, then [`run_on_merge_finished`](Self::run_on_merge_finished);
     /// an aborted merge is ignored, and any other failure goes to
     /// [`handle_merge_exception`](Self::handle_merge_exception) unless
@@ -1667,7 +1686,7 @@ impl ConcurrentMergeScheduler {
             return;
         };
 
-        // `catch (Throwable exc)` (`ConcurrentMergeScheduler.java:756`): an
+        // `catch (Throwable exc)` (`ConcurrentMergeScheduler.java:757`): an
         // error, or a panic — this port's carrier of Java's unchecked
         // throwables — goes to `handleMergeException`.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
@@ -1717,14 +1736,15 @@ impl ConcurrentMergeScheduler {
     /// rest and wakes any stalled producer.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.runOnMergeFinished(MergeSource, OneMerge, MergeRateLimiter)`
-    /// (`ConcurrentMergeScheduler.java:681-707`). The merge call and the
+    /// (`ConcurrentMergeScheduler.java:682-708`). The merge call and the
     /// thread bookkeeping run under one hold of the monitor, otherwise a
     /// stalling decision could miss a pending merge.
     ///
     /// # Errors
     ///
     /// Propagates what scheduling the new merges raised, except an
-    /// already-closed writer, which Java ignores.
+    /// already-closed writer, which Java ignores; an `IOException` is wrapped
+    /// in an `UncheckedIOException`, as Java's method declares none.
     pub fn run_on_merge_finished(
         &self,
         merge_source: &Arc<dyn MergeSource>,
@@ -1732,35 +1752,42 @@ impl ConcurrentMergeScheduler {
         rate_limiter: &MergeRateLimiter,
     ) -> Result<()> {
         let _ = (merge, rate_limiter);
-        let state = self.lock();
+        let mut state = self.monitor();
         debug_assert!(
             state.merge_threads.iter().any(|t| t.is_current_thread()),
             "caller is not a merge thread"
         );
-        // Let CMS run new merges if necessary.
-        let (mut state, outcome) =
-            self.merge_locked(state, Arc::clone(merge_source), MergeTrigger::MergeFinished);
-        let outcome = match outcome {
-            Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::AlreadyClosed { .. }) => {
+        IOUtils::try_finally(
+            &mut state,
+            |state| {
+                // Let CMS run new merges if necessary.
+                match self.merge_locked(state, merge_source, MergeTrigger::MergeFinished) {
+                    Err(error) if matches!(error.kind(), LuceneErrorKind::AlreadyClosed { .. }) => {
+                        // OK
+                        Ok(())
+                    }
+                    Err(error) if error.is_io_exception() => {
+                        Err(LuceneError::unchecked_io_exception(error))
+                    }
+                    other => other,
+                }
+            },
+            // The `finally` (`ConcurrentMergeScheduler.java:701-708`).
+            |state| {
+                Self::remove_merge_thread_locked(state);
+                self.update_merge_threads_locked(state)?;
+                // In case we had stalled indexing, we can now wake up and
+                // possibly unstall.
+                self.shared.monitor_cond.notify_all();
                 Ok(())
-            }
-            other => other,
-        };
-        Self::remove_merge_thread_locked(&mut state);
-        let updated = self.update_merge_threads_locked(&mut state);
-        // In case we had stalled indexing, we can now wake up and possibly
-        // unstall.
-        self.shared.monitor_cond.notify_all();
-        // An exception thrown from Java's `finally` replaces the one the
-        // merge raised.
-        updated?;
-        outcome
+            },
+        )
     }
 
     /// Called when an error escapes a merge thread.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.handleMergeException(Throwable)`
-    /// (`ConcurrentMergeScheduler.java:772-774`), which throws
+    /// (`ConcurrentMergeScheduler.java:770-772`), which throws
     /// `MergePolicy.MergeException` out of the merge thread's `run()`, where
     /// the JVM reports it as an uncaught exception and the thread dies. The
     /// Rust counterpart of an uncaught exception ending a thread is a panic on
@@ -1770,7 +1797,7 @@ impl ConcurrentMergeScheduler {
     /// [`set_handle_merge_exception_override`](Self::set_handle_merge_exception_override)
     /// replaces this, as a subclass's override does.
     ///
-    /// **Divergence from Lucene 10.5.0 (user-approved).** An uncaught Java
+    /// **Divergence from Lucene 10.6.1 (user-approved).** An uncaught Java
     /// exception ends only the merge thread. A Rust panic ends only the thread
     /// as well when the crate is built with `panic = "unwind"` (the default),
     /// but under `panic = "abort"` it ends the whole process. An application
@@ -1840,7 +1867,7 @@ impl ConcurrentMergeScheduler {
     /// been running long enough to count as a backlog.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.isBacklog(long, OneMerge)`
-    /// (`ConcurrentMergeScheduler.java:801-822`). Java compares the `OneMerge`
+    /// (`ConcurrentMergeScheduler.java:802-823`). Java compares the `OneMerge`
     /// objects by identity; a clone here shares its identity with the merge it
     /// was cloned from ([`OneMerge::is_same_merge`]).
     fn is_backlog(state: &CmsState, now: i64, merge: &OneMerge) -> bool {
@@ -1867,7 +1894,7 @@ impl ConcurrentMergeScheduler {
     /// Tunes the IO throttle when a new merge starts.
     ///
     /// Equivalent to `ConcurrentMergeScheduler.updateIOThrottle(OneMerge, MergeRateLimiter)`
-    /// (`ConcurrentMergeScheduler.java:825-923`): a simple closed loop in
+    /// (`ConcurrentMergeScheduler.java:826-924`): a simple closed loop in
     /// which a new backlog raises the target rate by 20% up to
     /// [`MAX_MERGE_MB_PER_SEC`], no backlog lowers it by 10% down to
     /// [`MIN_MERGE_MB_PER_SEC`], and an existing backlog leaves it alone.
@@ -1991,23 +2018,21 @@ impl ConcurrentMergeScheduler {
             .unwrap_or_else(|| "_na_".to_string())
     }
 
-    /// `merge` under a held monitor; returns the monitor with the outcome.
+    /// `merge` under a held monitor.
     ///
     /// Equivalent to the body of the `synchronized`
     /// `ConcurrentMergeScheduler.merge(MergeSource, MergeTrigger)`
-    /// (`ConcurrentMergeScheduler.java:541-603`).
-    fn merge_locked<'a>(
-        &'a self,
-        mut state: MutexGuard<'a, CmsState>,
-        merge_source: Arc<dyn MergeSource>,
+    /// (`ConcurrentMergeScheduler.java:545-604`).
+    fn merge_locked(
+        &self,
+        state: &mut CmsMonitor<'_>,
+        merge_source: &Arc<dyn MergeSource>,
         trigger: MergeTrigger,
-    ) -> (MutexGuard<'a, CmsState>, Result<()>) {
+    ) -> Result<()> {
         if trigger == MergeTrigger::Closing {
             // Disable throttling on close.
             state.target_mb_per_sec = MAX_MERGE_MB_PER_SEC;
-            if let Err(error) = self.update_merge_threads_locked(&mut state) {
-                return (state, Err(error));
-            }
+            self.update_merge_threads_locked(state)?;
         }
 
         // First, quickly run through the newly proposed merges and add any
@@ -2021,67 +2046,45 @@ impl ConcurrentMergeScheduler {
 
         // Iterate, pulling from the IndexWriter's queue of pending merges,
         // until it's empty.
-        loop {
-            let (next_state, proceed) = self.maybe_stall_locked(state, &merge_source);
-            state = next_state;
-            match proceed {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => return (state, Err(error)),
-            }
-
-            let next_merge = match merge_source.get_next_merge() {
-                Ok(next_merge) => next_merge,
-                Err(error) => return (state, Err(error)),
-            };
-            let Some(merge) = next_merge else {
+        while self.maybe_stall_locked(state, merge_source)? {
+            let Some(merge) = merge_source.get_next_merge()? else {
                 if self.verbose() {
                     self.message("  no more merges pending; now return");
                 }
-                return (state, Ok(()));
+                return Ok(());
             };
 
-            // OK to spawn a new merge thread to handle this merge.
-            let new_merge_thread = match self.get_merge_thread_locked(
-                &mut state,
-                Arc::clone(&merge_source),
-                merge.clone(),
-            ) {
-                Ok(thread) => thread,
-                Err(error) => {
-                    merge_source.on_merge_finished(&merge);
-                    return (state, Err(error));
+            let launched = IOUtils::try_block(|| {
+                // OK to spawn a new merge thread to handle this merge.
+                let new_merge_thread =
+                    self.get_merge_thread_locked(state, Arc::clone(merge_source), merge.clone())?;
+                state.merge_threads.push(Arc::clone(&new_merge_thread));
+
+                self.update_io_throttle_locked(
+                    state,
+                    &new_merge_thread.merge,
+                    &new_merge_thread.rate_limiter,
+                )?;
+
+                if self.verbose() {
+                    self.message(&format!(
+                        "    launch new thread [{}]",
+                        new_merge_thread.get_name()
+                    ));
                 }
-            };
-            state.merge_threads.push(Arc::clone(&new_merge_thread));
 
-            // `ConcurrentMergeScheduler.java:585-601`: whatever fails from
-            // here on hands the merge back to its source.
-            if let Err(error) = self.update_io_throttle_locked(
-                &mut state,
-                &new_merge_thread.merge,
-                &new_merge_thread.rate_limiter,
-            ) {
+                self.start_merge_thread(&new_merge_thread)?;
+                self.update_merge_threads_locked(state)
+            });
+            // `finally { if (!success) { mergeSource.onMergeFinished(merge); } }`
+            // (`ConcurrentMergeScheduler.java:599-603`): whatever fails, a
+            // panic included, hands the merge back to its source.
+            if let Err(thrown) = launched {
                 merge_source.on_merge_finished(&merge);
-                return (state, Err(error));
-            }
-
-            if self.verbose() {
-                self.message(&format!(
-                    "    launch new thread [{}]",
-                    new_merge_thread.get_name()
-                ));
-            }
-
-            if let Err(error) = self
-                .start_merge_thread(&new_merge_thread)
-                .and_then(|()| self.update_merge_threads_locked(&mut state))
-            {
-                merge_source.on_merge_finished(&merge);
-                return (state, Err(error));
+                return Err(thrown.rethrow());
             }
         }
-        (state, Ok(()))
+        Ok(())
     }
 
     /// Renders the scheduler as Java's `toString()` does, under the simple
@@ -2163,16 +2166,15 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 
     /// Equivalent to `ConcurrentMergeScheduler.merge(MergeSource, MergeTrigger)`
-    /// (`ConcurrentMergeScheduler.java:541-603`): starts one merge thread per
+    /// (`ConcurrentMergeScheduler.java:545-604`): starts one merge thread per
     /// pending merge, stalling the caller while too many are running, and
     /// returns without waiting for them.
     fn merge(&self, merge_source: Arc<dyn MergeSource>, trigger: MergeTrigger) -> Result<()> {
-        let state = self.lock();
-        self.merge_locked(state, merge_source, trigger).1
+        self.merge_locked(&mut self.monitor(), &merge_source, trigger)
     }
 
     /// Equivalent to `ConcurrentMergeScheduler.wrapForMerge(OneMerge, Directory)`
-    /// (`ConcurrentMergeScheduler.java:288-311`): every output the merge
+    /// (`ConcurrentMergeScheduler.java:289-312`): every output the merge
     /// creates is rate-limited by the calling merge thread's limiter. The
     /// limiter is per thread, so with several merges running the combined IO
     /// rate can exceed the target.
@@ -2195,12 +2197,10 @@ impl MergeScheduler for ConcurrentMergeScheduler {
             })),
             // `throw new AssertionError("wrapForMerge should be called from
             // MergeThread. Current thread: " + mergeThread)`
-            // (`ConcurrentMergeScheduler.java:289-292`). **Divergence from
-            // Lucene 10.5.0.** `Thread.toString()` is `Thread[#id,name,
-            // priority,group]`; a Rust thread has only its name.
+            // (`ConcurrentMergeScheduler.java:290-293`).
             None => Err(LuceneError::from(LuceneErrorKind::AssertionError(format!(
                 "wrapForMerge should be called from MergeThread. Current thread: {}",
-                std::thread::current().name().unwrap_or("<unnamed>")
+                current_thread_to_string()
             )))),
         }
     }
@@ -2210,7 +2210,7 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 
     /// Equivalent to `ConcurrentMergeScheduler.getIntraMergeExecutor(OneMerge)`
-    /// (`ConcurrentMergeScheduler.java:276-284`): a merge estimated below
+    /// (`ConcurrentMergeScheduler.java:277-285`): a merge estimated below
     /// `MIN_BIG_MERGE_MB` gets the base same-thread executor, a bigger one
     /// the scheduler's `CachedExecutor`.
     ///
@@ -2249,7 +2249,7 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 
     /// Equivalent to `ConcurrentMergeScheduler.close()`
-    /// (`ConcurrentMergeScheduler.java:466-476`): `super.close()` shuts the
+    /// (`ConcurrentMergeScheduler.java:467-477`): `super.close()` shuts the
     /// base executor down, [`sync`](ConcurrentMergeScheduler::sync) waits for
     /// the merge threads, and, even when that fails, the intra-merge executor
     /// is shut down.
@@ -2267,7 +2267,7 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 
     /// Equivalent to `ConcurrentMergeScheduler.initialize(InfoStream, Directory)`
-    /// (`ConcurrentMergeScheduler.java:535-542`): records the info stream,
+    /// (`ConcurrentMergeScheduler.java:536-543`): records the info stream,
     /// resolves the auto-detected thread and merge counts, and creates the
     /// intra-merge executor once.
     fn initialize(
@@ -2298,13 +2298,34 @@ impl MergeScheduler for ConcurrentMergeScheduler {
     }
 }
 
+/// `Thread.currentThread().toString()`: `Thread[#id,name,priority,group]`.
+///
+/// The id is the number of the Rust thread, which, as `Thread.threadId()`,
+/// counts the threads of the process from the main thread, 1. A Rust thread
+/// has neither a priority nor a group, so they are those of a JVM thread
+/// nobody changed: `Thread.NORM_PRIORITY` and the group `main`. A thread
+/// without a name gets one of the shape the JVM generates, `Thread-<n>`.
+fn current_thread_to_string() -> String {
+    let thread = std::thread::current();
+    // `ThreadId` shows its number only through `Debug`, `ThreadId(<n>)`.
+    let id: String = format!("{:?}", thread.id())
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    match thread.name() {
+        Some(name) => format!("Thread[#{id},{name},5,main]"),
+        None => format!("Thread[#{id},Thread-{id},5,main]"),
+    }
+}
+
 /// A pool that hands each command to an idle thread, or starts one, up to a
 /// maximum, and lets an idle thread exit after a keep-alive.
 ///
 /// Equivalent to the `java.util.concurrent.ThreadPoolExecutor` that
 /// `ConcurrentMergeScheduler.CachedExecutor` constructs
-/// (`ConcurrentMergeScheduler.java:960-963`):
-/// `new ThreadPoolExecutor(0, 1024, 1L, TimeUnit.MINUTES, new SynchronousQueue<>())`
+/// (`ConcurrentMergeScheduler.java:960-968`):
+/// `new ThreadPoolExecutor(0, 1024, 1L, TimeUnit.MINUTES, new SynchronousQueue<>(),
+/// new NamedThreadFactory("CachedExecutor"))`
 /// with the default `AbortPolicy`. With no core threads and a
 /// `SynchronousQueue`, `execute` hands the command to a thread waiting for
 /// work (the most recent one, as the non-fair queue does), otherwise starts a
@@ -2313,16 +2334,12 @@ impl MergeScheduler for ConcurrentMergeScheduler {
 /// [`shutdown`](Self::shutdown) every command is rejected and the idle threads
 /// exit; running commands finish. A command that panics ends its thread, as a
 /// Java task that throws ends its worker.
-///
-/// **Divergence from Lucene 10.5.0.** `AbortPolicy`'s message is
-/// `"Task " + r + " rejected from " + executor`, built from the
-/// `toString()` of the task and of the pool; neither object exists here, so
-/// the message names the cause (shut down, or at the maximum pool size)
-/// instead. The rejection itself, and when it happens, are Java's.
 struct CachedThreadPool {
     state: Arc<Mutex<PoolState>>,
     maximum_pool_size: usize,
     keep_alive: Duration,
+    /// Names the threads the pool starts, Java's `threadFactory`.
+    thread_factory: NamedThreadFactory,
 }
 
 /// The pool's bookkeeping, guarded as Java's `mainLock` and `ctl` guard it.
@@ -2334,6 +2351,9 @@ struct PoolState {
     pool_size: usize,
     /// Set by `shutdown`, Java's `SHUTDOWN` run state.
     shut_down: bool,
+    /// The number of commands that have ended, Java's `completedTaskCount`
+    /// with the `completedTasks` of the live workers.
+    completed_tasks: u64,
     /// The identity of the next idle slot.
     next_id: u64,
     /// Test hook: the next thread start fails, as `Thread.start` can.
@@ -2347,13 +2367,18 @@ struct PoolState {
 
 impl CachedThreadPool {
     /// Equivalent to `new ThreadPoolExecutor(0, maximumPoolSize, keepAlive,
-    /// …, new SynchronousQueue<>())`.
-    fn new(maximum_pool_size: usize, keep_alive: Duration) -> Self {
+    /// …, new SynchronousQueue<>(), threadFactory)`.
+    fn new(
+        maximum_pool_size: usize,
+        keep_alive: Duration,
+        thread_factory: NamedThreadFactory,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(PoolState {
                 idle: Vec::new(),
                 pool_size: 0,
                 shut_down: false,
+                completed_tasks: 0,
                 next_id: 0,
                 #[cfg(test)]
                 fail_spawn: false,
@@ -2362,7 +2387,52 @@ impl CachedThreadPool {
             })),
             maximum_pool_size,
             keep_alive,
+            thread_factory,
         }
+    }
+
+    /// Equivalent to `ThreadPoolExecutor.reject(Runnable)` under the default
+    /// `AbortPolicy`, whose message is `"Task " + r + " rejected from " +
+    /// executor`.
+    ///
+    /// The task is rendered as the lambda `CachedExecutor.execute` submits,
+    /// `<class>$$Lambda/<address of the hidden class>@<identity hash>`, and the
+    /// pool as `ThreadPoolExecutor.toString()` does. The addresses and hashes,
+    /// which differ from one JVM run to the next, are those of the Rust code
+    /// and values; see
+    /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string).
+    fn reject(
+        &self,
+        command: crate::search::Command,
+        state: &PoolState,
+    ) -> crate::search::RejectedExecutionException {
+        use crate::index::index_reader::java_object_to_string;
+
+        let task = java_object_to_string(
+            &format!(
+                "org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda/0x{:016x}",
+                <CachedExecutor as Executor>::execute as *const () as usize
+            ),
+            &*command,
+        );
+        let executor = java_object_to_string(
+            "java.util.concurrent.ThreadPoolExecutor",
+            Arc::as_ref(&self.state),
+        );
+        let run_state = match (state.shut_down, state.pool_size) {
+            (false, _) => "Running",
+            (true, 0) => "Terminated",
+            (true, _) => "Shutting down",
+        };
+        // A `SynchronousQueue` holds nothing, so no task is ever queued.
+        let message = format!(
+            "Task {task} rejected from {executor}[{run_state}, pool size = {}, active threads = \
+             {}, queued tasks = 0, completed tasks = {}]",
+            state.pool_size,
+            state.pool_size - state.idle.len(),
+            state.completed_tasks
+        );
+        crate::search::RejectedExecutionException { command, message }
     }
 
     /// Equivalent to `ThreadPoolExecutor.execute(Runnable)`.
@@ -2372,10 +2442,7 @@ impl CachedThreadPool {
     ) -> std::result::Result<(), crate::search::RejectedExecutionException> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.shut_down {
-            return Err(crate::search::RejectedExecutionException {
-                command,
-                message: "Task rejected from a shut-down ThreadPoolExecutor".to_string(),
-            });
+            return Err(self.reject(command, &state));
         }
         // `SynchronousQueue.offer`: succeeds only when a thread is waiting.
         if let Some((_, slot)) = state.idle.pop() {
@@ -2396,18 +2463,15 @@ impl CachedThreadPool {
         }
         // `addWorker(command, false)`.
         if state.pool_size >= self.maximum_pool_size {
-            return Err(crate::search::RejectedExecutionException {
-                command,
-                message: format!(
-                    "Task rejected from a ThreadPoolExecutor at its maximum pool size {}",
-                    self.maximum_pool_size
-                ),
-            });
+            return Err(self.reject(command, &state));
         }
         state.pool_size += 1;
         #[cfg(test)]
         let fail_spawn = std::mem::take(&mut state.fail_spawn);
         drop(state);
+        // Java's factory names the thread before it is started, so a start
+        // that fails still consumes a number.
+        let name = self.thread_factory.next_thread_name();
         // The first command rides in a slot so that a thread that cannot be
         // started hands it back, as Java's caller still holds it.
         let first = Arc::new(Mutex::new(Some(command)));
@@ -2429,10 +2493,12 @@ impl CachedThreadPool {
             Err(std::io::Error::other("injected thread start failure"))
         } else {
             std::thread::Builder::new()
+                .name(name)
                 .spawn(crate::util::concurrent::with_thread_start_context(worker))
         };
         #[cfg(not(test))]
         let started = std::thread::Builder::new()
+            .name(name)
             .spawn(crate::util::concurrent::with_thread_start_context(worker));
         if let Err(error) = started {
             // `addWorkerFailed`, then `reject(command)`.
@@ -2462,7 +2528,7 @@ impl CachedThreadPool {
     /// unwinding, as `processWorkerExit` does for a worker that completed
     /// abruptly.
     ///
-    /// **Divergence from Lucene 10.5.0.** After a task that throws, Java's
+    /// **Divergence from Lucene 10.6.1.** After a task that throws, Java's
     /// `processWorkerExit` starts a replacement worker with no first task,
     /// which waits out the keep-alive and exits. This port starts none: the
     /// replacement takes no command it would not otherwise have been given a
@@ -2473,10 +2539,9 @@ impl CachedThreadPool {
         impl Drop for AbruptExit<'_> {
             fn drop(&mut self) {
                 if std::thread::panicking() {
-                    self.0
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .pool_size -= 1;
+                    let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.completed_tasks += 1;
+                    state.pool_size -= 1;
                 }
             }
         }
@@ -2488,6 +2553,7 @@ impl CachedThreadPool {
             let (slot, receiver) = std::sync::mpsc::sync_channel(1);
             let id = {
                 let mut state = pool.lock().unwrap_or_else(PoisonError::into_inner);
+                state.completed_tasks += 1;
                 if state.shut_down {
                     state.pool_size -= 1;
                     return;
@@ -2565,12 +2631,12 @@ impl CachedThreadPool {
 /// intra-merge work.
 ///
 /// Equivalent to the private `ConcurrentMergeScheduler.CachedExecutor`
-/// (`ConcurrentMergeScheduler.java:954-1004`): a command runs on a pool thread
+/// (`ConcurrentMergeScheduler.java:955-1011`): a command runs on a pool thread
 /// while fewer pool threads are active than `maxThreadCount - mergeThreads - 1`,
 /// and on the calling thread otherwise. A pool command that fails is handed to
 /// `handleMergeException` unless exceptions are suppressed.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java command fails by throwing a
+/// **Divergence from Lucene 10.6.1.** A Java command fails by throwing a
 /// `Throwable`, which `CachedExecutor` catches and hands to
 /// `handleMergeException`; a Rust command fails by panicking, so the panic is
 /// caught and handed on as a [`LuceneErrorKind::Merge`] carrying its message.
@@ -2586,11 +2652,16 @@ struct CachedExecutor {
 }
 
 impl CachedExecutor {
-    /// Equivalent to `CachedExecutor()` (`ConcurrentMergeScheduler.java:960-963`).
+    /// Equivalent to `CachedExecutor()` (`ConcurrentMergeScheduler.java:960-968`):
+    /// the pool's threads are named `CachedExecutor-<pool>-thread-<n>`.
     fn new(scheduler: std::sync::Weak<CmsShared>) -> Self {
         Self {
             active_count: Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            executor: CachedThreadPool::new(1024, Duration::from_secs(60)),
+            executor: CachedThreadPool::new(
+                1024,
+                Duration::from_secs(60),
+                NamedThreadFactory::new("CachedExecutor"),
+            ),
             scheduler,
         }
     }
@@ -2603,7 +2674,7 @@ impl CachedExecutor {
 
 impl Executor for CachedExecutor {
     /// Equivalent to `CachedExecutor.execute(Runnable)`
-    /// (`ConcurrentMergeScheduler.java:970-1002`).
+    /// (`ConcurrentMergeScheduler.java:977-1009`).
     ///
     /// # Errors
     ///
@@ -2615,7 +2686,7 @@ impl Executor for CachedExecutor {
         &self,
         command: crate::search::Command,
     ) -> std::result::Result<(), crate::search::RejectedExecutionException> {
-        // **Divergence from Lucene 10.5.0.** Java's inner class holds a strong
+        // **Divergence from Lucene 10.6.1.** Java's inner class holds a strong
         // reference to its `ConcurrentMergeScheduler`, which therefore cannot
         // be gone. The port's scheduler state owns this executor, so the
         // executor refers back through a `Weak` to avoid an `Arc` cycle; once
@@ -2713,7 +2784,7 @@ impl Executor for CachedExecutor {
 ///
 /// Equivalent to the anonymous `FilterDirectory` subclass
 /// `ConcurrentMergeScheduler.wrapForMerge` returns
-/// (`ConcurrentMergeScheduler.java:299-309`), which overrides only
+/// (`ConcurrentMergeScheduler.java:300-310`), which overrides only
 /// `createOutput`.
 struct RateLimitedMergeDirectory {
     inner: Arc<dyn Directory>,
@@ -2807,7 +2878,7 @@ impl Directory for RateLimitedMergeDirectory {
     }
 
     /// The anonymous class extends `FilterDirectory`
-    /// (`ConcurrentMergeScheduler.java:299`): over its `in`. It is not an
+    /// (`ConcurrentMergeScheduler.java:300`): over its `in`. It is not an
     /// `FSDirectory`, so [`Directory::as_fs_directory`] keeps its default.
     fn as_filter_directory(&self) -> Option<&dyn Directory> {
         Some(self.inner.as_ref())
@@ -2918,7 +2989,7 @@ pub struct MergeRateLimiter {
     /// `OneMergeProgress.abort()` does. A waiter sleeps on the
     /// condition until its time expires, the merge is aborted, or the rate
     /// changes.
-    pausing: Arc<(Mutex<()>, Condvar)>,
+    pausing: Arc<PauseSignal>,
 }
 
 impl Default for MergeRateLimiter {
@@ -2933,7 +3004,7 @@ impl MergeRateLimiter {
     pub fn new() -> Self {
         Self::with_progress(
             Arc::new(AtomicBool::new(false)),
-            Arc::new((Mutex::new(()), Condvar::new())),
+            Arc::new(PauseSignal::default()),
             Arc::new(Default::default()),
         )
     }
@@ -2942,7 +3013,7 @@ impl MergeRateLimiter {
     ///
     /// Equivalent to `MergeRateLimiter(OneMergeProgress)`, which
     /// `MergeThread` calls with `merge.getMergeProgress()`
-    /// (`ConcurrentMergeScheduler.java:719`): the limiter observes the merge's
+    /// (`ConcurrentMergeScheduler.java:720`): the limiter observes the merge's
     /// abort flag and records its pauses into the merge's pause times.
     pub fn for_merge(merge: &OneMerge) -> Self {
         Self::with_progress(
@@ -2954,7 +3025,7 @@ impl MergeRateLimiter {
 
     fn with_progress(
         aborted: Arc<AtomicBool>,
-        pausing: Arc<(Mutex<()>, Condvar)>,
+        pausing: Arc<PauseSignal>,
         pause_times_ns: Arc<PauseTimes>,
     ) -> Self {
         let limiter = Self {
@@ -3044,10 +3115,10 @@ impl MergeRateLimiter {
 
     /// Returns the target throughput.
     pub fn get_mb_per_sec(&self) -> f64 {
-        self.mb_per_sec
+        *self
+            .mb_per_sec
             .lock()
-            .map(|guard| *guard)
-            .unwrap_or(f64::INFINITY)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns how many bytes have passed through the limiter.
@@ -3092,7 +3163,9 @@ impl MergeRateLimiter {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::MergeAborted`] once the merge has been aborted,
-    /// which is Java's `MergePolicy.MergeAbortedException`.
+    /// which is Java's `MergePolicy.MergeAbortedException`, and
+    /// `ThreadInterruptedException` when the thread is interrupted while it is
+    /// paused (`MergeRateLimiter.java:166-168`).
     pub fn pause(&self, bytes: i64) -> Result<i64> {
         self.total_bytes_written.fetch_add(bytes, Ordering::Relaxed);
 
@@ -3119,7 +3192,9 @@ impl MergeRateLimiter {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::MergeAborted`] when the merge has been aborted,
-    /// which is where Java throws `MergePolicy.MergeAbortedException`.
+    /// which is where Java throws `MergePolicy.MergeAbortedException`, and
+    /// `ThreadInterruptedException` when the thread is interrupted while it is
+    /// paused.
     fn maybe_pause(&self, bytes: i64) -> Result<i64> {
         // Now is a good time to abort the merge:
         if self.is_aborted() {
@@ -3179,7 +3254,9 @@ impl MergeRateLimiter {
         } else {
             PauseReason::Paused
         };
-        self.pause_nanos(cur_pause_ns, reason, rate);
+        // `throw new ThreadInterruptedException(ie)` (`MergeRateLimiter.java:166-168`).
+        self.pause_nanos(cur_pause_ns, reason, rate)
+            .map_err(LuceneError::thread_interrupted)?;
         Ok(now_ns() - start)
     }
 
@@ -3190,33 +3267,47 @@ impl MergeRateLimiter {
     /// BooleanSupplier)`. The condition Java passes from `maybePause` is
     /// `rate == mbPerSec`, so a rate change ends the pause immediately; that is
     /// `expected_rate` here.
-    fn pause_nanos(&self, pause_nanos: i64, reason: PauseReason, expected_rate: f64) {
+    ///
+    /// # Errors
+    ///
+    /// The `InterruptedException` of `pausing.awaitNanos` when the thread is
+    /// interrupted; the time paused so far is recorded all the same, as Java
+    /// does in its `finally`.
+    fn pause_nanos(
+        &self,
+        pause_nanos: i64,
+        reason: PauseReason,
+        expected_rate: f64,
+    ) -> std::result::Result<(), crate::util::InterruptedException> {
         let start = now_ns();
-        let mut remaining = Duration::from_nanos(pause_nanos.max(0) as u64);
+        let pause = Duration::from_nanos(pause_nanos.max(0) as u64);
+        let mut remaining = pause;
+        let mut waited = Ok(());
         let (lock, pausing) = &*self.pausing;
         let mut guard = match lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        while !remaining.is_zero() && !self.is_aborted() && self.get_mb_per_sec() == expected_rate {
-            let waited = match pausing.wait_timeout(guard, remaining) {
-                Ok(result) => result,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard = waited.0;
-            // `Condition.awaitNanos` returns what is left of the deadline; a
-            // `WaitTimeoutResult` that timed out means nothing is left.
-            remaining = if waited.1.timed_out() {
-                Duration::ZERO
-            } else {
-                let elapsed = Duration::from_nanos((now_ns() - start).max(0) as u64);
-                Duration::from_nanos(pause_nanos.max(0) as u64).saturating_sub(elapsed)
-            };
+        while waited.is_ok()
+            && !remaining.is_zero()
+            && !self.is_aborted()
+            && self.get_mb_per_sec() == expected_rate
+        {
+            (guard, waited) = wait_interruptibly(
+                pausing,
+                guard,
+                Some(remaining.min(INTERRUPTIBLE_WAIT_STRETCH)),
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+            // `Condition.awaitNanos` returns what is left of the deadline.
+            let elapsed = Duration::from_nanos((now_ns() - start).max(0) as u64);
+            remaining = pause.saturating_sub(elapsed);
         }
         drop(guard);
         // `timeUpdate.addAndGet(System.nanoTime() - start)`, where `timeUpdate`
         // is `pauseTimesNS.get(reason)` (`MergePolicy.java:142, 150`).
         self.pause_times_ns[reason.ordinal()].fetch_add(now_ns() - start, Ordering::Relaxed);
+        waited
     }
 }
 
@@ -3319,7 +3410,7 @@ impl MultiIndexMergeScheduler {
     /// Installs the info stream on the combined scheduler.
     ///
     /// Equivalent to `MultiIndexMergeScheduler.setInfoStream(InfoStream)`
-    /// (`MultiIndexMergeScheduler.java:83-85`), which forwards because the
+    /// (`MultiIndexMergeScheduler.java:87-89`), which forwards because the
     /// combined scheduler is the one running the merges.
     pub fn set_info_stream(&self, info_stream: Arc<dyn InfoStream>) {
         self.combined_merge_scheduler.set_info_stream(info_stream);
@@ -3700,7 +3791,7 @@ impl crate::internal::tests_hooks::ConcurrentMergeSchedulerAccess
 /// [`TestSecrets`](crate::internal::tests_hooks::TestSecrets), once.
 ///
 /// Equivalent to `ConcurrentMergeScheduler`'s `static {}` block
-/// (`ConcurrentMergeScheduler.java:944-946`), which
+/// (`ConcurrentMergeScheduler.java:945-947`), which
 /// `TestSecrets.ensureInitialized(ConcurrentMergeScheduler.class)` triggers.
 pub(crate) fn register_test_secrets() {
     static INITIALIZED: std::sync::Once = std::sync::Once::new();
@@ -3718,7 +3809,7 @@ pub(crate) fn register_test_secrets() {
 mod intra_merge_executor_tests {
     //! `MergeScheduler.getIntraMergeExecutor`/`close` (`MergeScheduler.java:38,60-73`),
     //! `ConcurrentMergeScheduler.getIntraMergeExecutor`/`close`/`CachedExecutor`
-    //! (`ConcurrentMergeScheduler.java:276-284,466-476,954-1004`) and the
+    //! (`ConcurrentMergeScheduler.java:277-285,467-477,955-1011`) and the
     //! `ThreadPoolExecutor` the latter constructs.
     use super::*;
     use crate::index::SegmentCommitInfo;
@@ -3855,8 +3946,8 @@ mod intra_merge_executor_tests {
     }
 
     /// A big merge gets the `CachedExecutor`, which runs an admitted command
-    /// on a pool thread (`ConcurrentMergeScheduler.java:983-996`) and whose
-    /// pool rejects once the scheduler is closed (`:466-476`).
+    /// on a pool thread (`ConcurrentMergeScheduler.java:991-1003`) and whose
+    /// pool rejects once the scheduler is closed (`:467-477`).
     #[test]
     fn a_big_merge_gets_the_cached_executor_which_rejects_after_close() {
         let cms = ConcurrentMergeScheduler::new();
@@ -3881,7 +3972,7 @@ mod intra_merge_executor_tests {
 
     /// With no thread to spare — `maxThreadCount - mergeThreads - 1` active
     /// pool commands already — the command runs on the calling thread
-    /// (`ConcurrentMergeScheduler.java:973-984,998-1000`).
+    /// (`ConcurrentMergeScheduler.java:980-991,1007-1008`).
     #[test]
     fn at_the_thread_limit_the_cached_executor_runs_on_the_caller() {
         let cms = ConcurrentMergeScheduler::new();
@@ -3901,7 +3992,7 @@ mod intra_merge_executor_tests {
     }
 
     /// A pool command that fails reaches `handleMergeException`
-    /// (`ConcurrentMergeScheduler.java:986-993`).
+    /// (`ConcurrentMergeScheduler.java:993-1000`).
     #[test]
     fn a_failing_pool_command_reaches_handle_merge_exception() {
         let cms = ConcurrentMergeScheduler::new();
@@ -3930,7 +4021,7 @@ mod intra_merge_executor_tests {
         MergeScheduler::close(&cms).unwrap();
     }
 
-    /// Java asserts the executor exists (`ConcurrentMergeScheduler.java:278`).
+    /// Java asserts the executor exists (`ConcurrentMergeScheduler.java:279`).
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "scaledExecutor is not initialized")]
@@ -3945,7 +4036,11 @@ mod intra_merge_executor_tests {
     /// rejects.
     #[test]
     fn the_cached_pool_reuses_expires_caps_and_rejects_as_java_does() {
-        let pool = CachedThreadPool::new(1, Duration::from_millis(300));
+        let pool = CachedThreadPool::new(
+            1,
+            Duration::from_millis(300),
+            NamedThreadFactory::new("test"),
+        );
         let (tx, rx) = mpsc::channel();
         let first = tx.clone();
         pool.execute(Box::new(move || {
@@ -4024,7 +4119,7 @@ mod intra_merge_executor_tests {
     #[test]
     fn shutdown_ends_an_idle_thread_before_its_keep_alive() {
         let keep_alive = Duration::from_secs(60);
-        let pool = CachedThreadPool::new(4, keep_alive);
+        let pool = CachedThreadPool::new(4, keep_alive, NamedThreadFactory::new("test"));
         pool.execute(Box::new(|| {})).unwrap();
         let started = std::time::Instant::now();
         while pool
@@ -4054,7 +4149,8 @@ mod intra_merge_executor_tests {
     /// (`ThreadPoolExecutor.addWorker`, `reject`).
     #[test]
     fn a_thread_that_cannot_start_rejects_and_returns_the_command() {
-        let pool = CachedThreadPool::new(4, Duration::from_secs(60));
+        let pool =
+            CachedThreadPool::new(4, Duration::from_secs(60), NamedThreadFactory::new("test"));
         pool.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4077,7 +4173,11 @@ mod intra_merge_executor_tests {
     /// `compareAndDecrementWorkerCount`), before it returns.
     #[test]
     fn an_expiring_thread_leaves_the_count_when_it_decides_to_exit() {
-        let pool = CachedThreadPool::new(4, Duration::from_millis(50));
+        let pool = CachedThreadPool::new(
+            4,
+            Duration::from_millis(50),
+            NamedThreadFactory::new("test"),
+        );
         let pause = Arc::new(std::sync::Barrier::new(2));
         pool.state
             .lock()
@@ -4088,6 +4188,250 @@ mod intra_merge_executor_tests {
         pause.wait();
         assert_eq!(pool.pool_size(), 0);
         pause.wait();
+    }
+
+    /// Runs two tasks at once through the `CachedExecutor` of a new scheduler
+    /// and answers the names of their threads, in submission order.
+    fn names_of_two_concurrent_tasks() -> [String; 2] {
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(8, 8).unwrap();
+        cms.initialize(
+            Arc::new(crate::util::NoOutputInfoStream),
+            &(Arc::new(crate::store::ByteBuffersDirectory::default()) as Arc<dyn Directory>),
+        )
+        .unwrap();
+        let executor = cms
+            .get_intra_merge_executor(&one_merge(BIG))
+            .unwrap()
+            .unwrap();
+        // Neither task ends before both run, so each has a thread of its own.
+        let both = Arc::new(std::sync::Barrier::new(3));
+        let (tx, rx) = mpsc::channel();
+        let names = [(); 2].map(|()| {
+            let (tx, both) = (tx.clone(), Arc::clone(&both));
+            executor
+                .execute(Box::new(move || {
+                    tx.send(std::thread::current().name().map(str::to_owned))
+                        .unwrap();
+                    both.wait();
+                }))
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("a pool thread is named")
+        });
+        both.wait();
+        MergeScheduler::close(&cms).unwrap();
+        names
+    }
+
+    /// The pool number of `CachedExecutor-<pool>-thread-<thread>`.
+    fn pool_number(name: &str, thread: u32) -> u32 {
+        name.strip_prefix("CachedExecutor-")
+            .and_then(|rest| rest.strip_suffix(&format!("-thread-{thread}")))
+            .and_then(|pool| pool.parse().ok())
+            .unwrap_or_else(|| panic!("{name} is not CachedExecutor-<pool>-thread-{thread}"))
+    }
+
+    /// `new NamedThreadFactory("CachedExecutor")`
+    /// (`ConcurrentMergeScheduler.java:960-968` of 10.6.1): the threads of one
+    /// executor share its pool number and are counted from 1; another
+    /// scheduler's executor has a pool number of its own. Lucene 10.5.0 left
+    /// the JDK's `pool-N-thread-M`, and the port left them unnamed.
+    #[test]
+    fn intra_merge_threads_are_named_after_their_executor() {
+        let [first, second] = names_of_two_concurrent_tasks();
+        let pool = pool_number(&first, 1);
+        assert_eq!(pool, pool_number(&second, 2));
+        let [other, _] = names_of_two_concurrent_tasks();
+        assert_ne!(pool, pool_number(&other, 1));
+    }
+
+    /// Asserts that `pool` refuses a command with the text of
+    /// `ThreadPoolExecutor.AbortPolicy` ending in `state`.
+    fn assert_rejects(pool: &CachedThreadPool, state: &str) {
+        let Err(rejected) = pool.execute(Box::new(|| {})) else {
+            panic!("the pool accepted a command in state {state}");
+        };
+        let expected = format!(
+            "Task org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda/0x{{hash}}\
+             @{{hash}} rejected from java.util.concurrent.ThreadPoolExecutor@{{hash}}{state}"
+        );
+        assert!(
+            crate::store::matches_java_text(&rejected.message, &expected),
+            "{} does not match {expected}",
+            rejected.message
+        );
+    }
+
+    /// `ThreadPoolExecutor.reject` under `AbortPolicy`: `"Task " + r +
+    /// " rejected from " + executor`, with the executor's `toString()` in its
+    /// three run states.
+    #[test]
+    fn a_rejection_prints_the_state_of_the_pool() {
+        let pool =
+            CachedThreadPool::new(1, Duration::from_secs(60), NamedThreadFactory::new("test"));
+        assert!(accepts(&PoolAsExecutor(&pool)));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while pool.state.lock().unwrap().idle.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the thread is idle");
+            std::thread::yield_now();
+        }
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let running = Arc::clone(&gate);
+        pool.execute(Box::new(move || {
+            running.wait();
+        }))
+        .unwrap();
+        assert_rejects(
+            &pool,
+            "[Running, pool size = 1, active threads = 1, queued tasks = 0, completed tasks = 1]",
+        );
+        pool.shutdown();
+        assert_rejects(
+            &pool,
+            "[Shutting down, pool size = 1, active threads = 1, queued tasks = 0, \
+             completed tasks = 1]",
+        );
+        gate.wait();
+        while pool.pool_size() != 0 {
+            assert!(std::time::Instant::now() < deadline, "the thread ends");
+            std::thread::yield_now();
+        }
+        assert_rejects(
+            &pool,
+            "[Terminated, pool size = 0, active threads = 0, queued tasks = 0, \
+             completed tasks = 2]",
+        );
+    }
+
+    /// `ConcurrentMergeScheduler.wrapForMerge` throws an `AssertionError` off
+    /// a merge thread, naming the thread as `Thread.toString()` does.
+    #[test]
+    fn wrap_for_merge_off_a_merge_thread_is_an_assertion_error() {
+        let cms = ConcurrentMergeScheduler::new();
+        let error = std::thread::Builder::new()
+            .name("not-a-merge-thread".to_string())
+            .spawn(move || {
+                let dir: Arc<dyn Directory> =
+                    Arc::new(crate::store::ByteBuffersDirectory::default());
+                cms.wrap_for_merge(&one_merge(0), dir)
+                    .map(|_| ())
+                    .unwrap_err()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let LuceneErrorKind::AssertionError(message) = error.kind() else {
+            panic!("{error:?} is not an AssertionError");
+        };
+        let id = message
+            .strip_prefix(
+                "wrapForMerge should be called from MergeThread. Current thread: Thread[#",
+            )
+            .and_then(|rest| rest.strip_suffix(",not-a-merge-thread,5,main]"))
+            .unwrap_or_else(|| panic!("unexpected message {message}"));
+        assert!(id.parse::<u64>().is_ok(), "{id} is a thread id");
+    }
+
+    /// The message of a rejection is `"Task " + r + " rejected from " +
+    /// executor` (`ThreadPoolExecutor.AbortPolicy`), with the pool's
+    /// `toString()`: full, shutting down and terminated, as the JDK's pool
+    /// renders itself, and whole for the executor a closed
+    /// `ConcurrentMergeScheduler` has handed out.
+    #[test]
+    fn rejections_read_as_the_jdk_pool_writes_them() {
+        use crate::census_gap_tests::{run_index_oracle, without_identities};
+
+        let pool =
+            CachedThreadPool::new(1, Duration::from_secs(60), NamedThreadFactory::new("test"));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        pool.execute(Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        }))
+        .unwrap();
+        started_rx.recv().unwrap();
+        let mut actual = Vec::new();
+        let mut reject =
+            |outcome: std::result::Result<(), crate::search::RejectedExecutionException>| {
+                actual.push(without_identities(
+                    &outcome.expect_err("the task was accepted").message,
+                ));
+            };
+        reject(pool.execute(Box::new(|| {})));
+        pool.shutdown();
+        reject(pool.execute(Box::new(|| {})));
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while pool.pool_size() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the pool never terminated"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        reject(pool.execute(Box::new(|| {})));
+
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(8, 4).unwrap();
+        cms.initialize(
+            Arc::new(crate::util::NoOutputInfoStream),
+            &(Arc::new(crate::store::ByteBuffersDirectory::default()) as Arc<dyn Directory>),
+        )
+        .unwrap();
+        let executor = cms
+            .get_intra_merge_executor(&one_merge(1 << 30))
+            .unwrap()
+            .unwrap();
+        MergeScheduler::close(&cms).unwrap();
+        reject(executor.execute(Box::new(|| {})));
+
+        // The first three tasks are lambdas of the oracle itself.
+        let expected: Vec<String> = run_index_oracle(&["pool"])
+            .iter()
+            .map(|line| {
+                without_identities(&line.replace(
+                    "org.apache.lucene.index.RuceneFixIndexOracle$$Lambda",
+                    "org.apache.lucene.index.ConcurrentMergeScheduler$CachedExecutor$$Lambda",
+                ))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    /// `ConcurrentMergeScheduler.wrapForMerge` asserts that a merge thread
+    /// calls it (`ConcurrentMergeScheduler.java:290-293`).
+    #[test]
+    fn wrap_for_merge_off_a_merge_thread_fails_as_lucene_does() {
+        use crate::census_gap_tests::{run_index_oracle, without_identities};
+
+        let message = std::thread::Builder::new()
+            .name("not-a-merge".to_string())
+            .spawn(|| {
+                let dir: Arc<dyn Directory> =
+                    Arc::new(crate::store::ByteBuffersDirectory::default());
+                let cms = ConcurrentMergeScheduler::new();
+                cms.initialize(Arc::new(crate::util::NoOutputInfoStream), &dir)
+                    .unwrap();
+                let error = cms
+                    .wrap_for_merge(&one_merge(1 << 30), dir)
+                    .err()
+                    .expect("off a merge thread");
+                match &error.kind {
+                    LuceneErrorKind::AssertionError(message) => message.clone(),
+                    other => panic!("not an AssertionError: {other}"),
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected: Vec<String> = run_index_oracle(&["wrap"])
+            .iter()
+            .map(|line| without_identities(line))
+            .collect();
+        assert_eq!([without_identities(&message)].as_slice(), expected);
     }
 
     /// Lets a `CachedThreadPool` be driven through [`accepts`].
@@ -4104,8 +4448,69 @@ mod intra_merge_executor_tests {
 }
 
 #[cfg(test)]
+mod merge_rate_limiter_tests {
+    use super::*;
+
+    /// `getMBPerSec()` reads a volatile field (`MergeRateLimiter.java:75-77`),
+    /// which a panic of another thread leaves as it was set.
+    #[test]
+    fn the_rate_is_kept_despite_a_poisoned_lock() {
+        let limiter = MergeRateLimiter::new();
+        crate::util::poison(&limiter.mb_per_sec);
+        limiter.set_mb_per_sec(12.5).unwrap();
+        assert_eq!(limiter.get_mb_per_sec(), 12.5);
+    }
+
+    /// `maybePause` turns the `InterruptedException` of the pause into a
+    /// `ThreadInterruptedException` (`MergeRateLimiter.java:166-168`), and
+    /// `pauseNanos` records the time in its `finally`
+    /// (`MergePolicy.java:148-151`). A rate of `0` stops the merge, so only
+    /// the interrupt can end the pause.
+    #[test]
+    fn an_interrupt_ends_the_pause_of_a_merge() {
+        use crate::util::InterruptHandle;
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let limiter = Arc::new(MergeRateLimiter::new());
+        limiter.set_mb_per_sec(0.0).unwrap();
+        let (handle_tx, handle_rx) = mpsc::channel();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        let pausing = Arc::clone(&limiter);
+        std::thread::spawn(move || {
+            handle_tx.send(InterruptHandle::current()).unwrap();
+            let outcome = pausing
+                .pause(1024 * 1024)
+                .map_err(|error| (error.java_simple_name(), error.to_string()));
+            let _ = outcome_tx.send((outcome, InterruptHandle::current().is_interrupted()));
+        });
+        let handle = handle_rx.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.is_waiting() {
+            assert!(Instant::now() < deadline, "the thread never paused");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        handle.interrupt();
+        let outcome = outcome_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the interrupt did not end the pause");
+        assert_eq!(
+            outcome,
+            (
+                Err((
+                    "ThreadInterruptedException",
+                    "java.lang.InterruptedException".to_string()
+                )),
+                false
+            )
+        );
+        assert!(limiter.get_total_stopped_ns() > 0, "the pause is recorded");
+    }
+}
+
+#[cfg(test)]
 mod do_stall_interrupt_tests {
-    //! `ConcurrentMergeScheduler.doStall()` (`ConcurrentMergeScheduler.java:653-660`)
+    //! `ConcurrentMergeScheduler.doStall()` (`ConcurrentMergeScheduler.java:654-661`)
     //! catches the `InterruptedException` of its `wait(250)` and throws
     //! `ThreadInterruptedException`.
     use super::*;
@@ -4125,13 +4530,11 @@ mod do_stall_interrupt_tests {
         let stalling = Arc::clone(&cms);
         std::thread::spawn(move || {
             handle_tx.send(InterruptHandle::current()).unwrap();
-            let mut state = stalling.lock();
+            let mut state = stalling.monitor();
             // A stalled producer stalls again after each 250 ms wait, as
             // `maybeStall` loops; bounded so the test cannot hang.
             for _ in 0..40 {
-                let (next_state, stalled) = stalling.do_stall_locked(state);
-                state = next_state;
-                if let Err(error) = stalled {
+                if let Err(error) = stalling.do_stall_locked(&mut state) {
                     let _ = outcome_tx.send(Some((
                         error.java_simple_name(),
                         error.to_string(),
@@ -4160,5 +4563,138 @@ mod do_stall_interrupt_tests {
                 false
             ))
         );
+    }
+}
+
+#[cfg(test)]
+mod merge_finally_tests {
+    //! The `finally` blocks of `ConcurrentMergeScheduler.merge` and
+    //! `runOnMergeFinished` (`ConcurrentMergeScheduler.java:599-603, 701-708`)
+    //! run after a panic, the port's unchecked exception.
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Hands out `merges`, then panics if it is told to.
+    struct Source {
+        merges: Mutex<Vec<OneMerge>>,
+        panics_when_empty: bool,
+        finished: AtomicUsize,
+    }
+
+    impl Source {
+        fn new(merges: usize, panics_when_empty: bool) -> Arc<Self> {
+            let merges = (0..merges)
+                .map(|n| {
+                    OneMerge::new(vec![crate::codecs::tests::test_segment_commit_info(
+                        &format!("_{n}"),
+                        1,
+                    )])
+                    .unwrap()
+                })
+                .collect();
+            Arc::new(Self {
+                merges: Mutex::new(merges),
+                panics_when_empty,
+                finished: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl fmt::Display for Source {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("source")
+        }
+    }
+
+    impl MergeSource for Source {
+        fn get_next_merge(&self) -> Result<Option<OneMerge>> {
+            let merge = self
+                .merges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop();
+            assert!(merge.is_some() || !self.panics_when_empty, "no merge left");
+            Ok(merge)
+        }
+
+        fn on_merge_finished(&self, _merge: &OneMerge) {
+            self.finished.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn has_pending_merges(&self) -> Result<bool> {
+            Ok(!self
+                .merges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty())
+        }
+
+        fn merge(&self, _merge: OneMerge) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A merge whose thread cannot be made is handed back to its source, else
+    /// the writer waits for it for ever.
+    #[test]
+    fn a_merge_whose_thread_panics_on_creation_is_handed_back() {
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(2, 1).unwrap();
+        cms.set_get_merge_thread_override(Some(Arc::new(|_, _, _| panic!("no thread"))));
+        let source = Source::new(1, false);
+        let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            MergeScheduler::merge(
+                &cms,
+                Arc::clone(&source) as Arc<dyn MergeSource>,
+                MergeTrigger::Explicit,
+            )
+        }));
+        assert_eq!(
+            merged
+                .expect_err("the panic goes on")
+                .downcast_ref::<&str>(),
+            Some(&"no thread")
+        );
+        assert_eq!(source.finished.load(Ordering::SeqCst), 1);
+        assert!(cms.merge_threads().is_empty());
+    }
+
+    /// The thread leaves the list, and the producers stalled on it are woken,
+    /// though the source fails when the thread asks it for its next merge; the
+    /// failure goes on to `handleMergeException`.
+    #[test]
+    fn a_merge_thread_leaves_the_list_when_the_next_merge_panics() {
+        let cms = ConcurrentMergeScheduler::new();
+        cms.set_max_merges_and_threads(2, 1).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let listed = cms.handle();
+        cms.set_handle_merge_exception_override(Some(Arc::new(move |error: LuceneError| {
+            tx.lock()
+                .unwrap()
+                .send((listed.merge_threads().len(), error.to_string()))
+                .unwrap();
+        })));
+        // The caller itself never asks for a second merge: `maybeStall` stops
+        // it once the first is under way.
+        cms.set_maybe_stall_override(Some(Arc::new({
+            let first = AtomicBool::new(true);
+            let caller = std::thread::current().id();
+            move |_| Ok(std::thread::current().id() != caller || first.swap(false, Ordering::SeqCst))
+        })));
+        let source = Source::new(1, true);
+        MergeScheduler::merge(
+            &cms,
+            Arc::clone(&source) as Arc<dyn MergeSource>,
+            MergeTrigger::Explicit,
+        )
+        .unwrap();
+        let (threads, error) = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the failure reached handleMergeException");
+        assert!(error.contains("no merge left"), "{error}");
+        assert_eq!(threads, 0, "the merge thread is still listed");
+        cms.sync();
+        cms.set_handle_merge_exception_override(None);
     }
 }

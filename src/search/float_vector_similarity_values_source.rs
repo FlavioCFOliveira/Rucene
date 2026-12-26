@@ -66,6 +66,10 @@ impl VectorSimilarityValuesSource for FloatVectorSimilarityValuesSource {
 }
 
 impl DoubleValuesSource for FloatVectorSimilarityValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.search.FloatVectorSimilarityValuesSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,
@@ -92,7 +96,11 @@ impl DoubleValuesSource for FloatVectorSimilarityValuesSource {
             .downcast_ref::<FloatVectorSimilarityValuesSource>()
         {
             Some(other) => {
-                self.field_name == other.field_name && self.query_vector == other.query_vector
+                self.field_name == other.field_name
+                    && crate::util::java_collections::java_arrays_equals_floats(
+                        &self.query_vector,
+                        &other.query_vector,
+                    )
             }
             None => false,
         }

@@ -76,7 +76,7 @@ impl<O1: Outputs, O2: Outputs> PairOutputs<O1, O2> {
     ///
     /// Equivalent to the private `PairOutputs.valid(Pair)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Two of Java's three checks compare
+    /// **Divergence from Lucene 10.6.1.** Two of Java's three checks compare
     /// object identity — that a half equal to its no-output value *is* that
     /// singleton, and that a pair of two no-outputs *is* `NO_OUTPUT`. Rust has
     /// no such interning: a value equal to the no-output value is the no-output

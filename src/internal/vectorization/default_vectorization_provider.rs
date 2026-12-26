@@ -17,7 +17,7 @@ use crate::store::IndexInput;
 ///
 /// Equivalent to `org.apache.lucene.internal.vectorization.DefaultVectorizationProvider`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private. Rust has no package visibility,
 /// and [`lookup`](super::lookup) must be able to name the type it returns, so

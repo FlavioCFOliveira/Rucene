@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/spatial3d/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/spatial3d/src/test`
 //! (rmp #631), each run as a suite by the ported runner. The Java package
 //! `org.apache.lucene.spatial3d` is the module [`spatial3d`] and
 //! `org.apache.lucene.spatial3d.geom` the module [`geom`].

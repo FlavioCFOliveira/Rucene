@@ -72,7 +72,7 @@ import org.apache.lucene.util.automaton.ByteRunAutomaton;
  * that the Rust side rebuilds with Rucene, line for line.
  *
  * <p>Run as a single source file on the class path {@code lucene-core}, {@code lucene-queries},
- * {@code lucene-queryparser} and {@code lucene-sandbox} 10.5.0: {@code java -cp <jars>
+ * {@code lucene-queryparser} and {@code lucene-sandbox} 10.6.1: {@code java -cp <jars>
  * QueryOracle.java <spec file>}, with {@code -Dtests.seed} set to the seed the Rust side runs
  * under (it fixes {@code StringHelper.GOOD_FAST_HASH_SEED}, so the hash orders of query clause
  * sets). It writes nothing but standard output, so concurrent runs are independent.

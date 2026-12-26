@@ -444,3 +444,46 @@ fn get_path_of_one_part_is_that_part() {
         assert_eq!(default_file_system().get_path(first, &[]), path(first));
     }
 }
+
+/// A second reference to an `IOException` keeps its class, file fields,
+/// suppressed exceptions and cause.
+#[test]
+fn duplicate_keeps_what_the_exception_carries() {
+    let error = add_suppressed(
+        file_system_exception(
+            Some("a".to_string()),
+            Some("b".to_string()),
+            Some("busy".to_string()),
+        ),
+        &no_such_file_exception("c"),
+    );
+    let copy = duplicate(&error);
+    let exception = |error: &io::Error| {
+        error
+            .get_ref()
+            .and_then(|payload| payload.downcast_ref::<JavaIoException>())
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(copy.kind(), error.kind());
+    assert_eq!(exception(&copy), exception(&error));
+    assert_eq!(exception(&copy).get_suppressed().len(), 1);
+
+    let error = io_exception_with_cause(
+        "outer",
+        Some(crate::error::LuceneError::illegal_state("inner")),
+    );
+    let copy = duplicate(&error);
+    assert_eq!(java_to_string(&copy), java_to_string(&error));
+    let cause = |error: &io::Error| {
+        error
+            .get_ref()
+            .and_then(|payload| payload.downcast_ref::<IoExceptionWithCause>())
+            .and_then(|exception| exception.cause.clone())
+            .unwrap()
+    };
+    assert!(std::sync::Arc::ptr_eq(&cause(&copy), &cause(&error)));
+
+    let error = io::Error::from_raw_os_error(28);
+    assert_eq!(duplicate(&error).raw_os_error(), Some(28));
+}

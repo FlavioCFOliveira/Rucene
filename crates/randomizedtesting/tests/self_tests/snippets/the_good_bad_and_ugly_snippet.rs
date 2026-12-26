@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.snippets.TheGoodBadAndUglySnippet`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the documentation
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the documentation
 //! snippet of a good, a bad (randomly failing) and an ugly (thread-leaking)
 //! test.
 //!

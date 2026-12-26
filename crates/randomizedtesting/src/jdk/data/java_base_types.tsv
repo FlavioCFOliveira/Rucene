@@ -1,0 +1,1486 @@
+java.io.BufferedInputStream	C	java.io.FilterInputStream	
+java.io.BufferedOutputStream	C	java.io.FilterOutputStream	
+java.io.BufferedReader	C	java.io.Reader	
+java.io.BufferedWriter	C	java.io.Writer	
+java.io.ByteArrayInputStream	C	java.io.InputStream	
+java.io.ByteArrayOutputStream	C	java.io.OutputStream	
+java.io.CharArrayReader	C	java.io.Reader	
+java.io.CharArrayWriter	C	java.io.Writer	
+java.io.CharConversionException	C	java.io.IOException	
+java.io.Closeable	I		java.lang.AutoCloseable
+java.io.Console	C		java.io.Flushable
+java.io.DataInput	I		
+java.io.DataInputStream	C	java.io.FilterInputStream	java.io.DataInput
+java.io.DataOutput	I		
+java.io.DataOutputStream	C	java.io.FilterOutputStream	java.io.DataOutput
+java.io.EOFException	C	java.io.IOException	
+java.io.Externalizable	I		java.io.Serializable
+java.io.File	C		java.io.Serializable,java.lang.Comparable
+java.io.FileDescriptor	C		
+java.io.FileFilter	I		
+java.io.FileInputStream	C	java.io.InputStream	
+java.io.FileNotFoundException	C	java.io.IOException	
+java.io.FileOutputStream	C	java.io.OutputStream	
+java.io.FilePermission	C	java.security.Permission	java.io.Serializable
+java.io.FileReader	C	java.io.InputStreamReader	
+java.io.FileWriter	C	java.io.OutputStreamWriter	
+java.io.FilenameFilter	I		
+java.io.FilterInputStream	C	java.io.InputStream	
+java.io.FilterOutputStream	C	java.io.OutputStream	
+java.io.FilterReader	A	java.io.Reader	
+java.io.FilterWriter	A	java.io.Writer	
+java.io.Flushable	I		
+java.io.IOError	C	java.lang.Error	
+java.io.IOException	C	java.lang.Exception	
+java.io.InputStream	A		java.io.Closeable
+java.io.InputStreamReader	C	java.io.Reader	
+java.io.InterruptedIOException	C	java.io.IOException	
+java.io.InvalidClassException	C	java.io.ObjectStreamException	
+java.io.InvalidObjectException	C	java.io.ObjectStreamException	
+java.io.LineNumberInputStream	C	java.io.FilterInputStream	
+java.io.LineNumberReader	C	java.io.BufferedReader	
+java.io.NotActiveException	C	java.io.ObjectStreamException	
+java.io.NotSerializableException	C	java.io.ObjectStreamException	
+java.io.ObjectInput	I		java.io.DataInput,java.lang.AutoCloseable
+java.io.ObjectInputFilter	I		
+java.io.ObjectInputFilter$Config	C		
+java.io.ObjectInputFilter$FilterInfo	I		
+java.io.ObjectInputFilter$Status	C	java.lang.Enum	
+java.io.ObjectInputStream	C	java.io.InputStream	java.io.ObjectInput,java.io.ObjectStreamConstants
+java.io.ObjectInputStream$GetField	A		
+java.io.ObjectInputValidation	I		
+java.io.ObjectOutput	I		java.io.DataOutput,java.lang.AutoCloseable
+java.io.ObjectOutputStream	C	java.io.OutputStream	java.io.ObjectOutput,java.io.ObjectStreamConstants
+java.io.ObjectOutputStream$PutField	A		
+java.io.ObjectStreamClass	C		java.io.Serializable
+java.io.ObjectStreamConstants	I		
+java.io.ObjectStreamException	A	java.io.IOException	
+java.io.ObjectStreamField	C		java.lang.Comparable
+java.io.OptionalDataException	C	java.io.ObjectStreamException	
+java.io.OutputStream	A		java.io.Closeable,java.io.Flushable
+java.io.OutputStreamWriter	C	java.io.Writer	
+java.io.PipedInputStream	C	java.io.InputStream	
+java.io.PipedOutputStream	C	java.io.OutputStream	
+java.io.PipedReader	C	java.io.Reader	
+java.io.PipedWriter	C	java.io.Writer	
+java.io.PrintStream	C	java.io.FilterOutputStream	java.lang.Appendable,java.io.Closeable
+java.io.PrintWriter	C	java.io.Writer	
+java.io.PushbackInputStream	C	java.io.FilterInputStream	
+java.io.PushbackReader	C	java.io.FilterReader	
+java.io.RandomAccessFile	C		java.io.DataOutput,java.io.DataInput,java.io.Closeable
+java.io.Reader	A		java.lang.Readable,java.io.Closeable
+java.io.SequenceInputStream	C	java.io.InputStream	
+java.io.Serial	I		java.lang.annotation.Annotation
+java.io.Serializable	I		
+java.io.SerializablePermission	C	java.security.BasicPermission	
+java.io.StreamCorruptedException	C	java.io.ObjectStreamException	
+java.io.StreamTokenizer	C		
+java.io.StringBufferInputStream	C	java.io.InputStream	
+java.io.StringReader	C	java.io.Reader	
+java.io.StringWriter	C	java.io.Writer	
+java.io.SyncFailedException	C	java.io.IOException	
+java.io.UTFDataFormatException	C	java.io.IOException	
+java.io.UncheckedIOException	C	java.lang.RuntimeException	
+java.io.UnsupportedEncodingException	C	java.io.IOException	
+java.io.WriteAbortedException	C	java.io.ObjectStreamException	
+java.io.Writer	A		java.lang.Appendable,java.io.Closeable,java.io.Flushable
+java.lang.AbstractMethodError	C	java.lang.IncompatibleClassChangeError	
+java.lang.Appendable	I		
+java.lang.ArithmeticException	C	java.lang.RuntimeException	
+java.lang.ArrayIndexOutOfBoundsException	C	java.lang.IndexOutOfBoundsException	
+java.lang.ArrayStoreException	C	java.lang.RuntimeException	
+java.lang.AssertionError	C	java.lang.Error	
+java.lang.AutoCloseable	I		
+java.lang.Boolean	C		java.io.Serializable,java.lang.Comparable,java.lang.constant.Constable
+java.lang.BootstrapMethodError	C	java.lang.LinkageError	
+java.lang.Byte	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable
+java.lang.CharSequence	I		
+java.lang.Character	C		java.io.Serializable,java.lang.Comparable,java.lang.constant.Constable
+java.lang.Character$Subset	C		
+java.lang.Character$UnicodeBlock	C	java.lang.Character$Subset	
+java.lang.Character$UnicodeScript	C	java.lang.Enum	
+java.lang.Class	C		java.io.Serializable,java.lang.reflect.GenericDeclaration,java.lang.reflect.Type,java.lang.reflect.AnnotatedElement,java.lang.invoke.TypeDescriptor$OfField,java.lang.constant.Constable
+java.lang.ClassCastException	C	java.lang.RuntimeException	
+java.lang.ClassCircularityError	C	java.lang.LinkageError	
+java.lang.ClassFormatError	C	java.lang.LinkageError	
+java.lang.ClassLoader	A		
+java.lang.ClassNotFoundException	C	java.lang.ReflectiveOperationException	
+java.lang.ClassValue	A		
+java.lang.CloneNotSupportedException	C	java.lang.Exception	
+java.lang.Cloneable	I		
+java.lang.Comparable	I		
+java.lang.Deprecated	I		java.lang.annotation.Annotation
+java.lang.Double	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable,java.lang.constant.ConstantDesc
+java.lang.Enum	A		java.lang.constant.Constable,java.lang.Comparable,java.io.Serializable
+java.lang.Enum$EnumDesc	C	java.lang.constant.DynamicConstantDesc	
+java.lang.EnumConstantNotPresentException	C	java.lang.RuntimeException	
+java.lang.Error	C	java.lang.Throwable	
+java.lang.Exception	C	java.lang.Throwable	
+java.lang.ExceptionInInitializerError	C	java.lang.LinkageError	
+java.lang.Float	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable,java.lang.constant.ConstantDesc
+java.lang.FunctionalInterface	I		java.lang.annotation.Annotation
+java.lang.IO	C		
+java.lang.IllegalAccessError	C	java.lang.IncompatibleClassChangeError	
+java.lang.IllegalAccessException	C	java.lang.ReflectiveOperationException	
+java.lang.IllegalArgumentException	C	java.lang.RuntimeException	
+java.lang.IllegalCallerException	C	java.lang.RuntimeException	
+java.lang.IllegalMonitorStateException	C	java.lang.RuntimeException	
+java.lang.IllegalStateException	C	java.lang.RuntimeException	
+java.lang.IllegalThreadStateException	C	java.lang.IllegalArgumentException	
+java.lang.IncompatibleClassChangeError	C	java.lang.LinkageError	
+java.lang.IndexOutOfBoundsException	C	java.lang.RuntimeException	
+java.lang.InheritableThreadLocal	C	java.lang.ThreadLocal	
+java.lang.InstantiationError	C	java.lang.IncompatibleClassChangeError	
+java.lang.InstantiationException	C	java.lang.ReflectiveOperationException	
+java.lang.Integer	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable,java.lang.constant.ConstantDesc
+java.lang.InternalError	C	java.lang.VirtualMachineError	
+java.lang.InterruptedException	C	java.lang.Exception	
+java.lang.Iterable	I		
+java.lang.LayerInstantiationException	C	java.lang.RuntimeException	
+java.lang.LinkageError	C	java.lang.Error	
+java.lang.Long	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable,java.lang.constant.ConstantDesc
+java.lang.MatchException	C	java.lang.RuntimeException	
+java.lang.Math	C		
+java.lang.Module	C		java.lang.reflect.AnnotatedElement
+java.lang.ModuleLayer	C		
+java.lang.ModuleLayer$Controller	C		
+java.lang.NegativeArraySizeException	C	java.lang.RuntimeException	
+java.lang.NoClassDefFoundError	C	java.lang.LinkageError	
+java.lang.NoSuchFieldError	C	java.lang.IncompatibleClassChangeError	
+java.lang.NoSuchFieldException	C	java.lang.ReflectiveOperationException	
+java.lang.NoSuchMethodError	C	java.lang.IncompatibleClassChangeError	
+java.lang.NoSuchMethodException	C	java.lang.ReflectiveOperationException	
+java.lang.NullPointerException	C	java.lang.RuntimeException	
+java.lang.Number	A		java.io.Serializable
+java.lang.NumberFormatException	C	java.lang.IllegalArgumentException	
+java.lang.Object	C		
+java.lang.OutOfMemoryError	C	java.lang.VirtualMachineError	
+java.lang.Override	I		java.lang.annotation.Annotation
+java.lang.Package	C		java.lang.reflect.AnnotatedElement
+java.lang.Process	A		
+java.lang.ProcessBuilder	C		
+java.lang.ProcessBuilder$Redirect	A		
+java.lang.ProcessBuilder$Redirect$Type	C	java.lang.Enum	
+java.lang.ProcessHandle	I		java.lang.Comparable
+java.lang.ProcessHandle$Info	I		
+java.lang.Readable	I		
+java.lang.Record	A		
+java.lang.ReflectiveOperationException	C	java.lang.Exception	
+java.lang.Runnable	I		
+java.lang.Runtime	C		
+java.lang.Runtime$Version	C		java.lang.Comparable
+java.lang.RuntimeException	C	java.lang.Exception	
+java.lang.RuntimePermission	C	java.security.BasicPermission	
+java.lang.SafeVarargs	I		java.lang.annotation.Annotation
+java.lang.ScopedValue	C		
+java.lang.ScopedValue$CallableOp	I		
+java.lang.ScopedValue$Carrier	C		
+java.lang.SecurityException	C	java.lang.RuntimeException	
+java.lang.SecurityManager	C		
+java.lang.Short	C	java.lang.Number	java.lang.Comparable,java.lang.constant.Constable
+java.lang.StableValue	I		
+java.lang.StackOverflowError	C	java.lang.VirtualMachineError	
+java.lang.StackTraceElement	C		java.io.Serializable
+java.lang.StackWalker	C		
+java.lang.StackWalker$Option	C	java.lang.Enum	
+java.lang.StackWalker$StackFrame	I		
+java.lang.StrictMath	C		
+java.lang.String	C		java.io.Serializable,java.lang.Comparable,java.lang.CharSequence,java.lang.constant.Constable,java.lang.constant.ConstantDesc
+java.lang.StringBuffer	C		java.lang.Appendable,java.io.Serializable,java.lang.Comparable,java.lang.CharSequence
+java.lang.StringBuilder	C		java.lang.Appendable,java.io.Serializable,java.lang.Comparable,java.lang.CharSequence
+java.lang.StringIndexOutOfBoundsException	C	java.lang.IndexOutOfBoundsException	
+java.lang.SuppressWarnings	I		java.lang.annotation.Annotation
+java.lang.System	C		
+java.lang.System$Logger	I		
+java.lang.System$Logger$Level	C	java.lang.Enum	
+java.lang.System$LoggerFinder	A		
+java.lang.Thread	C		java.lang.Runnable
+java.lang.Thread$Builder	I		
+java.lang.Thread$Builder$OfPlatform	I		java.lang.Thread$Builder
+java.lang.Thread$Builder$OfVirtual	I		java.lang.Thread$Builder
+java.lang.Thread$State	C	java.lang.Enum	
+java.lang.Thread$UncaughtExceptionHandler	I		
+java.lang.ThreadDeath	C	java.lang.Error	
+java.lang.ThreadGroup	C		java.lang.Thread$UncaughtExceptionHandler
+java.lang.ThreadLocal	C		
+java.lang.Throwable	C		java.io.Serializable
+java.lang.TypeNotPresentException	C	java.lang.RuntimeException	
+java.lang.UnknownError	C	java.lang.VirtualMachineError	
+java.lang.UnsatisfiedLinkError	C	java.lang.LinkageError	
+java.lang.UnsupportedClassVersionError	C	java.lang.ClassFormatError	
+java.lang.UnsupportedOperationException	C	java.lang.RuntimeException	
+java.lang.VerifyError	C	java.lang.LinkageError	
+java.lang.VirtualMachineError	A	java.lang.Error	
+java.lang.Void	C		
+java.lang.WrongThreadException	C	java.lang.RuntimeException	
+java.lang.annotation.Annotation	I		
+java.lang.annotation.AnnotationFormatError	C	java.lang.Error	
+java.lang.annotation.AnnotationTypeMismatchException	C	java.lang.RuntimeException	
+java.lang.annotation.Documented	I		java.lang.annotation.Annotation
+java.lang.annotation.ElementType	C	java.lang.Enum	
+java.lang.annotation.IncompleteAnnotationException	C	java.lang.RuntimeException	
+java.lang.annotation.Inherited	I		java.lang.annotation.Annotation
+java.lang.annotation.Native	I		java.lang.annotation.Annotation
+java.lang.annotation.Repeatable	I		java.lang.annotation.Annotation
+java.lang.annotation.Retention	I		java.lang.annotation.Annotation
+java.lang.annotation.RetentionPolicy	C	java.lang.Enum	
+java.lang.annotation.Target	I		java.lang.annotation.Annotation
+java.lang.classfile.AccessFlags	I		java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.Annotation	I		
+java.lang.classfile.AnnotationElement	I		
+java.lang.classfile.AnnotationValue	I		
+java.lang.classfile.AnnotationValue$OfAnnotation	I		java.lang.classfile.AnnotationValue
+java.lang.classfile.AnnotationValue$OfArray	I		java.lang.classfile.AnnotationValue
+java.lang.classfile.AnnotationValue$OfBoolean	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfByte	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfChar	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfClass	I		java.lang.classfile.AnnotationValue
+java.lang.classfile.AnnotationValue$OfConstant	I		java.lang.classfile.AnnotationValue
+java.lang.classfile.AnnotationValue$OfDouble	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfEnum	I		java.lang.classfile.AnnotationValue
+java.lang.classfile.AnnotationValue$OfFloat	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfInt	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfLong	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfShort	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.AnnotationValue$OfString	I		java.lang.classfile.AnnotationValue$OfConstant
+java.lang.classfile.Attribute	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.AttributeMapper	I		
+java.lang.classfile.AttributeMapper$AttributeStability	C	java.lang.Enum	
+java.lang.classfile.AttributedElement	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.Attributes	C		
+java.lang.classfile.BootstrapMethodEntry	I		
+java.lang.classfile.BufWriter	I		
+java.lang.classfile.ClassBuilder	I		java.lang.classfile.ClassFileBuilder
+java.lang.classfile.ClassElement	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.ClassFile	I		
+java.lang.classfile.ClassFile$AttributeMapperOption	I		java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$AttributesProcessingOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$ClassHierarchyResolverOption	I		java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$ConstantPoolSharingOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$DeadCodeOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$DeadLabelsOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$DebugElementsOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$LineNumbersOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$Option	I		
+java.lang.classfile.ClassFile$ShortJumpsOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFile$StackMapsOption	C	java.lang.Enum	java.lang.classfile.ClassFile$Option
+java.lang.classfile.ClassFileBuilder	I		java.util.function.Consumer
+java.lang.classfile.ClassFileElement	I		
+java.lang.classfile.ClassFileTransform	I		
+java.lang.classfile.ClassFileVersion	I		java.lang.classfile.ClassElement
+java.lang.classfile.ClassHierarchyResolver	I		
+java.lang.classfile.ClassHierarchyResolver$ClassHierarchyInfo	I		
+java.lang.classfile.ClassModel	I		java.lang.classfile.CompoundElement,java.lang.classfile.AttributedElement
+java.lang.classfile.ClassReader	I		java.lang.classfile.constantpool.ConstantPool
+java.lang.classfile.ClassSignature	I		
+java.lang.classfile.ClassTransform	I		java.lang.classfile.ClassFileTransform
+java.lang.classfile.CodeBuilder	I		java.lang.classfile.ClassFileBuilder
+java.lang.classfile.CodeBuilder$BlockCodeBuilder	I		java.lang.classfile.CodeBuilder
+java.lang.classfile.CodeBuilder$CatchBuilder	I		
+java.lang.classfile.CodeElement	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.CodeModel	I		java.lang.classfile.CompoundElement,java.lang.classfile.AttributedElement,java.lang.classfile.MethodElement
+java.lang.classfile.CodeTransform	I		java.lang.classfile.ClassFileTransform
+java.lang.classfile.CompoundElement	I		java.lang.classfile.ClassFileElement,java.lang.Iterable
+java.lang.classfile.CustomAttribute	A		java.lang.classfile.Attribute,java.lang.classfile.CodeElement,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.FieldBuilder	I		java.lang.classfile.ClassFileBuilder
+java.lang.classfile.FieldElement	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.FieldModel	I		java.lang.classfile.CompoundElement,java.lang.classfile.AttributedElement,java.lang.classfile.ClassElement
+java.lang.classfile.FieldTransform	I		java.lang.classfile.ClassFileTransform
+java.lang.classfile.Instruction	I		java.lang.classfile.CodeElement
+java.lang.classfile.Interfaces	I		java.lang.classfile.ClassElement
+java.lang.classfile.Label	I		
+java.lang.classfile.MethodBuilder	I		java.lang.classfile.ClassFileBuilder
+java.lang.classfile.MethodElement	I		java.lang.classfile.ClassFileElement
+java.lang.classfile.MethodModel	I		java.lang.classfile.CompoundElement,java.lang.classfile.AttributedElement,java.lang.classfile.ClassElement
+java.lang.classfile.MethodSignature	I		
+java.lang.classfile.MethodTransform	I		java.lang.classfile.ClassFileTransform
+java.lang.classfile.Opcode	C	java.lang.Enum	
+java.lang.classfile.Opcode$Kind	C	java.lang.Enum	
+java.lang.classfile.PseudoInstruction	I		java.lang.classfile.CodeElement
+java.lang.classfile.Signature	I		
+java.lang.classfile.Signature$ArrayTypeSig	I		java.lang.classfile.Signature$RefTypeSig
+java.lang.classfile.Signature$BaseTypeSig	I		java.lang.classfile.Signature
+java.lang.classfile.Signature$ClassTypeSig	I		java.lang.classfile.Signature$RefTypeSig,java.lang.classfile.Signature$ThrowableSig
+java.lang.classfile.Signature$RefTypeSig	I		java.lang.classfile.Signature
+java.lang.classfile.Signature$ThrowableSig	I		java.lang.classfile.Signature
+java.lang.classfile.Signature$TypeArg	I		
+java.lang.classfile.Signature$TypeArg$Bounded	I		java.lang.classfile.Signature$TypeArg
+java.lang.classfile.Signature$TypeArg$Bounded$WildcardIndicator	C	java.lang.Enum	
+java.lang.classfile.Signature$TypeArg$Unbounded	I		java.lang.classfile.Signature$TypeArg
+java.lang.classfile.Signature$TypeParam	I		
+java.lang.classfile.Signature$TypeVarSig	I		java.lang.classfile.Signature$RefTypeSig,java.lang.classfile.Signature$ThrowableSig
+java.lang.classfile.Superclass	I		java.lang.classfile.ClassElement
+java.lang.classfile.TypeAnnotation	I		
+java.lang.classfile.TypeAnnotation$CatchTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$EmptyTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$FormalParameterTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$LocalVarTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$LocalVarTargetInfo	I		
+java.lang.classfile.TypeAnnotation$OffsetTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$SupertypeTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$TargetInfo	I		
+java.lang.classfile.TypeAnnotation$TargetType	C	java.lang.Enum	
+java.lang.classfile.TypeAnnotation$ThrowsTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$TypeArgumentTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$TypeParameterBoundTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$TypeParameterTarget	I		java.lang.classfile.TypeAnnotation$TargetInfo
+java.lang.classfile.TypeAnnotation$TypePathComponent	I		
+java.lang.classfile.TypeAnnotation$TypePathComponent$Kind	C	java.lang.Enum	
+java.lang.classfile.TypeKind	C	java.lang.Enum	
+java.lang.classfile.attribute.AnnotationDefaultAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.MethodElement
+java.lang.classfile.attribute.BootstrapMethodsAttribute	I		java.lang.classfile.Attribute
+java.lang.classfile.attribute.CharacterRangeInfo	I		
+java.lang.classfile.attribute.CharacterRangeTableAttribute	I		java.lang.classfile.Attribute
+java.lang.classfile.attribute.CodeAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.CodeModel
+java.lang.classfile.attribute.CompilationIDAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ConstantValueAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.DeprecatedAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.EnclosingMethodAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ExceptionsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.MethodElement
+java.lang.classfile.attribute.InnerClassInfo	I		
+java.lang.classfile.attribute.InnerClassesAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.LineNumberInfo	I		
+java.lang.classfile.attribute.LineNumberTableAttribute	I		java.lang.classfile.Attribute
+java.lang.classfile.attribute.LocalVariableInfo	I		
+java.lang.classfile.attribute.LocalVariableTableAttribute	I		java.lang.classfile.Attribute
+java.lang.classfile.attribute.LocalVariableTypeInfo	I		
+java.lang.classfile.attribute.LocalVariableTypeTableAttribute	I		java.lang.classfile.Attribute
+java.lang.classfile.attribute.MethodParameterInfo	I		
+java.lang.classfile.attribute.MethodParametersAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.MethodElement
+java.lang.classfile.attribute.ModuleAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ModuleAttribute$ModuleAttributeBuilder	I		
+java.lang.classfile.attribute.ModuleExportInfo	I		
+java.lang.classfile.attribute.ModuleHashInfo	I		
+java.lang.classfile.attribute.ModuleHashesAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ModuleMainClassAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ModuleOpenInfo	I		
+java.lang.classfile.attribute.ModulePackagesAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ModuleProvideInfo	I		
+java.lang.classfile.attribute.ModuleRequireInfo	I		
+java.lang.classfile.attribute.ModuleResolutionAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.ModuleTargetAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.NestHostAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.NestMembersAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.PermittedSubclassesAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.RecordAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.RecordComponentInfo	I		java.lang.classfile.AttributedElement
+java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.MethodElement
+java.lang.classfile.attribute.RuntimeInvisibleTypeAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement,java.lang.classfile.CodeElement
+java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.RuntimeVisibleParameterAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.MethodElement
+java.lang.classfile.attribute.RuntimeVisibleTypeAnnotationsAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement,java.lang.classfile.CodeElement
+java.lang.classfile.attribute.SignatureAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.SourceDebugExtensionAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.SourceFileAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.SourceIDAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement
+java.lang.classfile.attribute.StackMapFrameInfo	I		
+java.lang.classfile.attribute.StackMapFrameInfo$ObjectVerificationTypeInfo	I		java.lang.classfile.attribute.StackMapFrameInfo$VerificationTypeInfo
+java.lang.classfile.attribute.StackMapFrameInfo$SimpleVerificationTypeInfo	C	java.lang.Enum	java.lang.classfile.attribute.StackMapFrameInfo$VerificationTypeInfo
+java.lang.classfile.attribute.StackMapFrameInfo$UninitializedVerificationTypeInfo	I		java.lang.classfile.attribute.StackMapFrameInfo$VerificationTypeInfo
+java.lang.classfile.attribute.StackMapFrameInfo$VerificationTypeInfo	I		
+java.lang.classfile.attribute.StackMapTableAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.CodeElement
+java.lang.classfile.attribute.SyntheticAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement
+java.lang.classfile.attribute.UnknownAttribute	I		java.lang.classfile.Attribute,java.lang.classfile.ClassElement,java.lang.classfile.MethodElement,java.lang.classfile.FieldElement,java.lang.classfile.CodeElement
+java.lang.classfile.constantpool.AnnotationConstantValueEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.ClassEntry	I		java.lang.classfile.constantpool.LoadableConstantEntry
+java.lang.classfile.constantpool.ConstantDynamicEntry	I		java.lang.classfile.constantpool.DynamicConstantPoolEntry,java.lang.classfile.constantpool.LoadableConstantEntry
+java.lang.classfile.constantpool.ConstantPool	I		java.lang.Iterable
+java.lang.classfile.constantpool.ConstantPoolBuilder	I		java.lang.classfile.constantpool.ConstantPool
+java.lang.classfile.constantpool.ConstantPoolException	C	java.lang.IllegalArgumentException	
+java.lang.classfile.constantpool.ConstantValueEntry	I		java.lang.classfile.constantpool.LoadableConstantEntry
+java.lang.classfile.constantpool.DoubleEntry	I		java.lang.classfile.constantpool.AnnotationConstantValueEntry,java.lang.classfile.constantpool.ConstantValueEntry
+java.lang.classfile.constantpool.DynamicConstantPoolEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.FieldRefEntry	I		java.lang.classfile.constantpool.MemberRefEntry
+java.lang.classfile.constantpool.FloatEntry	I		java.lang.classfile.constantpool.AnnotationConstantValueEntry,java.lang.classfile.constantpool.ConstantValueEntry
+java.lang.classfile.constantpool.IntegerEntry	I		java.lang.classfile.constantpool.AnnotationConstantValueEntry,java.lang.classfile.constantpool.ConstantValueEntry
+java.lang.classfile.constantpool.InterfaceMethodRefEntry	I		java.lang.classfile.constantpool.MemberRefEntry
+java.lang.classfile.constantpool.InvokeDynamicEntry	I		java.lang.classfile.constantpool.DynamicConstantPoolEntry
+java.lang.classfile.constantpool.LoadableConstantEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.LongEntry	I		java.lang.classfile.constantpool.AnnotationConstantValueEntry,java.lang.classfile.constantpool.ConstantValueEntry
+java.lang.classfile.constantpool.MemberRefEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.MethodHandleEntry	I		java.lang.classfile.constantpool.LoadableConstantEntry
+java.lang.classfile.constantpool.MethodRefEntry	I		java.lang.classfile.constantpool.MemberRefEntry
+java.lang.classfile.constantpool.MethodTypeEntry	I		java.lang.classfile.constantpool.LoadableConstantEntry
+java.lang.classfile.constantpool.ModuleEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.NameAndTypeEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.PackageEntry	I		java.lang.classfile.constantpool.PoolEntry
+java.lang.classfile.constantpool.PoolEntry	I		
+java.lang.classfile.constantpool.StringEntry	I		java.lang.classfile.constantpool.ConstantValueEntry
+java.lang.classfile.constantpool.Utf8Entry	I		java.lang.CharSequence,java.lang.classfile.constantpool.AnnotationConstantValueEntry
+java.lang.classfile.instruction.ArrayLoadInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.ArrayStoreInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.BranchInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.CharacterRange	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.ConstantInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.ConstantInstruction$ArgumentConstantInstruction	I		java.lang.classfile.instruction.ConstantInstruction
+java.lang.classfile.instruction.ConstantInstruction$IntrinsicConstantInstruction	I		java.lang.classfile.instruction.ConstantInstruction
+java.lang.classfile.instruction.ConstantInstruction$LoadConstantInstruction	I		java.lang.classfile.instruction.ConstantInstruction
+java.lang.classfile.instruction.ConvertInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.DiscontinuedInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.DiscontinuedInstruction$JsrInstruction	I		java.lang.classfile.instruction.DiscontinuedInstruction
+java.lang.classfile.instruction.DiscontinuedInstruction$RetInstruction	I		java.lang.classfile.instruction.DiscontinuedInstruction
+java.lang.classfile.instruction.ExceptionCatch	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.FieldInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.IncrementInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.InvokeDynamicInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.InvokeInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.LabelTarget	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.LineNumber	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.LoadInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.LocalVariable	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.LocalVariableType	I		java.lang.classfile.PseudoInstruction
+java.lang.classfile.instruction.LookupSwitchInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.MonitorInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.NewMultiArrayInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.NewObjectInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.NewPrimitiveArrayInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.NewReferenceArrayInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.NopInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.OperatorInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.ReturnInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.StackInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.StoreInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.SwitchCase	I		
+java.lang.classfile.instruction.TableSwitchInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.ThrowInstruction	I		java.lang.classfile.Instruction
+java.lang.classfile.instruction.TypeCheckInstruction	I		java.lang.classfile.Instruction
+java.lang.constant.ClassDesc	I		java.lang.constant.ConstantDesc,java.lang.invoke.TypeDescriptor$OfField
+java.lang.constant.Constable	I		
+java.lang.constant.ConstantDesc	I		
+java.lang.constant.ConstantDescs	C		
+java.lang.constant.DirectMethodHandleDesc	I		java.lang.constant.MethodHandleDesc
+java.lang.constant.DirectMethodHandleDesc$Kind	C	java.lang.Enum	
+java.lang.constant.DynamicCallSiteDesc	C		
+java.lang.constant.DynamicConstantDesc	A		java.lang.constant.ConstantDesc
+java.lang.constant.MethodHandleDesc	I		java.lang.constant.ConstantDesc
+java.lang.constant.MethodTypeDesc	I		java.lang.constant.ConstantDesc,java.lang.invoke.TypeDescriptor$OfMethod
+java.lang.constant.ModuleDesc	I		
+java.lang.constant.PackageDesc	I		
+java.lang.foreign.AddressLayout	I		java.lang.foreign.ValueLayout
+java.lang.foreign.Arena	I		java.lang.foreign.SegmentAllocator,java.lang.AutoCloseable
+java.lang.foreign.FunctionDescriptor	I		
+java.lang.foreign.GroupLayout	I		java.lang.foreign.MemoryLayout
+java.lang.foreign.Linker	I		
+java.lang.foreign.Linker$Option	I		
+java.lang.foreign.MemoryLayout	I		
+java.lang.foreign.MemoryLayout$PathElement	I		
+java.lang.foreign.MemorySegment	I		
+java.lang.foreign.MemorySegment$Scope	I		
+java.lang.foreign.PaddingLayout	I		java.lang.foreign.MemoryLayout
+java.lang.foreign.SegmentAllocator	I		
+java.lang.foreign.SequenceLayout	I		java.lang.foreign.MemoryLayout
+java.lang.foreign.StructLayout	I		java.lang.foreign.GroupLayout
+java.lang.foreign.SymbolLookup	I		
+java.lang.foreign.UnionLayout	I		java.lang.foreign.GroupLayout
+java.lang.foreign.ValueLayout	I		java.lang.foreign.MemoryLayout
+java.lang.foreign.ValueLayout$OfBoolean	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfByte	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfChar	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfDouble	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfFloat	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfInt	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfLong	I		java.lang.foreign.ValueLayout
+java.lang.foreign.ValueLayout$OfShort	I		java.lang.foreign.ValueLayout
+java.lang.invoke.CallSite	A		
+java.lang.invoke.ConstantBootstraps	C		
+java.lang.invoke.ConstantCallSite	C	java.lang.invoke.CallSite	
+java.lang.invoke.LambdaConversionException	C	java.lang.Exception	
+java.lang.invoke.LambdaMetafactory	C		
+java.lang.invoke.MethodHandle	A		java.lang.constant.Constable
+java.lang.invoke.MethodHandleInfo	I		
+java.lang.invoke.MethodHandleProxies	C		
+java.lang.invoke.MethodHandles	C		
+java.lang.invoke.MethodHandles$Lookup	C		
+java.lang.invoke.MethodHandles$Lookup$ClassOption	C	java.lang.Enum	
+java.lang.invoke.MethodType	C		java.lang.constant.Constable,java.lang.invoke.TypeDescriptor$OfMethod,java.io.Serializable
+java.lang.invoke.MutableCallSite	C	java.lang.invoke.CallSite	
+java.lang.invoke.SerializedLambda	C		java.io.Serializable
+java.lang.invoke.StringConcatException	C	java.lang.Exception	
+java.lang.invoke.StringConcatFactory	C		
+java.lang.invoke.SwitchPoint	C		
+java.lang.invoke.TypeDescriptor	I		
+java.lang.invoke.TypeDescriptor$OfField	I		java.lang.invoke.TypeDescriptor
+java.lang.invoke.TypeDescriptor$OfMethod	I		java.lang.invoke.TypeDescriptor
+java.lang.invoke.VarHandle	A		java.lang.constant.Constable
+java.lang.invoke.VarHandle$AccessMode	C	java.lang.Enum	
+java.lang.invoke.VarHandle$VarHandleDesc	C	java.lang.constant.DynamicConstantDesc	
+java.lang.invoke.VolatileCallSite	C	java.lang.invoke.CallSite	
+java.lang.invoke.WrongMethodTypeException	C	java.lang.RuntimeException	
+java.lang.module.Configuration	C		
+java.lang.module.FindException	C	java.lang.RuntimeException	
+java.lang.module.InvalidModuleDescriptorException	C	java.lang.RuntimeException	
+java.lang.module.ModuleDescriptor	C		java.lang.Comparable
+java.lang.module.ModuleDescriptor$Builder	C		
+java.lang.module.ModuleDescriptor$Exports	C		java.lang.Comparable
+java.lang.module.ModuleDescriptor$Exports$Modifier	C	java.lang.Enum	
+java.lang.module.ModuleDescriptor$Modifier	C	java.lang.Enum	
+java.lang.module.ModuleDescriptor$Opens	C		java.lang.Comparable
+java.lang.module.ModuleDescriptor$Opens$Modifier	C	java.lang.Enum	
+java.lang.module.ModuleDescriptor$Provides	C		java.lang.Comparable
+java.lang.module.ModuleDescriptor$Requires	C		java.lang.Comparable
+java.lang.module.ModuleDescriptor$Requires$Modifier	C	java.lang.Enum	
+java.lang.module.ModuleDescriptor$Version	C		java.lang.Comparable
+java.lang.module.ModuleFinder	I		
+java.lang.module.ModuleReader	I		java.io.Closeable
+java.lang.module.ModuleReference	A		
+java.lang.module.ResolutionException	C	java.lang.RuntimeException	
+java.lang.module.ResolvedModule	C		
+java.lang.ref.Cleaner	C		
+java.lang.ref.Cleaner$Cleanable	I		
+java.lang.ref.PhantomReference	C	java.lang.ref.Reference	
+java.lang.ref.Reference	A		
+java.lang.ref.ReferenceQueue	C		
+java.lang.ref.SoftReference	C	java.lang.ref.Reference	
+java.lang.ref.WeakReference	C	java.lang.ref.Reference	
+java.lang.reflect.AccessFlag	C	java.lang.Enum	
+java.lang.reflect.AccessFlag$Location	C	java.lang.Enum	
+java.lang.reflect.AccessibleObject	C		java.lang.reflect.AnnotatedElement
+java.lang.reflect.AnnotatedArrayType	I		java.lang.reflect.AnnotatedType
+java.lang.reflect.AnnotatedElement	I		
+java.lang.reflect.AnnotatedParameterizedType	I		java.lang.reflect.AnnotatedType
+java.lang.reflect.AnnotatedType	I		java.lang.reflect.AnnotatedElement
+java.lang.reflect.AnnotatedTypeVariable	I		java.lang.reflect.AnnotatedType
+java.lang.reflect.AnnotatedWildcardType	I		java.lang.reflect.AnnotatedType
+java.lang.reflect.Array	C		
+java.lang.reflect.ClassFileFormatVersion	C	java.lang.Enum	
+java.lang.reflect.Constructor	C	java.lang.reflect.Executable	
+java.lang.reflect.Executable	A	java.lang.reflect.AccessibleObject	java.lang.reflect.Member,java.lang.reflect.GenericDeclaration
+java.lang.reflect.Field	C	java.lang.reflect.AccessibleObject	java.lang.reflect.Member
+java.lang.reflect.GenericArrayType	I		java.lang.reflect.Type
+java.lang.reflect.GenericDeclaration	I		java.lang.reflect.AnnotatedElement
+java.lang.reflect.GenericSignatureFormatError	C	java.lang.ClassFormatError	
+java.lang.reflect.InaccessibleObjectException	C	java.lang.RuntimeException	
+java.lang.reflect.InvocationHandler	I		
+java.lang.reflect.InvocationTargetException	C	java.lang.ReflectiveOperationException	
+java.lang.reflect.MalformedParameterizedTypeException	C	java.lang.RuntimeException	
+java.lang.reflect.MalformedParametersException	C	java.lang.RuntimeException	
+java.lang.reflect.Member	I		
+java.lang.reflect.Method	C	java.lang.reflect.Executable	
+java.lang.reflect.Modifier	C		
+java.lang.reflect.Parameter	C		java.lang.reflect.AnnotatedElement
+java.lang.reflect.ParameterizedType	I		java.lang.reflect.Type
+java.lang.reflect.Proxy	C		java.io.Serializable
+java.lang.reflect.RecordComponent	C		java.lang.reflect.AnnotatedElement
+java.lang.reflect.ReflectPermission	C	java.security.BasicPermission	
+java.lang.reflect.Type	I		
+java.lang.reflect.TypeVariable	I		java.lang.reflect.Type,java.lang.reflect.AnnotatedElement
+java.lang.reflect.UndeclaredThrowableException	C	java.lang.RuntimeException	
+java.lang.reflect.WildcardType	I		java.lang.reflect.Type
+java.lang.runtime.ExactConversionsSupport	C		
+java.lang.runtime.ObjectMethods	C		
+java.lang.runtime.SwitchBootstraps	C		
+java.math.BigDecimal	C	java.lang.Number	java.lang.Comparable
+java.math.BigInteger	C	java.lang.Number	java.lang.Comparable
+java.math.MathContext	C		java.io.Serializable
+java.math.RoundingMode	C	java.lang.Enum	
+java.net.Authenticator	A		
+java.net.Authenticator$RequestorType	C	java.lang.Enum	
+java.net.BindException	C	java.net.SocketException	
+java.net.CacheRequest	A		
+java.net.CacheResponse	A		
+java.net.ConnectException	C	java.net.SocketException	
+java.net.ContentHandler	A		
+java.net.ContentHandlerFactory	I		
+java.net.CookieHandler	A		
+java.net.CookieManager	C	java.net.CookieHandler	
+java.net.CookiePolicy	I		
+java.net.CookieStore	I		
+java.net.DatagramPacket	C		
+java.net.DatagramSocket	C		java.io.Closeable
+java.net.DatagramSocketImpl	A		java.net.SocketOptions
+java.net.DatagramSocketImplFactory	I		
+java.net.FileNameMap	I		
+java.net.HttpCookie	C		java.lang.Cloneable
+java.net.HttpRetryException	C	java.io.IOException	
+java.net.HttpURLConnection	A	java.net.URLConnection	
+java.net.IDN	C		
+java.net.Inet4Address	C	java.net.InetAddress	
+java.net.Inet6Address	C	java.net.InetAddress	
+java.net.InetAddress	C		java.io.Serializable
+java.net.InetSocketAddress	C	java.net.SocketAddress	
+java.net.InterfaceAddress	C		
+java.net.JarURLConnection	A	java.net.URLConnection	
+java.net.MalformedURLException	C	java.io.IOException	
+java.net.MulticastSocket	C	java.net.DatagramSocket	
+java.net.NetPermission	C	java.security.BasicPermission	
+java.net.NetworkInterface	C		
+java.net.NoRouteToHostException	C	java.net.SocketException	
+java.net.PasswordAuthentication	C		
+java.net.PortUnreachableException	C	java.net.SocketException	
+java.net.ProtocolException	C	java.io.IOException	
+java.net.ProtocolFamily	I		
+java.net.Proxy	C		
+java.net.Proxy$Type	C	java.lang.Enum	
+java.net.ProxySelector	A		
+java.net.ResponseCache	A		
+java.net.SecureCacheResponse	A	java.net.CacheResponse	
+java.net.ServerSocket	C		java.io.Closeable
+java.net.Socket	C		java.io.Closeable
+java.net.SocketAddress	A		java.io.Serializable
+java.net.SocketException	C	java.io.IOException	
+java.net.SocketImpl	A		java.net.SocketOptions
+java.net.SocketImplFactory	I		
+java.net.SocketOption	I		
+java.net.SocketOptions	I		
+java.net.SocketPermission	C	java.security.Permission	java.io.Serializable
+java.net.SocketTimeoutException	C	java.io.InterruptedIOException	
+java.net.StandardProtocolFamily	C	java.lang.Enum	java.net.ProtocolFamily
+java.net.StandardSocketOptions	C		
+java.net.URI	C		java.lang.Comparable,java.io.Serializable
+java.net.URISyntaxException	C	java.lang.Exception	
+java.net.URL	C		java.io.Serializable
+java.net.URLClassLoader	C	java.security.SecureClassLoader	java.io.Closeable
+java.net.URLConnection	A		
+java.net.URLDecoder	C		
+java.net.URLEncoder	C		
+java.net.URLPermission	C	java.security.Permission	
+java.net.URLStreamHandler	A		
+java.net.URLStreamHandlerFactory	I		
+java.net.UnixDomainSocketAddress	C	java.net.SocketAddress	
+java.net.UnknownHostException	C	java.io.IOException	
+java.net.UnknownServiceException	C	java.io.IOException	
+java.net.spi.InetAddressResolver	I		
+java.net.spi.InetAddressResolver$LookupPolicy	C		
+java.net.spi.InetAddressResolverProvider	A		
+java.net.spi.InetAddressResolverProvider$Configuration	I		
+java.net.spi.URLStreamHandlerProvider	A		java.net.URLStreamHandlerFactory
+java.nio.Buffer	A		
+java.nio.BufferOverflowException	C	java.lang.RuntimeException	
+java.nio.BufferUnderflowException	C	java.lang.RuntimeException	
+java.nio.ByteBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.ByteOrder	C		
+java.nio.CharBuffer	A	java.nio.Buffer	java.lang.Comparable,java.lang.Appendable,java.lang.CharSequence,java.lang.Readable
+java.nio.DoubleBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.FloatBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.IntBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.InvalidMarkException	C	java.lang.IllegalStateException	
+java.nio.LongBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.MappedByteBuffer	A	java.nio.ByteBuffer	
+java.nio.ReadOnlyBufferException	C	java.lang.UnsupportedOperationException	
+java.nio.ShortBuffer	A	java.nio.Buffer	java.lang.Comparable
+java.nio.channels.AcceptPendingException	C	java.lang.IllegalStateException	
+java.nio.channels.AlreadyBoundException	C	java.lang.IllegalStateException	
+java.nio.channels.AlreadyConnectedException	C	java.lang.IllegalStateException	
+java.nio.channels.AsynchronousByteChannel	I		java.nio.channels.AsynchronousChannel
+java.nio.channels.AsynchronousChannel	I		java.nio.channels.Channel
+java.nio.channels.AsynchronousChannelGroup	A		
+java.nio.channels.AsynchronousCloseException	C	java.nio.channels.ClosedChannelException	
+java.nio.channels.AsynchronousFileChannel	A		java.nio.channels.AsynchronousChannel
+java.nio.channels.AsynchronousServerSocketChannel	A		java.nio.channels.AsynchronousChannel,java.nio.channels.NetworkChannel
+java.nio.channels.AsynchronousSocketChannel	A		java.nio.channels.AsynchronousByteChannel,java.nio.channels.NetworkChannel
+java.nio.channels.ByteChannel	I		java.nio.channels.ReadableByteChannel,java.nio.channels.WritableByteChannel
+java.nio.channels.CancelledKeyException	C	java.lang.IllegalStateException	
+java.nio.channels.Channel	I		java.io.Closeable
+java.nio.channels.Channels	C		
+java.nio.channels.ClosedByInterruptException	C	java.nio.channels.AsynchronousCloseException	
+java.nio.channels.ClosedChannelException	C	java.io.IOException	
+java.nio.channels.ClosedSelectorException	C	java.lang.IllegalStateException	
+java.nio.channels.CompletionHandler	I		
+java.nio.channels.ConnectionPendingException	C	java.lang.IllegalStateException	
+java.nio.channels.DatagramChannel	A	java.nio.channels.spi.AbstractSelectableChannel	java.nio.channels.ByteChannel,java.nio.channels.ScatteringByteChannel,java.nio.channels.GatheringByteChannel,java.nio.channels.MulticastChannel
+java.nio.channels.FileChannel	A	java.nio.channels.spi.AbstractInterruptibleChannel	java.nio.channels.SeekableByteChannel,java.nio.channels.GatheringByteChannel,java.nio.channels.ScatteringByteChannel
+java.nio.channels.FileChannel$MapMode	C		
+java.nio.channels.FileLock	A		java.lang.AutoCloseable
+java.nio.channels.FileLockInterruptionException	C	java.io.IOException	
+java.nio.channels.GatheringByteChannel	I		java.nio.channels.WritableByteChannel
+java.nio.channels.IllegalBlockingModeException	C	java.lang.IllegalStateException	
+java.nio.channels.IllegalChannelGroupException	C	java.lang.IllegalArgumentException	
+java.nio.channels.IllegalSelectorException	C	java.lang.IllegalArgumentException	
+java.nio.channels.InterruptedByTimeoutException	C	java.io.IOException	
+java.nio.channels.InterruptibleChannel	I		java.nio.channels.Channel
+java.nio.channels.MembershipKey	A		
+java.nio.channels.MulticastChannel	I		java.nio.channels.NetworkChannel
+java.nio.channels.NetworkChannel	I		java.nio.channels.Channel
+java.nio.channels.NoConnectionPendingException	C	java.lang.IllegalStateException	
+java.nio.channels.NonReadableChannelException	C	java.lang.IllegalStateException	
+java.nio.channels.NonWritableChannelException	C	java.lang.IllegalStateException	
+java.nio.channels.NotYetBoundException	C	java.lang.IllegalStateException	
+java.nio.channels.NotYetConnectedException	C	java.lang.IllegalStateException	
+java.nio.channels.OverlappingFileLockException	C	java.lang.IllegalStateException	
+java.nio.channels.Pipe	A		
+java.nio.channels.Pipe$SinkChannel	A	java.nio.channels.spi.AbstractSelectableChannel	java.nio.channels.WritableByteChannel,java.nio.channels.GatheringByteChannel
+java.nio.channels.Pipe$SourceChannel	A	java.nio.channels.spi.AbstractSelectableChannel	java.nio.channels.ReadableByteChannel,java.nio.channels.ScatteringByteChannel
+java.nio.channels.ReadPendingException	C	java.lang.IllegalStateException	
+java.nio.channels.ReadableByteChannel	I		java.nio.channels.Channel
+java.nio.channels.ScatteringByteChannel	I		java.nio.channels.ReadableByteChannel
+java.nio.channels.SeekableByteChannel	I		java.nio.channels.ByteChannel
+java.nio.channels.SelectableChannel	A	java.nio.channels.spi.AbstractInterruptibleChannel	java.nio.channels.Channel
+java.nio.channels.SelectionKey	A		
+java.nio.channels.Selector	A		java.io.Closeable
+java.nio.channels.ServerSocketChannel	A	java.nio.channels.spi.AbstractSelectableChannel	java.nio.channels.NetworkChannel
+java.nio.channels.ShutdownChannelGroupException	C	java.lang.IllegalStateException	
+java.nio.channels.SocketChannel	A	java.nio.channels.spi.AbstractSelectableChannel	java.nio.channels.ByteChannel,java.nio.channels.ScatteringByteChannel,java.nio.channels.GatheringByteChannel,java.nio.channels.NetworkChannel
+java.nio.channels.UnresolvedAddressException	C	java.lang.IllegalArgumentException	
+java.nio.channels.UnsupportedAddressTypeException	C	java.lang.IllegalArgumentException	
+java.nio.channels.WritableByteChannel	I		java.nio.channels.Channel
+java.nio.channels.WritePendingException	C	java.lang.IllegalStateException	
+java.nio.channels.spi.AbstractInterruptibleChannel	A		java.nio.channels.Channel,java.nio.channels.InterruptibleChannel
+java.nio.channels.spi.AbstractSelectableChannel	A	java.nio.channels.SelectableChannel	
+java.nio.channels.spi.AbstractSelectionKey	A	java.nio.channels.SelectionKey	
+java.nio.channels.spi.AbstractSelector	A	java.nio.channels.Selector	
+java.nio.channels.spi.AsynchronousChannelProvider	A		
+java.nio.channels.spi.SelectorProvider	A		
+java.nio.charset.CharacterCodingException	C	java.io.IOException	
+java.nio.charset.Charset	A		java.lang.Comparable
+java.nio.charset.CharsetDecoder	A		
+java.nio.charset.CharsetEncoder	A		
+java.nio.charset.CoderMalfunctionError	C	java.lang.Error	
+java.nio.charset.CoderResult	C		
+java.nio.charset.CodingErrorAction	C		
+java.nio.charset.IllegalCharsetNameException	C	java.lang.IllegalArgumentException	
+java.nio.charset.MalformedInputException	C	java.nio.charset.CharacterCodingException	
+java.nio.charset.StandardCharsets	C		
+java.nio.charset.UnmappableCharacterException	C	java.nio.charset.CharacterCodingException	
+java.nio.charset.UnsupportedCharsetException	C	java.lang.IllegalArgumentException	
+java.nio.charset.spi.CharsetProvider	A		
+java.nio.file.AccessDeniedException	C	java.nio.file.FileSystemException	
+java.nio.file.AccessMode	C	java.lang.Enum	
+java.nio.file.AtomicMoveNotSupportedException	C	java.nio.file.FileSystemException	
+java.nio.file.ClosedDirectoryStreamException	C	java.lang.IllegalStateException	
+java.nio.file.ClosedFileSystemException	C	java.lang.IllegalStateException	
+java.nio.file.ClosedWatchServiceException	C	java.lang.IllegalStateException	
+java.nio.file.CopyOption	I		
+java.nio.file.DirectoryIteratorException	C	java.util.ConcurrentModificationException	
+java.nio.file.DirectoryNotEmptyException	C	java.nio.file.FileSystemException	
+java.nio.file.DirectoryStream	I		java.io.Closeable,java.lang.Iterable
+java.nio.file.DirectoryStream$Filter	I		
+java.nio.file.FileAlreadyExistsException	C	java.nio.file.FileSystemException	
+java.nio.file.FileStore	A		
+java.nio.file.FileSystem	A		java.io.Closeable
+java.nio.file.FileSystemAlreadyExistsException	C	java.lang.RuntimeException	
+java.nio.file.FileSystemException	C	java.io.IOException	
+java.nio.file.FileSystemLoopException	C	java.nio.file.FileSystemException	
+java.nio.file.FileSystemNotFoundException	C	java.lang.RuntimeException	
+java.nio.file.FileSystems	C		
+java.nio.file.FileVisitOption	C	java.lang.Enum	
+java.nio.file.FileVisitResult	C	java.lang.Enum	
+java.nio.file.FileVisitor	I		
+java.nio.file.Files	C		
+java.nio.file.InvalidPathException	C	java.lang.IllegalArgumentException	
+java.nio.file.LinkOption	C	java.lang.Enum	java.nio.file.OpenOption,java.nio.file.CopyOption
+java.nio.file.LinkPermission	C	java.security.BasicPermission	
+java.nio.file.NoSuchFileException	C	java.nio.file.FileSystemException	
+java.nio.file.NotDirectoryException	C	java.nio.file.FileSystemException	
+java.nio.file.NotLinkException	C	java.nio.file.FileSystemException	
+java.nio.file.OpenOption	I		
+java.nio.file.Path	I		java.lang.Comparable,java.lang.Iterable,java.nio.file.Watchable
+java.nio.file.PathMatcher	I		
+java.nio.file.Paths	C		
+java.nio.file.ProviderMismatchException	C	java.lang.IllegalArgumentException	
+java.nio.file.ProviderNotFoundException	C	java.lang.RuntimeException	
+java.nio.file.ReadOnlyFileSystemException	C	java.lang.UnsupportedOperationException	
+java.nio.file.SecureDirectoryStream	I		java.nio.file.DirectoryStream
+java.nio.file.SimpleFileVisitor	C		java.nio.file.FileVisitor
+java.nio.file.StandardCopyOption	C	java.lang.Enum	java.nio.file.CopyOption
+java.nio.file.StandardOpenOption	C	java.lang.Enum	java.nio.file.OpenOption
+java.nio.file.StandardWatchEventKinds	C		
+java.nio.file.WatchEvent	I		
+java.nio.file.WatchEvent$Kind	I		
+java.nio.file.WatchEvent$Modifier	I		
+java.nio.file.WatchKey	I		
+java.nio.file.WatchService	I		java.io.Closeable
+java.nio.file.Watchable	I		
+java.nio.file.attribute.AclEntry	C		
+java.nio.file.attribute.AclEntry$Builder	C		
+java.nio.file.attribute.AclEntryFlag	C	java.lang.Enum	
+java.nio.file.attribute.AclEntryPermission	C	java.lang.Enum	
+java.nio.file.attribute.AclEntryType	C	java.lang.Enum	
+java.nio.file.attribute.AclFileAttributeView	I		java.nio.file.attribute.FileOwnerAttributeView
+java.nio.file.attribute.AttributeView	I		
+java.nio.file.attribute.BasicFileAttributeView	I		java.nio.file.attribute.FileAttributeView
+java.nio.file.attribute.BasicFileAttributes	I		
+java.nio.file.attribute.DosFileAttributeView	I		java.nio.file.attribute.BasicFileAttributeView
+java.nio.file.attribute.DosFileAttributes	I		java.nio.file.attribute.BasicFileAttributes
+java.nio.file.attribute.FileAttribute	I		
+java.nio.file.attribute.FileAttributeView	I		java.nio.file.attribute.AttributeView
+java.nio.file.attribute.FileOwnerAttributeView	I		java.nio.file.attribute.FileAttributeView
+java.nio.file.attribute.FileStoreAttributeView	I		java.nio.file.attribute.AttributeView
+java.nio.file.attribute.FileTime	C		java.lang.Comparable
+java.nio.file.attribute.GroupPrincipal	I		java.nio.file.attribute.UserPrincipal
+java.nio.file.attribute.PosixFileAttributeView	I		java.nio.file.attribute.BasicFileAttributeView,java.nio.file.attribute.FileOwnerAttributeView
+java.nio.file.attribute.PosixFileAttributes	I		java.nio.file.attribute.BasicFileAttributes
+java.nio.file.attribute.PosixFilePermission	C	java.lang.Enum	
+java.nio.file.attribute.PosixFilePermissions	C		
+java.nio.file.attribute.UserDefinedFileAttributeView	I		java.nio.file.attribute.FileAttributeView
+java.nio.file.attribute.UserPrincipal	I		java.security.Principal
+java.nio.file.attribute.UserPrincipalLookupService	A		
+java.nio.file.attribute.UserPrincipalNotFoundException	C	java.io.IOException	
+java.nio.file.spi.FileSystemProvider	A		
+java.nio.file.spi.FileTypeDetector	A		
+java.security.AccessControlContext	C		
+java.security.AccessControlException	C	java.lang.SecurityException	
+java.security.AccessController	C		
+java.security.AlgorithmConstraints	I		
+java.security.AlgorithmParameterGenerator	C		
+java.security.AlgorithmParameterGeneratorSpi	A		
+java.security.AlgorithmParameters	C		
+java.security.AlgorithmParametersSpi	A		
+java.security.AllPermission	C	java.security.Permission	
+java.security.AsymmetricKey	I		java.security.Key,java.security.DEREncodable
+java.security.AuthProvider	A	java.security.Provider	
+java.security.BasicPermission	A	java.security.Permission	java.io.Serializable
+java.security.Certificate	I		
+java.security.CodeSigner	C		java.io.Serializable
+java.security.CodeSource	C		java.io.Serializable
+java.security.CryptoPrimitive	C	java.lang.Enum	
+java.security.DEREncodable	I		
+java.security.DigestException	C	java.security.GeneralSecurityException	
+java.security.DigestInputStream	C	java.io.FilterInputStream	
+java.security.DigestOutputStream	C	java.io.FilterOutputStream	
+java.security.DomainCombiner	I		
+java.security.DomainLoadStoreParameter	C		java.security.KeyStore$LoadStoreParameter
+java.security.DrbgParameters	C		
+java.security.DrbgParameters$Capability	C	java.lang.Enum	
+java.security.DrbgParameters$Instantiation	C		java.security.SecureRandomParameters
+java.security.DrbgParameters$NextBytes	C		java.security.SecureRandomParameters
+java.security.DrbgParameters$Reseed	C		java.security.SecureRandomParameters
+java.security.GeneralSecurityException	C	java.lang.Exception	
+java.security.Guard	I		
+java.security.GuardedObject	C		java.io.Serializable
+java.security.Identity	A		java.security.Principal,java.io.Serializable
+java.security.IdentityScope	A	java.security.Identity	
+java.security.InvalidAlgorithmParameterException	C	java.security.GeneralSecurityException	
+java.security.InvalidKeyException	C	java.security.KeyException	
+java.security.InvalidParameterException	C	java.lang.IllegalArgumentException	
+java.security.Key	I		java.io.Serializable
+java.security.KeyException	C	java.security.GeneralSecurityException	
+java.security.KeyFactory	C		
+java.security.KeyFactorySpi	A		
+java.security.KeyManagementException	C	java.security.KeyException	
+java.security.KeyPair	C		java.io.Serializable,java.security.DEREncodable
+java.security.KeyPairGenerator	A	java.security.KeyPairGeneratorSpi	
+java.security.KeyPairGeneratorSpi	A		
+java.security.KeyRep	C		java.io.Serializable
+java.security.KeyRep$Type	C	java.lang.Enum	
+java.security.KeyStore	C		
+java.security.KeyStore$Builder	A		
+java.security.KeyStore$CallbackHandlerProtection	C		java.security.KeyStore$ProtectionParameter
+java.security.KeyStore$Entry	I		
+java.security.KeyStore$Entry$Attribute	I		
+java.security.KeyStore$LoadStoreParameter	I		
+java.security.KeyStore$PasswordProtection	C		java.security.KeyStore$ProtectionParameter,javax.security.auth.Destroyable
+java.security.KeyStore$PrivateKeyEntry	C		java.security.KeyStore$Entry
+java.security.KeyStore$ProtectionParameter	I		
+java.security.KeyStore$SecretKeyEntry	C		java.security.KeyStore$Entry
+java.security.KeyStore$TrustedCertificateEntry	C		java.security.KeyStore$Entry
+java.security.KeyStoreException	C	java.security.GeneralSecurityException	
+java.security.KeyStoreSpi	A		
+java.security.MessageDigest	A	java.security.MessageDigestSpi	
+java.security.MessageDigestSpi	A		
+java.security.NoSuchAlgorithmException	C	java.security.GeneralSecurityException	
+java.security.NoSuchProviderException	C	java.security.GeneralSecurityException	
+java.security.PEMDecoder	C		
+java.security.PEMEncoder	C		
+java.security.PEMRecord	C	java.lang.Record	java.security.DEREncodable
+java.security.PKCS12Attribute	C		java.security.KeyStore$Entry$Attribute
+java.security.Permission	A		java.security.Guard,java.io.Serializable
+java.security.PermissionCollection	A		java.io.Serializable
+java.security.Permissions	C	java.security.PermissionCollection	java.io.Serializable
+java.security.Policy	A		
+java.security.Policy$Parameters	I		
+java.security.PolicySpi	A		
+java.security.Principal	I		
+java.security.PrivateKey	I		java.security.AsymmetricKey,javax.security.auth.Destroyable
+java.security.PrivilegedAction	I		
+java.security.PrivilegedActionException	C	java.lang.Exception	
+java.security.PrivilegedExceptionAction	I		
+java.security.ProtectionDomain	C		
+java.security.Provider	A	java.util.Properties	
+java.security.Provider$Service	C		
+java.security.ProviderException	C	java.lang.RuntimeException	
+java.security.PublicKey	I		java.security.AsymmetricKey
+java.security.SecureClassLoader	C	java.lang.ClassLoader	
+java.security.SecureRandom	C	java.util.Random	
+java.security.SecureRandomParameters	I		
+java.security.SecureRandomSpi	A		java.io.Serializable
+java.security.Security	C		
+java.security.SecurityPermission	C	java.security.BasicPermission	
+java.security.Signature	A	java.security.SignatureSpi	
+java.security.SignatureException	C	java.security.GeneralSecurityException	
+java.security.SignatureSpi	A		
+java.security.SignedObject	C		java.io.Serializable
+java.security.Signer	A	java.security.Identity	
+java.security.Timestamp	C		java.io.Serializable
+java.security.URIParameter	C		java.security.Policy$Parameters,javax.security.auth.login.Configuration$Parameters
+java.security.UnrecoverableEntryException	C	java.security.GeneralSecurityException	
+java.security.UnrecoverableKeyException	C	java.security.UnrecoverableEntryException	
+java.security.UnresolvedPermission	C	java.security.Permission	java.io.Serializable
+java.security.cert.CRL	A		
+java.security.cert.CRLException	C	java.security.GeneralSecurityException	
+java.security.cert.CRLReason	C	java.lang.Enum	
+java.security.cert.CRLSelector	I		java.lang.Cloneable
+java.security.cert.CertPath	A		java.io.Serializable
+java.security.cert.CertPath$CertPathRep	C		java.io.Serializable
+java.security.cert.CertPathBuilder	C		
+java.security.cert.CertPathBuilderException	C	java.security.GeneralSecurityException	
+java.security.cert.CertPathBuilderResult	I		java.lang.Cloneable
+java.security.cert.CertPathBuilderSpi	A		
+java.security.cert.CertPathChecker	I		
+java.security.cert.CertPathParameters	I		java.lang.Cloneable
+java.security.cert.CertPathValidator	C		
+java.security.cert.CertPathValidatorException	C	java.security.GeneralSecurityException	
+java.security.cert.CertPathValidatorException$BasicReason	C	java.lang.Enum	java.security.cert.CertPathValidatorException$Reason
+java.security.cert.CertPathValidatorException$Reason	I		java.io.Serializable
+java.security.cert.CertPathValidatorResult	I		java.lang.Cloneable
+java.security.cert.CertPathValidatorSpi	A		
+java.security.cert.CertSelector	I		java.lang.Cloneable
+java.security.cert.CertStore	C		
+java.security.cert.CertStoreException	C	java.security.GeneralSecurityException	
+java.security.cert.CertStoreParameters	I		java.lang.Cloneable
+java.security.cert.CertStoreSpi	A		
+java.security.cert.Certificate	A		java.io.Serializable
+java.security.cert.Certificate$CertificateRep	C		java.io.Serializable
+java.security.cert.CertificateEncodingException	C	java.security.cert.CertificateException	
+java.security.cert.CertificateException	C	java.security.GeneralSecurityException	
+java.security.cert.CertificateExpiredException	C	java.security.cert.CertificateException	
+java.security.cert.CertificateFactory	C		
+java.security.cert.CertificateFactorySpi	A		
+java.security.cert.CertificateNotYetValidException	C	java.security.cert.CertificateException	
+java.security.cert.CertificateParsingException	C	java.security.cert.CertificateException	
+java.security.cert.CertificateRevokedException	C	java.security.cert.CertificateException	
+java.security.cert.CollectionCertStoreParameters	C		java.security.cert.CertStoreParameters
+java.security.cert.Extension	I		
+java.security.cert.LDAPCertStoreParameters	C		java.security.cert.CertStoreParameters
+java.security.cert.PKIXBuilderParameters	C	java.security.cert.PKIXParameters	
+java.security.cert.PKIXCertPathBuilderResult	C	java.security.cert.PKIXCertPathValidatorResult	java.security.cert.CertPathBuilderResult
+java.security.cert.PKIXCertPathChecker	A		java.security.cert.CertPathChecker,java.lang.Cloneable
+java.security.cert.PKIXCertPathValidatorResult	C		java.security.cert.CertPathValidatorResult
+java.security.cert.PKIXParameters	C		java.security.cert.CertPathParameters
+java.security.cert.PKIXReason	C	java.lang.Enum	java.security.cert.CertPathValidatorException$Reason
+java.security.cert.PKIXRevocationChecker	A	java.security.cert.PKIXCertPathChecker	
+java.security.cert.PKIXRevocationChecker$Option	C	java.lang.Enum	
+java.security.cert.PolicyNode	I		
+java.security.cert.PolicyQualifierInfo	C		
+java.security.cert.TrustAnchor	C		
+java.security.cert.URICertStoreParameters	C		java.security.cert.CertStoreParameters
+java.security.cert.X509CRL	A	java.security.cert.CRL	java.security.cert.X509Extension,java.security.DEREncodable
+java.security.cert.X509CRLEntry	A		java.security.cert.X509Extension
+java.security.cert.X509CRLSelector	C		java.security.cert.CRLSelector
+java.security.cert.X509CertSelector	C		java.security.cert.CertSelector
+java.security.cert.X509Certificate	A	java.security.cert.Certificate	java.security.cert.X509Extension,java.security.DEREncodable
+java.security.cert.X509Extension	I		
+java.security.interfaces.DSAKey	I		
+java.security.interfaces.DSAKeyPairGenerator	I		
+java.security.interfaces.DSAParams	I		java.security.spec.AlgorithmParameterSpec
+java.security.interfaces.DSAPrivateKey	I		java.security.interfaces.DSAKey,java.security.PrivateKey
+java.security.interfaces.DSAPublicKey	I		java.security.interfaces.DSAKey,java.security.PublicKey
+java.security.interfaces.ECKey	I		
+java.security.interfaces.ECPrivateKey	I		java.security.PrivateKey,java.security.interfaces.ECKey
+java.security.interfaces.ECPublicKey	I		java.security.PublicKey,java.security.interfaces.ECKey
+java.security.interfaces.EdECKey	I		
+java.security.interfaces.EdECPrivateKey	I		java.security.interfaces.EdECKey,java.security.PrivateKey
+java.security.interfaces.EdECPublicKey	I		java.security.interfaces.EdECKey,java.security.PublicKey
+java.security.interfaces.RSAKey	I		
+java.security.interfaces.RSAMultiPrimePrivateCrtKey	I		java.security.interfaces.RSAPrivateKey
+java.security.interfaces.RSAPrivateCrtKey	I		java.security.interfaces.RSAPrivateKey
+java.security.interfaces.RSAPrivateKey	I		java.security.PrivateKey,java.security.interfaces.RSAKey
+java.security.interfaces.RSAPublicKey	I		java.security.PublicKey,java.security.interfaces.RSAKey
+java.security.interfaces.XECKey	I		
+java.security.interfaces.XECPrivateKey	I		java.security.interfaces.XECKey,java.security.PrivateKey
+java.security.interfaces.XECPublicKey	I		java.security.interfaces.XECKey,java.security.PublicKey
+java.security.spec.AlgorithmParameterSpec	I		
+java.security.spec.DSAGenParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.DSAParameterSpec	C		java.security.spec.AlgorithmParameterSpec,java.security.interfaces.DSAParams
+java.security.spec.DSAPrivateKeySpec	C		java.security.spec.KeySpec
+java.security.spec.DSAPublicKeySpec	C		java.security.spec.KeySpec
+java.security.spec.ECField	I		
+java.security.spec.ECFieldF2m	C		java.security.spec.ECField
+java.security.spec.ECFieldFp	C		java.security.spec.ECField
+java.security.spec.ECGenParameterSpec	C	java.security.spec.NamedParameterSpec	
+java.security.spec.ECParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.ECPoint	C		
+java.security.spec.ECPrivateKeySpec	C		java.security.spec.KeySpec
+java.security.spec.ECPublicKeySpec	C		java.security.spec.KeySpec
+java.security.spec.EdDSAParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.EdECPoint	C		
+java.security.spec.EdECPrivateKeySpec	C		java.security.spec.KeySpec
+java.security.spec.EdECPublicKeySpec	C		java.security.spec.KeySpec
+java.security.spec.EllipticCurve	C		
+java.security.spec.EncodedKeySpec	A		java.security.spec.KeySpec
+java.security.spec.InvalidKeySpecException	C	java.security.GeneralSecurityException	
+java.security.spec.InvalidParameterSpecException	C	java.security.GeneralSecurityException	
+java.security.spec.KeySpec	I		
+java.security.spec.MGF1ParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.NamedParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.PKCS8EncodedKeySpec	C	java.security.spec.EncodedKeySpec	java.security.DEREncodable
+java.security.spec.PSSParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.RSAKeyGenParameterSpec	C		java.security.spec.AlgorithmParameterSpec
+java.security.spec.RSAMultiPrimePrivateCrtKeySpec	C	java.security.spec.RSAPrivateKeySpec	
+java.security.spec.RSAOtherPrimeInfo	C		
+java.security.spec.RSAPrivateCrtKeySpec	C	java.security.spec.RSAPrivateKeySpec	
+java.security.spec.RSAPrivateKeySpec	C		java.security.spec.KeySpec
+java.security.spec.RSAPublicKeySpec	C		java.security.spec.KeySpec
+java.security.spec.X509EncodedKeySpec	C	java.security.spec.EncodedKeySpec	java.security.DEREncodable
+java.security.spec.XECPrivateKeySpec	C		java.security.spec.KeySpec
+java.security.spec.XECPublicKeySpec	C		java.security.spec.KeySpec
+java.text.Annotation	C		
+java.text.AttributedCharacterIterator	I		java.text.CharacterIterator
+java.text.AttributedCharacterIterator$Attribute	C		java.io.Serializable
+java.text.AttributedString	C		
+java.text.Bidi	C		
+java.text.BreakIterator	A		java.lang.Cloneable
+java.text.CharacterIterator	I		java.lang.Cloneable
+java.text.ChoiceFormat	C	java.text.NumberFormat	
+java.text.CollationElementIterator	C		
+java.text.CollationKey	A		java.lang.Comparable
+java.text.Collator	A		java.util.Comparator,java.lang.Cloneable
+java.text.CompactNumberFormat	C	java.text.NumberFormat	
+java.text.DateFormat	A	java.text.Format	
+java.text.DateFormat$Field	C	java.text.Format$Field	
+java.text.DateFormatSymbols	C		java.io.Serializable,java.lang.Cloneable
+java.text.DecimalFormat	C	java.text.NumberFormat	
+java.text.DecimalFormatSymbols	C		java.lang.Cloneable,java.io.Serializable
+java.text.FieldPosition	C		
+java.text.Format	A		java.io.Serializable,java.lang.Cloneable
+java.text.Format$Field	C	java.text.AttributedCharacterIterator$Attribute	
+java.text.ListFormat	C	java.text.Format	
+java.text.ListFormat$Style	C	java.lang.Enum	
+java.text.ListFormat$Type	C	java.lang.Enum	
+java.text.MessageFormat	C	java.text.Format	
+java.text.MessageFormat$Field	C	java.text.Format$Field	
+java.text.Normalizer	C		
+java.text.Normalizer$Form	C	java.lang.Enum	
+java.text.NumberFormat	A	java.text.Format	
+java.text.NumberFormat$Field	C	java.text.Format$Field	
+java.text.NumberFormat$Style	C	java.lang.Enum	
+java.text.ParseException	C	java.lang.Exception	
+java.text.ParsePosition	C		
+java.text.RuleBasedCollator	C	java.text.Collator	
+java.text.SimpleDateFormat	C	java.text.DateFormat	
+java.text.StringCharacterIterator	C		java.text.CharacterIterator
+java.text.spi.BreakIteratorProvider	A	java.util.spi.LocaleServiceProvider	
+java.text.spi.CollatorProvider	A	java.util.spi.LocaleServiceProvider	
+java.text.spi.DateFormatProvider	A	java.util.spi.LocaleServiceProvider	
+java.text.spi.DateFormatSymbolsProvider	A	java.util.spi.LocaleServiceProvider	
+java.text.spi.DecimalFormatSymbolsProvider	A	java.util.spi.LocaleServiceProvider	
+java.text.spi.NumberFormatProvider	A	java.util.spi.LocaleServiceProvider	
+java.time.Clock	A		java.time.InstantSource
+java.time.DateTimeException	C	java.lang.RuntimeException	
+java.time.DayOfWeek	C	java.lang.Enum	java.time.temporal.TemporalAccessor,java.time.temporal.TemporalAdjuster
+java.time.Duration	C		java.time.temporal.TemporalAmount,java.lang.Comparable,java.io.Serializable
+java.time.Instant	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.InstantSource	I		
+java.time.LocalDate	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.time.chrono.ChronoLocalDate,java.io.Serializable
+java.time.LocalDateTime	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.time.chrono.ChronoLocalDateTime,java.io.Serializable
+java.time.LocalTime	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.Month	C	java.lang.Enum	java.time.temporal.TemporalAccessor,java.time.temporal.TemporalAdjuster
+java.time.MonthDay	C		java.time.temporal.TemporalAccessor,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.OffsetDateTime	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.OffsetTime	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.Period	C		java.time.chrono.ChronoPeriod,java.io.Serializable
+java.time.Year	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.YearMonth	C		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.ZoneId	A		java.io.Serializable
+java.time.ZoneOffset	C	java.time.ZoneId	java.time.temporal.TemporalAccessor,java.time.temporal.TemporalAdjuster,java.lang.Comparable,java.io.Serializable
+java.time.ZonedDateTime	C		java.time.temporal.Temporal,java.time.chrono.ChronoZonedDateTime,java.io.Serializable
+java.time.chrono.AbstractChronology	A		java.time.chrono.Chronology
+java.time.chrono.ChronoLocalDate	I		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable
+java.time.chrono.ChronoLocalDateTime	I		java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster,java.lang.Comparable
+java.time.chrono.ChronoPeriod	I		java.time.temporal.TemporalAmount
+java.time.chrono.ChronoZonedDateTime	I		java.time.temporal.Temporal,java.lang.Comparable
+java.time.chrono.Chronology	I		java.lang.Comparable
+java.time.chrono.Era	I		java.time.temporal.TemporalAccessor,java.time.temporal.TemporalAdjuster
+java.time.chrono.HijrahChronology	C	java.time.chrono.AbstractChronology	java.io.Serializable
+java.time.chrono.HijrahDate	C		java.time.chrono.ChronoLocalDate,java.io.Serializable,java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster
+java.time.chrono.HijrahEra	C	java.lang.Enum	java.time.chrono.Era
+java.time.chrono.IsoChronology	C	java.time.chrono.AbstractChronology	java.io.Serializable
+java.time.chrono.IsoEra	C	java.lang.Enum	java.time.chrono.Era
+java.time.chrono.JapaneseChronology	C	java.time.chrono.AbstractChronology	java.io.Serializable
+java.time.chrono.JapaneseDate	C		java.time.chrono.ChronoLocalDate,java.io.Serializable,java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster
+java.time.chrono.JapaneseEra	C		java.time.chrono.Era,java.io.Serializable
+java.time.chrono.MinguoChronology	C	java.time.chrono.AbstractChronology	java.io.Serializable
+java.time.chrono.MinguoDate	C		java.time.chrono.ChronoLocalDate,java.io.Serializable,java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster
+java.time.chrono.MinguoEra	C	java.lang.Enum	java.time.chrono.Era
+java.time.chrono.ThaiBuddhistChronology	C	java.time.chrono.AbstractChronology	java.io.Serializable
+java.time.chrono.ThaiBuddhistDate	C		java.time.chrono.ChronoLocalDate,java.io.Serializable,java.time.temporal.Temporal,java.time.temporal.TemporalAdjuster
+java.time.chrono.ThaiBuddhistEra	C	java.lang.Enum	java.time.chrono.Era
+java.time.format.DateTimeFormatter	C		
+java.time.format.DateTimeFormatterBuilder	C		
+java.time.format.DateTimeParseException	C	java.time.DateTimeException	
+java.time.format.DecimalStyle	C		
+java.time.format.FormatStyle	C	java.lang.Enum	
+java.time.format.ResolverStyle	C	java.lang.Enum	
+java.time.format.SignStyle	C	java.lang.Enum	
+java.time.format.TextStyle	C	java.lang.Enum	
+java.time.temporal.ChronoField	C	java.lang.Enum	java.time.temporal.TemporalField
+java.time.temporal.ChronoUnit	C	java.lang.Enum	java.time.temporal.TemporalUnit
+java.time.temporal.IsoFields	C		
+java.time.temporal.JulianFields	C		
+java.time.temporal.Temporal	I		java.time.temporal.TemporalAccessor
+java.time.temporal.TemporalAccessor	I		
+java.time.temporal.TemporalAdjuster	I		
+java.time.temporal.TemporalAdjusters	C		
+java.time.temporal.TemporalAmount	I		
+java.time.temporal.TemporalField	I		
+java.time.temporal.TemporalQueries	C		
+java.time.temporal.TemporalQuery	I		
+java.time.temporal.TemporalUnit	I		
+java.time.temporal.UnsupportedTemporalTypeException	C	java.time.DateTimeException	
+java.time.temporal.ValueRange	C		java.io.Serializable
+java.time.temporal.WeekFields	C		java.io.Serializable
+java.time.zone.ZoneOffsetTransition	C		java.lang.Comparable,java.io.Serializable
+java.time.zone.ZoneOffsetTransitionRule	C		java.io.Serializable
+java.time.zone.ZoneOffsetTransitionRule$TimeDefinition	C	java.lang.Enum	
+java.time.zone.ZoneRules	C		java.io.Serializable
+java.time.zone.ZoneRulesException	C	java.time.DateTimeException	
+java.time.zone.ZoneRulesProvider	A		
+java.util.AbstractCollection	A		java.util.Collection
+java.util.AbstractList	A	java.util.AbstractCollection	java.util.List
+java.util.AbstractMap	A		java.util.Map
+java.util.AbstractMap$SimpleEntry	C		java.util.Map$Entry,java.io.Serializable
+java.util.AbstractMap$SimpleImmutableEntry	C		java.util.Map$Entry,java.io.Serializable
+java.util.AbstractQueue	A	java.util.AbstractCollection	java.util.Queue
+java.util.AbstractSequentialList	A	java.util.AbstractList	
+java.util.AbstractSet	A	java.util.AbstractCollection	java.util.Set
+java.util.ArrayDeque	C	java.util.AbstractCollection	java.util.Deque,java.lang.Cloneable,java.io.Serializable
+java.util.ArrayList	C	java.util.AbstractList	java.util.List,java.util.RandomAccess,java.lang.Cloneable,java.io.Serializable
+java.util.Arrays	C		
+java.util.Base64	C		
+java.util.Base64$Decoder	C		
+java.util.Base64$Encoder	C		
+java.util.BitSet	C		java.lang.Cloneable,java.io.Serializable
+java.util.Calendar	A		java.io.Serializable,java.lang.Cloneable,java.lang.Comparable
+java.util.Calendar$Builder	C		
+java.util.Collection	I		java.lang.Iterable
+java.util.Collections	C		
+java.util.Comparator	I		
+java.util.ConcurrentModificationException	C	java.lang.RuntimeException	
+java.util.Currency	C		java.io.Serializable
+java.util.Date	C		java.io.Serializable,java.lang.Cloneable,java.lang.Comparable
+java.util.Deque	I		java.util.Queue,java.util.SequencedCollection
+java.util.Dictionary	A		
+java.util.DoubleSummaryStatistics	C		java.util.function.DoubleConsumer
+java.util.DuplicateFormatFlagsException	C	java.util.IllegalFormatException	
+java.util.EmptyStackException	C	java.lang.RuntimeException	
+java.util.EnumMap	C	java.util.AbstractMap	java.io.Serializable,java.lang.Cloneable
+java.util.EnumSet	A	java.util.AbstractSet	java.lang.Cloneable,java.io.Serializable
+java.util.Enumeration	I		
+java.util.EventListener	I		
+java.util.EventListenerProxy	A		java.util.EventListener
+java.util.EventObject	C		java.io.Serializable
+java.util.FormatFlagsConversionMismatchException	C	java.util.IllegalFormatException	
+java.util.Formattable	I		
+java.util.FormattableFlags	C		
+java.util.Formatter	C		java.io.Closeable,java.io.Flushable
+java.util.Formatter$BigDecimalLayoutForm	C	java.lang.Enum	
+java.util.FormatterClosedException	C	java.lang.IllegalStateException	
+java.util.GregorianCalendar	C	java.util.Calendar	
+java.util.HashMap	C	java.util.AbstractMap	java.util.Map,java.lang.Cloneable,java.io.Serializable
+java.util.HashSet	C	java.util.AbstractSet	java.util.Set,java.lang.Cloneable,java.io.Serializable
+java.util.Hashtable	C	java.util.Dictionary	java.util.Map,java.lang.Cloneable,java.io.Serializable
+java.util.HexFormat	C		
+java.util.IdentityHashMap	C	java.util.AbstractMap	java.util.Map,java.io.Serializable,java.lang.Cloneable
+java.util.IllegalFormatCodePointException	C	java.util.IllegalFormatException	
+java.util.IllegalFormatConversionException	C	java.util.IllegalFormatException	
+java.util.IllegalFormatException	C	java.lang.IllegalArgumentException	
+java.util.IllegalFormatFlagsException	C	java.util.IllegalFormatException	
+java.util.IllegalFormatPrecisionException	C	java.util.IllegalFormatException	
+java.util.IllegalFormatWidthException	C	java.util.IllegalFormatException	
+java.util.IllformedLocaleException	C	java.lang.RuntimeException	
+java.util.InputMismatchException	C	java.util.NoSuchElementException	
+java.util.IntSummaryStatistics	C		java.util.function.IntConsumer
+java.util.InvalidPropertiesFormatException	C	java.io.IOException	
+java.util.Iterator	I		
+java.util.LinkedHashMap	C	java.util.HashMap	java.util.SequencedMap
+java.util.LinkedHashSet	C	java.util.HashSet	java.util.SequencedSet,java.lang.Cloneable,java.io.Serializable
+java.util.LinkedList	C	java.util.AbstractSequentialList	java.util.List,java.util.Deque,java.lang.Cloneable,java.io.Serializable
+java.util.List	I		java.util.SequencedCollection
+java.util.ListIterator	I		java.util.Iterator
+java.util.ListResourceBundle	A	java.util.ResourceBundle	
+java.util.Locale	C		java.lang.Cloneable,java.io.Serializable
+java.util.Locale$Builder	C		
+java.util.Locale$Category	C	java.lang.Enum	
+java.util.Locale$FilteringMode	C	java.lang.Enum	
+java.util.Locale$IsoCountryCode	A	java.lang.Enum	
+java.util.Locale$LanguageRange	C		
+java.util.LongSummaryStatistics	C		java.util.function.LongConsumer,java.util.function.IntConsumer
+java.util.Map	I		
+java.util.Map$Entry	I		
+java.util.MissingFormatArgumentException	C	java.util.IllegalFormatException	
+java.util.MissingFormatWidthException	C	java.util.IllegalFormatException	
+java.util.MissingResourceException	C	java.lang.RuntimeException	
+java.util.NavigableMap	I		java.util.SortedMap
+java.util.NavigableSet	I		java.util.SortedSet
+java.util.NoSuchElementException	C	java.lang.RuntimeException	
+java.util.Objects	C		
+java.util.Observable	C		
+java.util.Observer	I		
+java.util.Optional	C		
+java.util.OptionalDouble	C		
+java.util.OptionalInt	C		
+java.util.OptionalLong	C		
+java.util.PrimitiveIterator	I		java.util.Iterator
+java.util.PrimitiveIterator$OfDouble	I		java.util.PrimitiveIterator
+java.util.PrimitiveIterator$OfInt	I		java.util.PrimitiveIterator
+java.util.PrimitiveIterator$OfLong	I		java.util.PrimitiveIterator
+java.util.PriorityQueue	C	java.util.AbstractQueue	java.io.Serializable
+java.util.Properties	C	java.util.Hashtable	
+java.util.PropertyPermission	C	java.security.BasicPermission	
+java.util.PropertyResourceBundle	C	java.util.ResourceBundle	
+java.util.Queue	I		java.util.Collection
+java.util.Random	C		java.util.random.RandomGenerator,java.io.Serializable
+java.util.RandomAccess	I		
+java.util.ResourceBundle	A		
+java.util.ResourceBundle$Control	C		
+java.util.Scanner	C		java.util.Iterator,java.io.Closeable
+java.util.SequencedCollection	I		java.util.Collection
+java.util.SequencedMap	I		java.util.Map
+java.util.SequencedSet	I		java.util.SequencedCollection,java.util.Set
+java.util.ServiceConfigurationError	C	java.lang.Error	
+java.util.ServiceLoader	C		java.lang.Iterable
+java.util.ServiceLoader$Provider	I		java.util.function.Supplier
+java.util.Set	I		java.util.Collection
+java.util.SimpleTimeZone	C	java.util.TimeZone	
+java.util.SortedMap	I		java.util.SequencedMap
+java.util.SortedSet	I		java.util.Set,java.util.SequencedSet
+java.util.Spliterator	I		
+java.util.Spliterator$OfDouble	I		java.util.Spliterator$OfPrimitive
+java.util.Spliterator$OfInt	I		java.util.Spliterator$OfPrimitive
+java.util.Spliterator$OfLong	I		java.util.Spliterator$OfPrimitive
+java.util.Spliterator$OfPrimitive	I		java.util.Spliterator
+java.util.Spliterators	C		
+java.util.Spliterators$AbstractDoubleSpliterator	A		java.util.Spliterator$OfDouble
+java.util.Spliterators$AbstractIntSpliterator	A		java.util.Spliterator$OfInt
+java.util.Spliterators$AbstractLongSpliterator	A		java.util.Spliterator$OfLong
+java.util.Spliterators$AbstractSpliterator	A		java.util.Spliterator
+java.util.SplittableRandom	C		java.util.random.RandomGenerator,java.util.random.RandomGenerator$SplittableGenerator
+java.util.Stack	C	java.util.Vector	
+java.util.StringJoiner	C		
+java.util.StringTokenizer	C		java.util.Enumeration
+java.util.TimeZone	A		java.io.Serializable,java.lang.Cloneable
+java.util.Timer	C		
+java.util.TimerTask	A		java.lang.Runnable
+java.util.TooManyListenersException	C	java.lang.Exception	
+java.util.TreeMap	C	java.util.AbstractMap	java.util.NavigableMap,java.lang.Cloneable,java.io.Serializable
+java.util.TreeSet	C	java.util.AbstractSet	java.util.NavigableSet,java.lang.Cloneable,java.io.Serializable
+java.util.UUID	C		java.io.Serializable,java.lang.Comparable
+java.util.UnknownFormatConversionException	C	java.util.IllegalFormatException	
+java.util.UnknownFormatFlagsException	C	java.util.IllegalFormatException	
+java.util.Vector	C	java.util.AbstractList	java.util.List,java.util.RandomAccess,java.lang.Cloneable,java.io.Serializable
+java.util.WeakHashMap	C	java.util.AbstractMap	java.util.Map
+java.util.concurrent.AbstractExecutorService	A		java.util.concurrent.ExecutorService
+java.util.concurrent.ArrayBlockingQueue	C	java.util.AbstractQueue	java.util.concurrent.BlockingQueue,java.io.Serializable
+java.util.concurrent.BlockingDeque	I		java.util.concurrent.BlockingQueue,java.util.Deque
+java.util.concurrent.BlockingQueue	I		java.util.Queue
+java.util.concurrent.BrokenBarrierException	C	java.lang.Exception	
+java.util.concurrent.Callable	I		
+java.util.concurrent.CancellationException	C	java.lang.IllegalStateException	
+java.util.concurrent.CompletableFuture	C		java.util.concurrent.Future,java.util.concurrent.CompletionStage
+java.util.concurrent.CompletableFuture$AsynchronousCompletionTask	I		
+java.util.concurrent.CompletionException	C	java.lang.RuntimeException	
+java.util.concurrent.CompletionService	I		
+java.util.concurrent.CompletionStage	I		
+java.util.concurrent.ConcurrentHashMap	C	java.util.AbstractMap	java.util.concurrent.ConcurrentMap,java.io.Serializable
+java.util.concurrent.ConcurrentHashMap$KeySetView	C		java.util.Set,java.io.Serializable,java.util.Collection
+java.util.concurrent.ConcurrentLinkedDeque	C	java.util.AbstractCollection	java.util.Deque,java.io.Serializable
+java.util.concurrent.ConcurrentLinkedQueue	C	java.util.AbstractQueue	java.util.Queue,java.io.Serializable
+java.util.concurrent.ConcurrentMap	I		java.util.Map
+java.util.concurrent.ConcurrentNavigableMap	I		java.util.concurrent.ConcurrentMap,java.util.NavigableMap
+java.util.concurrent.ConcurrentSkipListMap	C	java.util.AbstractMap	java.util.concurrent.ConcurrentNavigableMap,java.lang.Cloneable,java.io.Serializable
+java.util.concurrent.ConcurrentSkipListSet	C	java.util.AbstractSet	java.util.NavigableSet,java.lang.Cloneable,java.io.Serializable
+java.util.concurrent.CopyOnWriteArrayList	C		java.util.List,java.util.RandomAccess,java.lang.Cloneable,java.io.Serializable
+java.util.concurrent.CopyOnWriteArraySet	C	java.util.AbstractSet	java.io.Serializable
+java.util.concurrent.CountDownLatch	C		
+java.util.concurrent.CountedCompleter	A	java.util.concurrent.ForkJoinTask	
+java.util.concurrent.CyclicBarrier	C		
+java.util.concurrent.DelayQueue	C	java.util.AbstractQueue	java.util.concurrent.BlockingQueue
+java.util.concurrent.Delayed	I		java.lang.Comparable
+java.util.concurrent.Exchanger	C		
+java.util.concurrent.ExecutionException	C	java.lang.Exception	
+java.util.concurrent.Executor	I		
+java.util.concurrent.ExecutorCompletionService	C		java.util.concurrent.CompletionService
+java.util.concurrent.ExecutorService	I		java.util.concurrent.Executor,java.lang.AutoCloseable
+java.util.concurrent.Executors	C		
+java.util.concurrent.Flow	C		
+java.util.concurrent.Flow$Processor	I		java.util.concurrent.Flow$Subscriber,java.util.concurrent.Flow$Publisher
+java.util.concurrent.Flow$Publisher	I		
+java.util.concurrent.Flow$Subscriber	I		
+java.util.concurrent.Flow$Subscription	I		
+java.util.concurrent.ForkJoinPool	C	java.util.concurrent.AbstractExecutorService	java.util.concurrent.ScheduledExecutorService
+java.util.concurrent.ForkJoinPool$ForkJoinWorkerThreadFactory	I		
+java.util.concurrent.ForkJoinPool$ManagedBlocker	I		
+java.util.concurrent.ForkJoinTask	A		java.util.concurrent.Future,java.io.Serializable
+java.util.concurrent.ForkJoinWorkerThread	C	java.lang.Thread	
+java.util.concurrent.Future	I		
+java.util.concurrent.Future$State	C	java.lang.Enum	
+java.util.concurrent.FutureTask	C		java.util.concurrent.RunnableFuture
+java.util.concurrent.LinkedBlockingDeque	C	java.util.AbstractQueue	java.util.concurrent.BlockingDeque,java.io.Serializable
+java.util.concurrent.LinkedBlockingQueue	C	java.util.AbstractQueue	java.util.concurrent.BlockingQueue,java.io.Serializable
+java.util.concurrent.LinkedTransferQueue	C	java.util.AbstractQueue	java.util.concurrent.TransferQueue,java.io.Serializable
+java.util.concurrent.Phaser	C		
+java.util.concurrent.PriorityBlockingQueue	C	java.util.AbstractQueue	java.util.concurrent.BlockingQueue,java.io.Serializable
+java.util.concurrent.RecursiveAction	A	java.util.concurrent.ForkJoinTask	
+java.util.concurrent.RecursiveTask	A	java.util.concurrent.ForkJoinTask	
+java.util.concurrent.RejectedExecutionException	C	java.lang.RuntimeException	
+java.util.concurrent.RejectedExecutionHandler	I		
+java.util.concurrent.RunnableFuture	I		java.lang.Runnable,java.util.concurrent.Future
+java.util.concurrent.RunnableScheduledFuture	I		java.util.concurrent.RunnableFuture,java.util.concurrent.ScheduledFuture
+java.util.concurrent.ScheduledExecutorService	I		java.util.concurrent.ExecutorService
+java.util.concurrent.ScheduledFuture	I		java.util.concurrent.Delayed,java.util.concurrent.Future
+java.util.concurrent.ScheduledThreadPoolExecutor	C	java.util.concurrent.ThreadPoolExecutor	java.util.concurrent.ScheduledExecutorService
+java.util.concurrent.Semaphore	C		java.io.Serializable
+java.util.concurrent.StructureViolationException	C	java.lang.RuntimeException	
+java.util.concurrent.StructuredTaskScope	I		java.lang.AutoCloseable
+java.util.concurrent.StructuredTaskScope$Configuration	I		
+java.util.concurrent.StructuredTaskScope$FailedException	C	java.lang.RuntimeException	
+java.util.concurrent.StructuredTaskScope$Joiner	I		
+java.util.concurrent.StructuredTaskScope$Subtask	I		java.util.function.Supplier
+java.util.concurrent.StructuredTaskScope$Subtask$State	C	java.lang.Enum	
+java.util.concurrent.StructuredTaskScope$TimeoutException	C	java.lang.RuntimeException	
+java.util.concurrent.SubmissionPublisher	C		java.util.concurrent.Flow$Publisher,java.lang.AutoCloseable
+java.util.concurrent.SynchronousQueue	C	java.util.AbstractQueue	java.util.concurrent.BlockingQueue,java.io.Serializable
+java.util.concurrent.ThreadFactory	I		
+java.util.concurrent.ThreadLocalRandom	C	java.util.Random	
+java.util.concurrent.ThreadPoolExecutor	C	java.util.concurrent.AbstractExecutorService	
+java.util.concurrent.ThreadPoolExecutor$AbortPolicy	C		java.util.concurrent.RejectedExecutionHandler
+java.util.concurrent.ThreadPoolExecutor$CallerRunsPolicy	C		java.util.concurrent.RejectedExecutionHandler
+java.util.concurrent.ThreadPoolExecutor$DiscardOldestPolicy	C		java.util.concurrent.RejectedExecutionHandler
+java.util.concurrent.ThreadPoolExecutor$DiscardPolicy	C		java.util.concurrent.RejectedExecutionHandler
+java.util.concurrent.TimeUnit	C	java.lang.Enum	
+java.util.concurrent.TimeoutException	C	java.lang.Exception	
+java.util.concurrent.TransferQueue	I		java.util.concurrent.BlockingQueue
+java.util.concurrent.atomic.AtomicBoolean	C		java.io.Serializable
+java.util.concurrent.atomic.AtomicInteger	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.atomic.AtomicIntegerArray	C		java.io.Serializable
+java.util.concurrent.atomic.AtomicIntegerFieldUpdater	A		
+java.util.concurrent.atomic.AtomicLong	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.atomic.AtomicLongArray	C		java.io.Serializable
+java.util.concurrent.atomic.AtomicLongFieldUpdater	A		
+java.util.concurrent.atomic.AtomicMarkableReference	C		
+java.util.concurrent.atomic.AtomicReference	C		java.io.Serializable
+java.util.concurrent.atomic.AtomicReferenceArray	C		java.io.Serializable
+java.util.concurrent.atomic.AtomicReferenceFieldUpdater	A		
+java.util.concurrent.atomic.AtomicStampedReference	C		
+java.util.concurrent.atomic.DoubleAccumulator	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.atomic.DoubleAdder	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.atomic.LongAccumulator	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.atomic.LongAdder	C	java.lang.Number	java.io.Serializable
+java.util.concurrent.locks.AbstractOwnableSynchronizer	A		java.io.Serializable
+java.util.concurrent.locks.AbstractQueuedLongSynchronizer	A	java.util.concurrent.locks.AbstractOwnableSynchronizer	java.io.Serializable
+java.util.concurrent.locks.AbstractQueuedLongSynchronizer$ConditionObject	C		java.util.concurrent.locks.Condition,java.io.Serializable
+java.util.concurrent.locks.AbstractQueuedSynchronizer	A	java.util.concurrent.locks.AbstractOwnableSynchronizer	java.io.Serializable
+java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject	C		java.util.concurrent.locks.Condition,java.io.Serializable
+java.util.concurrent.locks.Condition	I		
+java.util.concurrent.locks.Lock	I		
+java.util.concurrent.locks.LockSupport	C		
+java.util.concurrent.locks.ReadWriteLock	I		
+java.util.concurrent.locks.ReentrantLock	C		java.util.concurrent.locks.Lock,java.io.Serializable
+java.util.concurrent.locks.ReentrantReadWriteLock	C		java.util.concurrent.locks.ReadWriteLock,java.io.Serializable
+java.util.concurrent.locks.ReentrantReadWriteLock$ReadLock	C		java.util.concurrent.locks.Lock,java.io.Serializable
+java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock	C		java.util.concurrent.locks.Lock,java.io.Serializable
+java.util.concurrent.locks.StampedLock	C		java.io.Serializable
+java.util.function.BiConsumer	I		
+java.util.function.BiFunction	I		
+java.util.function.BiPredicate	I		
+java.util.function.BinaryOperator	I		java.util.function.BiFunction
+java.util.function.BooleanSupplier	I		
+java.util.function.Consumer	I		
+java.util.function.DoubleBinaryOperator	I		
+java.util.function.DoubleConsumer	I		
+java.util.function.DoubleFunction	I		
+java.util.function.DoublePredicate	I		
+java.util.function.DoubleSupplier	I		
+java.util.function.DoubleToIntFunction	I		
+java.util.function.DoubleToLongFunction	I		
+java.util.function.DoubleUnaryOperator	I		
+java.util.function.Function	I		
+java.util.function.IntBinaryOperator	I		
+java.util.function.IntConsumer	I		
+java.util.function.IntFunction	I		
+java.util.function.IntPredicate	I		
+java.util.function.IntSupplier	I		
+java.util.function.IntToDoubleFunction	I		
+java.util.function.IntToLongFunction	I		
+java.util.function.IntUnaryOperator	I		
+java.util.function.LongBinaryOperator	I		
+java.util.function.LongConsumer	I		
+java.util.function.LongFunction	I		
+java.util.function.LongPredicate	I		
+java.util.function.LongSupplier	I		
+java.util.function.LongToDoubleFunction	I		
+java.util.function.LongToIntFunction	I		
+java.util.function.LongUnaryOperator	I		
+java.util.function.ObjDoubleConsumer	I		
+java.util.function.ObjIntConsumer	I		
+java.util.function.ObjLongConsumer	I		
+java.util.function.Predicate	I		
+java.util.function.Supplier	I		
+java.util.function.ToDoubleBiFunction	I		
+java.util.function.ToDoubleFunction	I		
+java.util.function.ToIntBiFunction	I		
+java.util.function.ToIntFunction	I		
+java.util.function.ToLongBiFunction	I		
+java.util.function.ToLongFunction	I		
+java.util.function.UnaryOperator	I		java.util.function.Function
+java.util.jar.Attributes	C		java.util.Map,java.lang.Cloneable
+java.util.jar.Attributes$Name	C		
+java.util.jar.JarEntry	C	java.util.zip.ZipEntry	
+java.util.jar.JarException	C	java.util.zip.ZipException	
+java.util.jar.JarFile	C	java.util.zip.ZipFile	
+java.util.jar.JarInputStream	C	java.util.zip.ZipInputStream	
+java.util.jar.JarOutputStream	C	java.util.zip.ZipOutputStream	
+java.util.jar.Manifest	C		java.lang.Cloneable
+java.util.random.RandomGenerator	I		
+java.util.random.RandomGenerator$ArbitrarilyJumpableGenerator	I		java.util.random.RandomGenerator$LeapableGenerator
+java.util.random.RandomGenerator$JumpableGenerator	I		java.util.random.RandomGenerator$StreamableGenerator
+java.util.random.RandomGenerator$LeapableGenerator	I		java.util.random.RandomGenerator$JumpableGenerator
+java.util.random.RandomGenerator$SplittableGenerator	I		java.util.random.RandomGenerator$StreamableGenerator
+java.util.random.RandomGenerator$StreamableGenerator	I		java.util.random.RandomGenerator
+java.util.random.RandomGeneratorFactory	C		
+java.util.regex.MatchResult	I		
+java.util.regex.Matcher	C		java.util.regex.MatchResult
+java.util.regex.Pattern	C		java.io.Serializable
+java.util.regex.PatternSyntaxException	C	java.lang.IllegalArgumentException	
+java.util.spi.AbstractResourceBundleProvider	A		java.util.spi.ResourceBundleProvider
+java.util.spi.CalendarDataProvider	A	java.util.spi.LocaleServiceProvider	
+java.util.spi.CalendarNameProvider	A	java.util.spi.LocaleServiceProvider	
+java.util.spi.CurrencyNameProvider	A	java.util.spi.LocaleServiceProvider	
+java.util.spi.LocaleNameProvider	A	java.util.spi.LocaleServiceProvider	
+java.util.spi.LocaleServiceProvider	A		
+java.util.spi.ResourceBundleControlProvider	I		
+java.util.spi.ResourceBundleProvider	I		
+java.util.spi.TimeZoneNameProvider	A	java.util.spi.LocaleServiceProvider	
+java.util.spi.ToolProvider	I		
+java.util.stream.BaseStream	I		java.lang.AutoCloseable
+java.util.stream.Collector	I		
+java.util.stream.Collector$Characteristics	C	java.lang.Enum	
+java.util.stream.Collectors	C		
+java.util.stream.DoubleStream	I		java.util.stream.BaseStream
+java.util.stream.DoubleStream$Builder	I		java.util.function.DoubleConsumer
+java.util.stream.DoubleStream$DoubleMapMultiConsumer	I		
+java.util.stream.Gatherer	I		
+java.util.stream.Gatherer$Downstream	I		
+java.util.stream.Gatherer$Integrator	I		
+java.util.stream.Gatherer$Integrator$Greedy	I		java.util.stream.Gatherer$Integrator
+java.util.stream.Gatherers	C		
+java.util.stream.IntStream	I		java.util.stream.BaseStream
+java.util.stream.IntStream$Builder	I		java.util.function.IntConsumer
+java.util.stream.IntStream$IntMapMultiConsumer	I		
+java.util.stream.LongStream	I		java.util.stream.BaseStream
+java.util.stream.LongStream$Builder	I		java.util.function.LongConsumer
+java.util.stream.LongStream$LongMapMultiConsumer	I		
+java.util.stream.Stream	I		java.util.stream.BaseStream
+java.util.stream.Stream$Builder	I		java.util.function.Consumer
+java.util.stream.StreamSupport	C		
+java.util.zip.Adler32	C		java.util.zip.Checksum
+java.util.zip.CRC32	C		java.util.zip.Checksum
+java.util.zip.CRC32C	C		java.util.zip.Checksum
+java.util.zip.CheckedInputStream	C	java.io.FilterInputStream	
+java.util.zip.CheckedOutputStream	C	java.io.FilterOutputStream	
+java.util.zip.Checksum	I		
+java.util.zip.DataFormatException	C	java.lang.Exception	
+java.util.zip.Deflater	C		java.lang.AutoCloseable
+java.util.zip.DeflaterInputStream	C	java.io.FilterInputStream	
+java.util.zip.DeflaterOutputStream	C	java.io.FilterOutputStream	
+java.util.zip.GZIPInputStream	C	java.util.zip.InflaterInputStream	
+java.util.zip.GZIPOutputStream	C	java.util.zip.DeflaterOutputStream	
+java.util.zip.Inflater	C		java.lang.AutoCloseable
+java.util.zip.InflaterInputStream	C	java.io.FilterInputStream	
+java.util.zip.InflaterOutputStream	C	java.io.FilterOutputStream	
+java.util.zip.ZipEntry	C		java.lang.Cloneable
+java.util.zip.ZipError	C	java.lang.InternalError	
+java.util.zip.ZipException	C	java.io.IOException	
+java.util.zip.ZipFile	C		java.io.Closeable
+java.util.zip.ZipInputStream	C	java.util.zip.InflaterInputStream	
+java.util.zip.ZipOutputStream	C	java.util.zip.DeflaterOutputStream	

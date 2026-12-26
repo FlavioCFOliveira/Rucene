@@ -2,7 +2,7 @@
 // License & terms of use: http://www.unicode.org/copyright.html
 
 //! This crate ports, from ICU4J 77.1 (`com.ibm.icu:icu4j:77.1`, tag
-//! `release-77-1`, Unicode License v3), the classes Apache Lucene 10.5.0
+//! `release-77-1`, Unicode License v3), the classes Apache Lucene 10.6.1
 //! `lucene/analysis/icu` reaches, whole files (user decision D1 on rmp task
 //! #640), together with every ICU data file those classes load statically,
 //! embedded byte-identical (decision D2). The full ICU `LICENSE`, including
@@ -10,10 +10,10 @@
 //! source file keeps the ICU copyright line.
 //!
 //! The module tree mirrors the Java packages below `com.ibm.icu`:
-//! `com.ibm.icu.impl` is the module [`r#impl`], `com.ibm.icu.text`
+//! `com.ibm.icu.impl` is the module [`r#impl`](crate::impl), `com.ibm.icu.text`
 //! [`text`], `com.ibm.icu.util` [`util`], `com.ibm.icu.lang` [`lang`].
 //! Each Java source file is one module, named in snake_case
-//! (`ICUBinary.java` is [`r#impl::icu_binary`]); a nested Java type is
+//! (`ICUBinary.java` is [`r#impl::icu_binary`](crate::impl::icu_binary)); a nested Java type is
 //! declared in the module of its source file.
 //!
 //! **Divergence.** Java's `String`, `CharSequence`, `StringBuilder`,

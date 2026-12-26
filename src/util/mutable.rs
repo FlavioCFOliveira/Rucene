@@ -1,6 +1,6 @@
 //! Mutable value holders, ported from `org.apache.lucene.util.mutable`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`MutableValue`] | `MutableValue` |
 //! | [`MutableValueBool`] | `MutableValueBool` |
@@ -24,6 +24,7 @@ use std::any::Any;
 use std::cmp::Ordering;
 
 use crate::util::byte_block_pool::hash_bytes;
+use crate::util::java_fmt;
 use crate::util::{BytesRef, BytesRefBuilder};
 
 /// The boxed form of a [`MutableValue`], standing in for Java's `Object`.
@@ -50,7 +51,7 @@ pub enum MutableValueObject {
 impl std::fmt::Display for MutableValueObject {
     /// Renders the value the way `Object.toString()` would.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// `Float`/`Double` follow Java's convention of always showing a decimal point
     /// (`1.0`, not `1`), but the digits come from Rust's shortest round-trip
@@ -61,28 +62,13 @@ impl std::fmt::Display for MutableValueObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MutableValueObject::Bool(v) => write!(f, "{}", v),
-            MutableValueObject::Double(v) => write!(f, "{}", java_style_float(*v)),
-            MutableValueObject::Float(v) => write!(f, "{}", java_style_float(f64::from(*v))),
+            MutableValueObject::Double(v) => write!(f, "{}", java_fmt::double_to_string(*v)),
+            MutableValueObject::Float(v) => write!(f, "{}", java_fmt::float_to_string(*v)),
             MutableValueObject::Int(v) => write!(f, "{}", v),
             MutableValueObject::Long(v) => write!(f, "{}", v),
             MutableValueObject::Date(v) => write!(f, "{}", v),
             MutableValueObject::Str(v) => f.write_str(v),
         }
-    }
-}
-
-fn java_style_float(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".to_string();
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let s = format!("{}", v);
-    if s.contains('.') || s.contains('e') || s.contains('E') {
-        s
-    } else {
-        format!("{}.0", s)
     }
 }
 
@@ -139,7 +125,7 @@ pub trait MutableValue: Any {
 
     /// Orders this value against any other mutable value.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java first compares `getClass().hashCode()`, which is the JVM's identity hash
     /// of the `Class` object and therefore varies from run to run, and only falls
@@ -392,7 +378,13 @@ impl MutableValue for MutableValueDouble {
     }
 
     fn hash_code(&self) -> i32 {
-        let x = self.value.to_bits() as i64;
+        // `Double.doubleToLongBits` (`MutableValueDouble.java:68`) collapses
+        // every NaN to the canonical one.
+        let x = if self.value.is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            self.value.to_bits() as i64
+        };
         (x as i32).wrapping_add((x >> 32) as i32)
     }
 }
@@ -403,21 +395,10 @@ fn java_compare_f64(a: f64, b: f64) -> i32 {
     crate::util::double_compare(a, b) as i32
 }
 
-/// Total ordering of floats, matching `java.lang.Float.compare`.
+/// Total ordering of floats, matching `java.lang.Float.compare`; see
+/// [`java_compare_f64`].
 fn java_compare_f32(a: f32, b: f32) -> i32 {
-    if a < b {
-        return -1;
-    }
-    if a > b {
-        return 1;
-    }
-    let a_bits = a.to_bits() as i32;
-    let b_bits = b.to_bits() as i32;
-    match a_bits.cmp(&b_bits) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
+    crate::util::java_float_compare(a, b) as i32
 }
 
 // -----------------------------------------------------------------------------
@@ -515,7 +496,7 @@ impl MutableValue for MutableValueFloat {
 
     fn hash_code(&self) -> i32 {
         debug_assert!(self.exists || 0.0f32 == self.value);
-        self.value.to_bits() as i32
+        crate::util::java_collections::java_float_hash_code(self.value)
     }
 }
 
@@ -933,7 +914,7 @@ impl MutableValue for MutableValueStr {
 
     /// Returns the hash code of the held bytes.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Lucene returns `BytesRef.hashCode()`, which hashes with
     /// `StringHelper.GOOD_FAST_HASH_SEED` — a per-JVM random seed — so the value is
@@ -965,5 +946,32 @@ mod double_compare_tests {
         let payload_nan = value(f64::from_bits(0x7ff0_0000_0000_0001));
         assert_eq!(negative_nan.compare_same_type(&value(f64::NEG_INFINITY)), 1);
         assert_eq!(payload_nan.compare_same_type(&value(f64::NAN)), 0);
+    }
+}
+
+#[cfg(test)]
+mod to_string_tests {
+    use super::MutableValueObject;
+
+    /// `MutableValue.toString` is `toObject().toString()`: a `Double` or a
+    /// `Float` prints as `Double.toString` and `Float.toString` do. The texts
+    /// were printed by Lucene 10.6.1.
+    #[test]
+    fn floats_and_doubles_render_as_java_does() {
+        for (value, text) in [
+            (f32::from_bits(1), "1.4E-45"),
+            (1.0E-40, "1.0E-40"),
+            (1.1, "1.1"),
+            (1.0E10, "1.0E10"),
+        ] {
+            assert_eq!(MutableValueObject::Float(value).to_string(), text);
+        }
+        for (value, text) in [
+            (f64::from_bits(1), "4.9E-324"),
+            (1.0E-310, "1.0E-310"),
+            (2.0E-323, "2.0E-323"),
+        ] {
+            assert_eq!(MutableValueObject::Double(value).to_string(), text);
+        }
     }
 }

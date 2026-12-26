@@ -1,6 +1,6 @@
 //! Concurrency helpers ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`Counter`] | `Counter` and its two nested implementations |
 //! | [`SetOnce`] | `SetOnce<T>` |
@@ -32,10 +32,10 @@ use crate::error::{LuceneError, LuceneErrorKind, Result};
 
 /// A simple shared counter.
 ///
-/// Port of `org.apache.lucene.util.Counter`, which Lucene 10.5.0 marks
+/// Port of `org.apache.lucene.util.Counter`, which Lucene 10.6.1 marks
 /// `@lucene.internal` and `@lucene.experimental`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java has two implementations behind an
+/// **Divergence from Lucene 10.6.1.** Java has two implementations behind an
 /// abstract class: `SerialCounter`, a plain `long` field, and `AtomicCounter`,
 /// an `AtomicLong`. A plain field shared by reference is not expressible in
 /// safe Rust: the closest form, a `Cell<i64>`, would make the type `!Sync` and
@@ -102,7 +102,7 @@ impl Default for Counter {
 /// A semi-immutable wrapper whose value may be set exactly once and read many
 /// times.
 ///
-/// Port of `org.apache.lucene.util.SetOnce`, which Lucene 10.5.0 marks
+/// Port of `org.apache.lucene.util.SetOnce`, which Lucene 10.6.1 marks
 /// `@lucene.experimental`. Java's nested `AlreadySetException` extends
 /// `IllegalStateException`; the Rust equivalent is a
 /// [`LuceneErrorKind::Unchecked`] of class [`ALREADY_SET_EXCEPTION`] carrying the
@@ -192,7 +192,7 @@ impl<T: Clone> Clone for SetOnce<T> {
 ///
 /// Port of `org.apache.lucene.util.SameThreadExecutorService`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java extends `AbstractExecutorService`,
+/// **Divergence from Lucene 10.6.1.** Java extends `AbstractExecutorService`,
 /// inheriting `submit`, `invokeAll` and the `Future` plumbing. Rust's standard
 /// library has no `ExecutorService`, so this exposes exactly the methods the
 /// Java class itself defines; a caller that wants a future runs the task and
@@ -274,7 +274,7 @@ static THREAD_POOL_NUMBER: AtomicUsize = AtomicUsize::new(1);
 /// Port of `org.apache.lucene.util.NamedThreadFactory`, including its
 /// `"%s-%d-thread"` prefix pattern and the `"%s-%d"` per-thread suffix.
 ///
-/// **Divergence from Lucene 10.5.0.** Java also places the thread in a
+/// **Divergence from Lucene 10.6.1.** Java also places the thread in a
 /// `ThreadGroup`, clears the daemon flag and sets `Thread.NORM_PRIORITY`.
 /// Rust's `std::thread` has no thread groups, no daemon flag and no portable
 /// priority, so only the naming carries over. In particular the private
@@ -528,7 +528,7 @@ fn is_java_class_name(s: &str) -> bool {
 
 /// A class name with a `'static` lifetime, as [`LuceneErrorKind::Unchecked`]
 /// holds one: each distinct name is leaked once and reused.
-fn intern_class_name(class: &str) -> &'static str {
+pub(crate) fn intern_class_name(class: &str) -> &'static str {
     static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(name) = names.iter().find(|name| **name == class) {
@@ -544,6 +544,13 @@ fn intern_class_name(class: &str) -> &'static str {
 /// [`panic_to_error`] cannot name) or one of the `Error` subclasses the JDK
 /// throws (`OutOfMemoryError`, `StackOverflowError`, ...).
 pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
+    is_java_error(&panic_to_error(payload))
+}
+
+/// `error instanceof java.lang.Error`: an [`LuceneErrorKind::AssertionError`],
+/// or an [`LuceneErrorKind::Unchecked`] of one of the `Error` subclasses the
+/// JDK throws.
+pub(crate) fn is_java_error(error: &LuceneError) -> bool {
     const ERRORS: &[&str] = &[
         "java.lang.Error",
         "java.lang.VirtualMachineError",
@@ -554,11 +561,9 @@ pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
         "java.lang.LinkageError",
         "java.lang.ThreadDeath",
     ];
-    match panic_to_error(payload) {
-        ref __lerr if matches!(&__lerr.kind, LuceneErrorKind::AssertionError(_)) => true,
-        ref __lerr if let LuceneErrorKind::Unchecked { class, .. } = &__lerr.kind => {
-            ERRORS.contains(class)
-        }
+    match &error.kind {
+        LuceneErrorKind::AssertionError(_) => true,
+        LuceneErrorKind::Unchecked { class, .. } => ERRORS.contains(class),
         _ => false,
     }
 }
@@ -573,9 +578,12 @@ pub fn panic_is_java_error(payload: &(dyn std::any::Any + Send)) -> bool {
 /// crate's counterpart of Java's `Error`, and any other class a
 /// [`LuceneErrorKind::Unchecked`] of that class. Any other text (a plain Rust
 /// panic) is an `AssertionError` with that message, as randomizedtesting
-/// reads a string panic.
+/// reads a string panic. A payload that is a [`LuceneError`] is that error.
 pub fn panic_to_error(payload: &(dyn std::any::Any + Send)) -> LuceneError {
     const ASSERTION_ERROR: &str = "java.lang.AssertionError";
+    if let Some(error) = payload.downcast_ref::<LuceneError>() {
+        return error.duplicate();
+    }
     let text = panic_text(payload);
     let (class, message) = match text.split_once(": ") {
         Some((class, message)) if is_java_class_name(class) => (class, Some(message.to_string())),
@@ -800,7 +808,7 @@ impl Drop for BlockerRegistration<'_> {
 /// be a notification, the timeout or a spurious wake-up, so the caller
 /// re-checks its condition, as every Java caller of `wait` does.
 ///
-/// **Divergence from Lucene 10.5.0 (the JDK).** Java's `Thread.interrupt()`
+/// **Divergence from Lucene 10.6.1 (the JDK).** Java's `Thread.interrupt()`
 /// wakes the waiting thread atomically with its entry into the wait. An
 /// interrupter here notifies `condvar` without holding the monitor — as Java's
 /// does not hold it, and must not, since it may itself be holding the monitor
@@ -940,7 +948,7 @@ impl<K> Eq for IdentityWeakReference<K> {}
 /// Java stores it under its internal `NULL` sentinel, which is never
 /// reclaimed, and [`WeakIdentityMap::key_iterator`] returns it as `null`.
 ///
-/// **Divergences from Lucene 10.5.0.**
+/// **Divergences from Lucene 10.6.1.**
 ///
 /// * Java clears entries through a `ReferenceQueue` fed by the garbage
 ///   collector, so `reap()` is O(collected). Rust has no reference queue:

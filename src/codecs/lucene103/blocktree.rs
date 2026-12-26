@@ -1,4 +1,4 @@
-//! BlockTree terms dictionary ported from Lucene 10.5.0.
+//! BlockTree terms dictionary ported from Lucene 10.6.1.
 //!
 //! This module provides the terms dictionary used by `Lucene104PostingsFormat`,
 //! reading and writing the `.tim` (terms), `.tmd` (metadata) and `.tip` (term
@@ -31,7 +31,7 @@ use crate::index::SegmentInfo;
 use crate::internal::hppc::IntObjectHashMap;
 use crate::store::{
     ByteArrayDataOutput, ByteBuffersDataInput, ByteBuffersDataOutput, DataInput, DataOutput,
-    IndexOutput, SharedIndexInput,
+    IndexInput, IndexOutput, SharedIndexInput,
 };
 use crate::util::compress::{
     HighCompressionHashTable, LowercaseAsciiCompression, Lz4, Lz4HashTable,
@@ -2092,14 +2092,16 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
     ) -> Result<Self> {
         // terms, index and meta outputs, in the order Java opens them.
         let mut outputs: [Option<Box<dyn IndexOutput>>; 3] = [None, None, None];
-        let opened = Self::open(
-            state,
-            postings_writer.as_mut(),
-            min_items_in_block,
-            max_items_in_block,
-            version,
-            &mut outputs,
-        );
+        let opened = IOUtils::try_block(|| {
+            Self::open(
+                state,
+                postings_writer.as_mut(),
+                min_items_in_block,
+                max_items_in_block,
+                version,
+                &mut outputs,
+            )
+        });
         let max_doc = match opened {
             Ok(max_doc) => max_doc,
             Err(error) => {
@@ -2120,7 +2122,7 @@ impl<'a> Lucene103BlockTreeTermsWriter<'a> {
                     IOUtils::close_while_handling_exception([Some(|| postings_writer.close())]);
                 writer_closed?;
                 outputs_closed?;
-                return Err(error);
+                return Err(error.rethrow());
             }
         };
         let [terms_out, index_out, meta_out] = outputs;
@@ -2307,7 +2309,7 @@ impl<'a> FieldsConsumer for Lucene103BlockTreeTermsWriter<'a> {
         }
         self.closed = true;
 
-        let trailer = self.write_trailer();
+        let trailer = IOUtils::try_block(|| self.write_trailer());
         let closeables = [
             IOUtils::closeable(|| self.meta_out.close()),
             IOUtils::closeable(|| self.terms_out.close()),
@@ -2318,7 +2320,7 @@ impl<'a> FieldsConsumer for Lucene103BlockTreeTermsWriter<'a> {
             Ok(()) => IOUtils::close(closeables),
             Err(error) => {
                 IOUtils::close_while_handling_exception(closeables)?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -2416,7 +2418,8 @@ impl Lucene103BlockTreeTermsReader {
         let mut postings_reader: Arc<dyn PostingsReaderBase> = Arc::from(postings_reader);
         // `indexIn` and `termsIn`, once opened.
         let mut inputs: [Option<Arc<SharedIndexInput>>; 2] = [None, None];
-        let error = match Self::open(&mut postings_reader, &mut inputs, state) {
+        let opened = IOUtils::try_block(|| Self::open(&mut postings_reader, &mut inputs, state));
+        let error = match opened {
             Ok(reader) => return Ok(reader),
             Err(error) => error,
         };
@@ -2436,7 +2439,7 @@ impl Lucene103BlockTreeTermsReader {
             IOUtils::close_while_handling_exception([Some(|| postings_reader.close())]);
         caller_closed?;
         this_closed?;
-        Err(error)
+        Err(error.rethrow())
     }
 
     /// The `try` block of the constructor: opens `termsIn` and `indexIn` into
@@ -2499,147 +2502,151 @@ impl Lucene103BlockTreeTermsReader {
         // The `try` block of the try-with-resources over `metaIn`, whose
         // failure `CodecUtil.checkFooter(metaIn, priorE)` weighs in the
         // `finally` (`Lucene103BlockTreeTermsReader.java:150-246`).
-        let read = (|| -> Result<_> {
-            codec_util::check_index_header(
-                meta_in.as_mut(),
-                TERMS_META_CODEC_NAME,
-                version,
-                version,
-                &state.segment_info.id(),
-                &segment_suffix,
-            )?;
-            Arc::get_mut(postings_reader)
-                .expect("INVARIANT: not shared yet")
-                .init(meta_in.as_mut(), state)?;
-            // `init` is the only method that mutates the reader, and it runs once,
-            // here. From this point it is shared, as Java shares its single
-            // `postingsReader` across every field's terms enum.
-            let shared = Arc::new(BlockTreeShared {
-                terms_in: Arc::clone(inputs[1].as_ref().expect("INVARIANT: opened above")),
-                index_in: Arc::clone(inputs[0].as_ref().expect("INVARIANT: opened above")),
-                segment: segment.clone(),
-                version,
-                postings_reader: Arc::clone(postings_reader),
-                fields_cleared: std::sync::atomic::AtomicBool::new(false),
-            });
+        let (shared, fields, index_length, terms_length) = IOUtils::try_with_resource(
+            &mut meta_in,
+            |meta_in| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    codec_util::check_index_header(
+                        meta_in.as_mut(),
+                        TERMS_META_CODEC_NAME,
+                        version,
+                        version,
+                        &state.segment_info.id(),
+                        &segment_suffix,
+                    )?;
+                    Arc::get_mut(postings_reader)
+                        .expect("INVARIANT: not shared yet")
+                        .init(meta_in.as_mut(), state)?;
+                    // `init` is the only method that mutates the reader, and it runs once,
+                    // here. From this point it is shared, as Java shares its single
+                    // `postingsReader` across every field's terms enum.
+                    let shared = Arc::new(BlockTreeShared {
+                        terms_in: Arc::clone(inputs[1].as_ref().expect("INVARIANT: opened above")),
+                        index_in: Arc::clone(inputs[0].as_ref().expect("INVARIANT: opened above")),
+                        segment: segment.clone(),
+                        version,
+                        postings_reader: Arc::clone(postings_reader),
+                        fields_cleared: std::sync::atomic::AtomicBool::new(false),
+                    });
 
-            let num_fields = meta_in.read_v_int()?;
-            if num_fields < 0 {
-                return Err(LuceneError::corrupt_index(
-                    format!("invalid numFields: {num_fields}"),
-                    meta_in.to_java_string(),
-                ));
-            }
-
-            let max_doc = state.segment_info.max_doc()?;
-            // `fieldMap = new IntObjectHashMap<>(numFields)`
-            // (`Lucene103BlockTreeTermsReader.java:159`).
-            let mut fields = IntObjectHashMap::with_expected_elements(num_fields);
-            for _ in 0..num_fields {
-                let field_number = meta_in.read_v_int()?;
-                let num_terms = meta_in.read_v_long()?;
-                if num_terms <= 0 {
-                    return Err(LuceneError::corrupt_index(
-                        format!("Illegal numTerms for field number: {field_number}"),
-                        meta_in.to_java_string(),
-                    ));
-                }
-                // PERF: the shared handle, as Java keeps the reference
-                // (`Lucene103BlockTreeTermsReader.java:167`), not a deep copy.
-                let field_info = state
-                    .field_infos
-                    .field_info_checked_shared(field_number)?
-                    .cloned()
-                    .ok_or_else(|| {
-                        LuceneError::corrupt_index(
-                            format!("invalid field number: {field_number}"),
+                    let num_fields = meta_in.read_v_int()?;
+                    if num_fields < 0 {
+                        return Err(LuceneError::corrupt_index(
+                            format!("invalid numFields: {num_fields}"),
                             meta_in.to_java_string(),
-                        )
-                    })?;
+                        ));
+                    }
 
-                let sum_total_term_freq = meta_in.read_v_long()?;
-                // With frequencies omitted the two sums are equal and only one is
-                // written.
-                let sum_doc_freq = if field_info.index_options == IndexOptions::DOCS {
-                    sum_total_term_freq
-                } else {
-                    meta_in.read_v_long()?
-                };
-                let doc_count = meta_in.read_v_int()?;
-                let min_term = read_bytes_ref(meta_in.as_mut())?;
-                // The writer always emits both terms
-                // (`Lucene103BlockTreeTermsWriter.java:1091-1092`), so both must
-                // always be read. Java's `numTerms == 1` branch only *aliases*
-                // `maxTerm` to `minTerm` afterwards, to save one object on the heap;
-                // it does not skip the read. Skipping it left the max term's length
-                // and bytes in the stream, which threw off every field decoded after
-                // it and made the `.tmd` footer land in the wrong place.
-                let max_term_read = read_bytes_ref(meta_in.as_mut())?;
-                // `maxTerm = minTerm` for a single term, "to save heap"
-                // (`Lucene103BlockTreeTermsReader.java:181-185`): `None` is
-                // that alias, and the field reader answers its minimum term.
-                // PERF: no copy of the minimum term.
-                let max_term = if num_terms == 1 {
-                    debug_assert_eq!(max_term_read, min_term);
-                    None
-                } else {
-                    Some(max_term_read)
-                };
+                    let max_doc = state.segment_info.max_doc()?;
+                    // `fieldMap = new IntObjectHashMap<>(numFields)`
+                    // (`Lucene103BlockTreeTermsReader.java:159`).
+                    let mut fields = IntObjectHashMap::with_expected_elements(num_fields);
+                    for _ in 0..num_fields {
+                        let field_number = meta_in.read_v_int()?;
+                        let num_terms = meta_in.read_v_long()?;
+                        if num_terms <= 0 {
+                            return Err(LuceneError::corrupt_index(
+                                format!("Illegal numTerms for field number: {field_number}"),
+                                meta_in.to_java_string(),
+                            ));
+                        }
+                        // PERF: the shared handle, as Java keeps the reference
+                        // (`Lucene103BlockTreeTermsReader.java:167`), not a deep copy.
+                        let field_info = state
+                            .field_infos
+                            .field_info_checked_shared(field_number)?
+                            .cloned()
+                            .ok_or_else(|| {
+                                LuceneError::corrupt_index(
+                                    format!("invalid field number: {field_number}"),
+                                    meta_in.to_java_string(),
+                                )
+                            })?;
 
-                if doc_count < 0 || doc_count > max_doc {
-                    return Err(LuceneError::corrupt_index(
-                        format!("invalid docCount: {doc_count} maxDoc: {max_doc}"),
-                        meta_in.to_java_string(),
-                    ));
-                }
-                if sum_doc_freq < i64::from(doc_count) {
-                    return Err(LuceneError::corrupt_index(
-                        format!("invalid sumDocFreq: {sum_doc_freq} docCount: {doc_count}"),
-                        meta_in.to_java_string(),
-                    ));
-                }
-                if sum_total_term_freq < sum_doc_freq {
-                    return Err(LuceneError::corrupt_index(
-                        format!(
+                        let sum_total_term_freq = meta_in.read_v_long()?;
+                        // With frequencies omitted the two sums are equal and only one is
+                        // written.
+                        let sum_doc_freq = if field_info.index_options == IndexOptions::DOCS {
+                            sum_total_term_freq
+                        } else {
+                            meta_in.read_v_long()?
+                        };
+                        let doc_count = meta_in.read_v_int()?;
+                        let min_term = read_bytes_ref(meta_in.as_mut())?;
+                        // The writer always emits both terms
+                        // (`Lucene103BlockTreeTermsWriter.java:1091-1092`), so both must
+                        // always be read. Java's `numTerms == 1` branch only *aliases*
+                        // `maxTerm` to `minTerm` afterwards, to save one object on the heap;
+                        // it does not skip the read. Skipping it left the max term's length
+                        // and bytes in the stream, which threw off every field decoded after
+                        // it and made the `.tmd` footer land in the wrong place.
+                        let max_term_read = read_bytes_ref(meta_in.as_mut())?;
+                        // `maxTerm = minTerm` for a single term, "to save heap"
+                        // (`Lucene103BlockTreeTermsReader.java:181-185`): `None` is
+                        // that alias, and the field reader answers its minimum term.
+                        // PERF: no copy of the minimum term.
+                        let max_term = if num_terms == 1 {
+                            debug_assert_eq!(max_term_read, min_term);
+                            None
+                        } else {
+                            Some(max_term_read)
+                        };
+
+                        if doc_count < 0 || doc_count > max_doc {
+                            return Err(LuceneError::corrupt_index(
+                                format!("invalid docCount: {doc_count} maxDoc: {max_doc}"),
+                                meta_in.to_java_string(),
+                            ));
+                        }
+                        if sum_doc_freq < i64::from(doc_count) {
+                            return Err(LuceneError::corrupt_index(
+                                format!("invalid sumDocFreq: {sum_doc_freq} docCount: {doc_count}"),
+                                meta_in.to_java_string(),
+                            ));
+                        }
+                        if sum_total_term_freq < sum_doc_freq {
+                            return Err(LuceneError::corrupt_index(
+                                format!(
                         "invalid sumTotalTermFreq: {sum_total_term_freq} sumDocFreq: {sum_doc_freq}"
                     ),
-                        meta_in.to_java_string(),
-                    ));
-                }
+                                meta_in.to_java_string(),
+                            ));
+                        }
 
-                let number = field_info.number;
-                let reader = FieldReader::new(
-                    Arc::clone(&shared),
-                    field_info,
-                    num_terms,
-                    sum_total_term_freq,
-                    sum_doc_freq,
-                    doc_count,
-                    min_term,
-                    max_term,
-                    meta_in.as_mut(),
-                )?;
-                // `fieldMap.put(fieldInfo.number, ...)`, then `previous != null`
-                // (`Lucene103BlockTreeTermsReader.java:201-217`).
-                if let Some(previous) = fields.put(number, reader) {
-                    return Err(LuceneError::corrupt_index(
-                        format!("duplicate field: {}", previous.field_info().name),
-                        meta_in.to_java_string(),
-                    ));
-                }
-            }
+                        let number = field_info.number;
+                        let reader = FieldReader::new(
+                            Arc::clone(&shared),
+                            field_info,
+                            num_terms,
+                            sum_total_term_freq,
+                            sum_doc_freq,
+                            doc_count,
+                            min_term,
+                            max_term,
+                            meta_in.as_mut(),
+                        )?;
+                        // `fieldMap.put(fieldInfo.number, ...)`, then `previous != null`
+                        // (`Lucene103BlockTreeTermsReader.java:201-217`).
+                        if let Some(previous) = fields.put(number, reader) {
+                            return Err(LuceneError::corrupt_index(
+                                format!("duplicate field: {}", previous.field_info().name),
+                                meta_in.to_java_string(),
+                            ));
+                        }
+                    }
 
-            // The writer records the final length of `.tip` and `.tim` here, after
-            // the field metadata. Both must be read before the footer check, and
-            // they are what lets the checksums of those two files be retrieved
-            // without scanning them.
-            let index_length = meta_in.read_long()?;
-            let terms_length = meta_in.read_long()?;
-            Ok((shared, fields, index_length, terms_length))
-        })();
-        let read = codec_util::check_footer_after(meta_in.as_mut(), read);
-        let (shared, fields, index_length, terms_length) =
-            crate::store::close_after(meta_in.as_mut(), read)?;
+                    // The writer records the final length of `.tip` and `.tim` here, after
+                    // the field metadata. Both must be read before the footer check, and
+                    // they are what lets the checksums of those two files be retrieved
+                    // without scanning them.
+                    let index_length = meta_in.read_long()?;
+                    let terms_length = meta_in.read_long()?;
+                    Ok((shared, fields, index_length, terms_length))
+                });
+                codec_util::check_footer_after(meta_in.as_mut(), read)
+            },
+            |meta_in| meta_in.close(),
+        )?;
 
         // The metadata checksum has been verified, so the two lengths are
         // trustworthy. Java retrieves the checksums through the same two
@@ -3697,7 +3704,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_clones_the_terms_input_lazily() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3722,7 +3728,7 @@ mod tests {
         }
 
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3758,7 +3764,6 @@ mod tests {
     #[test]
     fn segment_terms_enum_lends_its_own_term_buffer() {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::new(vec![indexed_body_field()]).expect("valid field infos");
         {
@@ -3782,7 +3787,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            dir_ref,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3859,7 +3864,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -3961,7 +3966,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &*dir,
+            dir.clone(),
             &segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4091,7 +4096,7 @@ mod tests {
             writer.close().expect("close should succeed");
         }
         let read_state = SegmentReadState::new(
-            &**dir,
+            dir.clone(),
             segment_info,
             &field_infos,
             &*crate::store::DEFAULT_IO_CONTEXT,
@@ -4234,7 +4239,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         let closed: Vec<String> = log.closed()[before..]
@@ -4257,7 +4262,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         let merge_instance = producer.get_merge_instance().unwrap();
         producer.close().unwrap();
@@ -4284,7 +4289,7 @@ mod close_family_tests {
         write_empty_terms(&dir, &info, &fis);
         let before = log.closed().len();
         let producer = Lucene104PostingsFormat::new()
-            .fields_producer(&read_state(&*dir, &info, &fis))
+            .fields_producer(&read_state(&dir, &info, &fis))
             .unwrap();
         producer.close().unwrap();
         drop(producer);
@@ -4310,7 +4315,7 @@ mod close_family_tests {
         // `retrieveChecksum(termsIn, termsLength)`, after everything is open.
         rewrite_file(&tracking, "_0.tim", |bytes| bytes.push(0));
         let Err(error) =
-            Lucene104PostingsFormat::new().fields_producer(&read_state(&*dir, &info, &fis))
+            Lucene104PostingsFormat::new().fields_producer(&read_state(&dir, &info, &fis))
         else {
             panic!("a .tim longer than recorded is refused");
         };

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.StaticFieldsInvariantRule`
-//! (randomizedtesting 2.8.1, `rules/StaticFieldsInvariantRule.java`).
+//! (randomizedtesting 2.9.2, `rules/StaticFieldsInvariantRule.java`).
 
 use std::sync::Arc;
 

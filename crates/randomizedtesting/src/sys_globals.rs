@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.SysGlobals`
-//! (randomizedtesting 2.8.1, `SysGlobals.java`).
+//! (randomizedtesting 2.9.2, `SysGlobals.java`).
 
 use std::sync::Mutex;
 
@@ -32,6 +32,7 @@ pub struct SysGlobals {
     sysprop_timeout: String,
     sysprop_timeout_suite: String,
     sysprop_append_seed: String,
+    sysprop_use_square_brackets_for_args: String,
     sysprop_asserts: String,
 }
 
@@ -54,6 +55,7 @@ impl SysGlobals {
             sysprop_timeout: p("timeout"),
             sysprop_timeout_suite: p("timeoutSuite"),
             sysprop_append_seed: p("appendseed"),
+            sysprop_use_square_brackets_for_args: p("useSquareBracketsForArgs"),
             sysprop_asserts: p("asserts"),
         }
     }
@@ -181,6 +183,13 @@ impl SysGlobals {
         SysGlobals::singleton().sysprop_append_seed
     }
 
+    /// `SYSPROP_USE_SQUARE_BRACKETS_FOR_ARGS()`: whether the arguments of a
+    /// parameterized or repeated test follow its name as `[...]` (the
+    /// default) or as ` {...}`.
+    pub fn sysprop_use_square_brackets_for_args() -> String {
+        SysGlobals::singleton().sysprop_use_square_brackets_for_args
+    }
+
     /// `SYSPROP_ASSERTS()`.
     pub fn sysprop_asserts() -> String {
         SysGlobals::singleton().sysprop_asserts
@@ -201,7 +210,7 @@ mod tests {
 
     /// `initializeWith` with a different prefix throws a `RuntimeException`
     /// caused by `Exception("Original singleton initialization stack.")`
-    /// (`SysGlobals.java:114-119`).
+    /// (`SysGlobals.java:116-121`).
     #[test]
     fn different_prefix_is_caused_by_the_initialization_stack() {
         let existing = SysGlobals::current_prefix();

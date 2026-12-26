@@ -108,18 +108,19 @@ impl PerfTask for AddIndexesTask {
             writer.add_indexes_dirs(&[input_dir])?;
         } else {
             let r = directory_reader::open(input_dir)?;
-            let result = (|| -> Result<()> {
-                let leaves = (Arc::clone(&r) as Arc<dyn IndexReader>).leaves()?;
-                let mut readers: Vec<Arc<dyn CodecReader>> = Vec::with_capacity(leaves.len());
-                for leaf in leaves {
-                    readers.push(SlowCodecReaderWrapper::wrap(leaf.leaf_reader())?);
-                }
-                writer.add_indexes_codec_readers(&readers)?;
-                Ok(())
-            })();
-            let closed = r.close();
-            result?;
-            closed?;
+            rucene::util::IOUtils::try_with_resource(
+                &mut (),
+                |()| {
+                    let leaves = (Arc::clone(&r) as Arc<dyn IndexReader>).leaves()?;
+                    let mut readers: Vec<Arc<dyn CodecReader>> = Vec::with_capacity(leaves.len());
+                    for leaf in leaves {
+                        readers.push(SlowCodecReaderWrapper::wrap(leaf.leaf_reader())?);
+                    }
+                    writer.add_indexes_codec_readers(&readers)?;
+                    Ok(())
+                },
+                |()| r.close(),
+            )?;
         }
         Ok(1)
     }

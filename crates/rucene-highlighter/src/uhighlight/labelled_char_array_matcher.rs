@@ -82,7 +82,7 @@ pub fn wrap(label: &str, input: Arc<dyn CharArrayMatcher>) -> Arc<dyn LabelledCh
 /// The lambda of `wrap(String, ByteRunAutomaton)`: runs UTF-16 input
 /// through a UTF-8 byte automaton.
 struct ByteRunMatcher {
-    run_automaton: ByteRunAutomaton,
+    run_automaton: Option<Arc<ByteRunAutomaton>>,
 }
 
 impl fmt::Debug for ByteRunMatcher {
@@ -140,7 +140,10 @@ fn utf16_to_utf8(chars: &[u16]) -> Vec<u8> {
 
 impl CharArrayMatcher for ByteRunMatcher {
     fn match_chars(&self, chars: &[u16], offset: usize, length: usize) -> bool {
-        let run_automaton = &self.run_automaton;
+        let run_automaton = self
+            .run_automaton
+            .as_ref()
+            .expect("NullPointerException: runAutomaton is null");
         let mut state = 0;
         let max_idx = offset + length;
         let mut i = offset;
@@ -182,10 +185,16 @@ impl CharArrayMatcher for ByteRunMatcher {
 /// Wraps a ByteRunAutomaton with a label.
 ///
 /// Equivalent to the static `LabelledCharArrayMatcher.wrap(String,
-/// ByteRunAutomaton)`.
+/// ByteRunAutomaton)`. `None` is Java's `null`, which a query over an NFA
+/// supplies.
+///
+/// # Panics
+///
+/// As in Java, `None` is accepted here and matching with the returned matcher
+/// panics where Java throws `NullPointerException`.
 pub fn wrap_byte_run_automaton(
     label: &str,
-    run_automaton: ByteRunAutomaton,
+    run_automaton: Option<Arc<ByteRunAutomaton>>,
 ) -> Arc<dyn LabelledCharArrayMatcher> {
     wrap(label, Arc::new(ByteRunMatcher { run_automaton }))
 }

@@ -7,7 +7,7 @@ use crate::error::{LuceneError, Result};
 use crate::index::{DocValuesIterator, NumericDocValues, SortedNumericDocValues};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::sort::SortFieldType;
-use crate::util::{FixedBitSet, NumericUtils};
+use crate::util::NumericUtils;
 
 /// The type of selection to perform.
 ///
@@ -275,6 +275,9 @@ struct SortableDoubleView {
 
 macro_rules! delegate_numeric_view {
     ($ty:ty, $java_class:literal, $decode:expr) => {
+        /// Forwards exactly what `FilterNumericDocValues` forwards: `docID`,
+        /// `nextDoc`, `advance`, `advanceExact` and `cost`. `intoBitSet`,
+        /// `intoArray` and `docIDRunEnd` keep the `DocIdSetIterator` defaults.
         impl DocIdSetIterator for $ty {
             /// The anonymous `FilterNumericDocValues` declares no `toString()`,
             /// so `java.lang.Object.toString()` applies
@@ -297,19 +300,6 @@ macro_rules! delegate_numeric_view {
 
             fn cost(&self) -> i64 {
                 self.inner.cost()
-            }
-
-            fn into_bit_set(
-                &mut self,
-                up_to: i32,
-                bit_set: &mut FixedBitSet,
-                offset: i32,
-            ) -> Result<()> {
-                self.inner.into_bit_set(up_to, bit_set, offset)
-            }
-
-            fn doc_id_run_end(&mut self) -> Result<i32> {
-                self.inner.doc_id_run_end()
             }
         }
 

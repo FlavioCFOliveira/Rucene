@@ -109,7 +109,11 @@ impl BulkScorer for RangeBulkScorer {
             self.iterator.advance(filtered_min)?;
             match accept_docs {
                 None => {
-                    collector.collect_range(filtered_min, filtered_max, &mut self.scorer)?;
+                    // The window is empty when the competitive iterator is
+                    // already at or past its end, or when `min == max`.
+                    if filtered_min < filtered_max {
+                        collector.collect_range(filtered_min, filtered_max, &mut self.scorer)?;
+                    }
                 }
                 Some(accept_docs) => {
                     let mut range_start = -1;

@@ -20,11 +20,11 @@
 
 use crate::jdk::character::{is_lower_case, is_upper_case, to_upper_case_unit};
 
-/// The case of a word.
+/// Case pattern of a word.
 ///
 /// Equivalent to `org.apache.lucene.analysis.hunspell.WordCase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum WordCase {
+pub enum WordCase {
     /// Java constant `UPPER`: e.g. WORD.
     Upper,
     /// Java constant `TITLE`: e.g. Word.
@@ -57,9 +57,11 @@ impl WordCase {
         let mut seen_upper = false;
         let mut seen_lower = false;
         for &c in word.iter().take(length).skip(1) {
-            let cc = char_case(c);
-            seen_upper = seen_upper || cc == CharCase::Upper;
-            seen_lower = seen_lower || cc == CharCase::Lower;
+            if !seen_upper && is_upper_case(i32::from(c)) {
+                seen_upper = true;
+            } else if !seen_lower && char_case(c) == CharCase::Lower {
+                seen_lower = true;
+            }
             if seen_upper && seen_lower {
                 break;
             }
@@ -68,7 +70,12 @@ impl WordCase {
     }
 
     /// Equivalent to `caseOf(CharSequence)`.
-    pub(crate) fn case_of(word: &[u16]) -> WordCase {
+    ///
+    /// Java's member is package-private, reached by the same package's tests;
+    /// Rust's integration tests are another crate, so the port makes it public
+    /// (hidden from the documentation).
+    #[doc(hidden)]
+    pub fn case_of(word: &[u16]) -> WordCase {
         Self::case_of_length(word, word.len())
     }
 }

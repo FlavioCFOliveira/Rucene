@@ -228,7 +228,8 @@ impl ContentItemsSourceBase {
             print = true;
             sb.push_str(&format!(
                 "total count of {items_name}: {}{newline}",
-                Format::format_double(0, f64::from(nut), col)
+                // The overload Java selects for an `int` takes a `float`.
+                Format::format_float(0, nut as f32, col)
             ));
             s.last_printed_num_unique_texts = nut;
         }
@@ -245,7 +246,7 @@ impl ContentItemsSourceBase {
             print = true;
             sb.push_str(&format!(
                 "num {items_name} added since last inputs reset:   {}{newline}",
-                Format::format_double(0, f64::from(s.item_count), col)
+                Format::format_float(0, s.item_count as f32, col)
             ));
             sb.push_str(&format!(
                 "total bytes added for {items_name} since last inputs reset: {}{newline}",

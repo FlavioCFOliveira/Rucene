@@ -173,12 +173,27 @@ impl Drop for TempDir {
     }
 }
 
+/// The JVM flag of every oracle run whose vector scores are compared with
+/// recorded ones, or with Rucene's.
+///
+/// `Constants.HAS_FAST_SCALAR_FMA` depends on the processor, and a fused
+/// multiply-add changes the last bits of a float score: Lucene itself answers
+/// `3f103a78` on Intel where it answers `3f103a77` on an AMD Zen 3. The
+/// recorded fixtures hold the values without it (`regenerate.sh` passes the
+/// same flag), and [`install_codecs`] gives Rucene the same setting.
+pub const SCALAR_FMA_OFF: &str = "-Dlucene.useScalarFMA=false";
+
 /// Puts the test binary's class loader (`crate::test_class_loader`) on the
 /// "class path", as Java does at start-up: its codecs, postings formats and
 /// kNN-vectors formats become visible to `forName`.
+///
+/// It also sets the environment variable `lucene.useScalarFMA`, this port's
+/// form of the system property of [`SCALAR_FMA_OFF`], before any vector
+/// computation reads `Constants.HAS_FAST_SCALAR_FMA`, which is evaluated once.
 pub fn install_codecs() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        std::env::set_var("lucene.useScalarFMA", "false");
         let loader: &Arc<ClassLoader> = crate::test_class_loader();
         rucene::codecs::reload_codecs(loader).unwrap();
         rucene::codecs::postings::reload_postings_formats(loader).unwrap();
@@ -350,13 +365,12 @@ pub fn doc(i: i32) -> Document {
     d.add(IntPoint::new("p_2d", &[i % 20, i / 20]).unwrap());
     if i % 9 != 0 {
         d.add(
-            KnnFloatVectorField::new("vf", &float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
+            KnnFloatVectorField::new("vf", float_vector(i), VectorSimilarityFunction::EUCLIDEAN)
                 .unwrap(),
         );
     }
     d.add(
-        KnnByteVectorField::new("vb", &byte_vector(i), VectorSimilarityFunction::EUCLIDEAN)
-            .unwrap(),
+        KnnByteVectorField::new("vb", byte_vector(i), VectorSimilarityFunction::EUCLIDEAN).unwrap(),
     );
     d
 }
@@ -803,7 +817,7 @@ pub fn edge_doc(i: i32) -> Document {
         d.add(
             KnnFloatVectorField::new(
                 "e_vf_euc",
-                &euclidean_vector(i),
+                euclidean_vector(i),
                 VectorSimilarityFunction::EUCLIDEAN,
             )
             .unwrap(),
@@ -812,7 +826,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_dot",
-            &UNIT[(i % 6) as usize],
+            UNIT[(i % 6) as usize],
             VectorSimilarityFunction::DOT_PRODUCT,
         )
         .unwrap(),
@@ -820,7 +834,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_cos",
-            &UNIT[((i + 1) % 6) as usize],
+            UNIT[((i + 1) % 6) as usize],
             VectorSimilarityFunction::COSINE,
         )
         .unwrap(),
@@ -828,7 +842,7 @@ pub fn edge_doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::new(
             "e_vf_mip",
-            &UNIT[((i + 2) % 6) as usize],
+            UNIT[((i + 2) % 6) as usize],
             VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
         )
         .unwrap(),
@@ -843,7 +857,7 @@ pub fn edge_doc(i: i32) -> Document {
             VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
         ),
     ] {
-        d.add(KnnByteVectorField::new(name, &edge_byte_vector(i, salt), sim).unwrap());
+        d.add(KnnByteVectorField::new(name, edge_byte_vector(i, salt), sim).unwrap());
     }
     d
 }
@@ -1655,33 +1669,14 @@ pub fn assert_same_lines(what: &str, actual: &[String], expected: &[String]) {
     assert_eq!(actual.len(), expected.len(), "{what}: line count");
 }
 
-/// `lucene-test-framework` 10.5.0 and the jars its service providers load
+/// `lucene-test-framework` and the artifacts its service providers load
 /// (`AssertingCodec` needs randomizedtesting and JUnit), as `extra_jars`.
-pub const TEST_FRAMEWORK_JARS: &[&str] = &[
-    "org/apache/lucene/lucene-test-framework/10.5.0/lucene-test-framework-10.5.0.jar",
-    "com/carrotsearch/randomizedtesting/randomizedtesting-runner/2.8.1/randomizedtesting-runner-2.8.1.jar",
-    "junit/junit/4.13.1/junit-4.13.1.jar",
-];
+pub const TEST_FRAMEWORK_JARS: &[&str] =
+    &["lucene-test-framework", "randomizedtesting-runner", "junit"];
 
-/// A jar of the local Maven repository (`~/.m2/repository/<path>`).
-pub fn m2_jar(path: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home).join(".m2/repository").join(path);
-    assert!(jar.is_file(), "the jar is required: {}", jar.display());
-    jar
-}
-
+/// The jar of `artifact` in the default oracle version.
 pub fn lucene_jar(artifact: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home).join(format!(
-        ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-    ));
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, artifact)
 }
 
 // ---------------------------------------------------------------------------
@@ -1934,6 +1929,26 @@ fn hex_or_null(b: Option<&BytesRef>) -> String {
     b.map_or_else(|| "null".to_string(), |b| hex(b.slice()))
 }
 
+/// The lines of one case of the enum trace of `PostingsFormatOracle`: with
+/// `debug_assertions` those of `<prefix>_enum.tsv`, which Lucene gave under
+/// `-ea`; without them those of `<prefix>_enum_da.tsv`, which it gave under
+/// `-da`, where the two differ.
+pub fn enum_rows(prefix: &str, case: &str) -> Vec<String> {
+    let mut trace = rows(&format!("{prefix}_enum.tsv"));
+    if !cfg!(debug_assertions) && trace.iter().any(|r| r[1].ends_with("!AssertionError")) {
+        trace = rows(&format!("{prefix}_enum_da.tsv"));
+    }
+    trace
+        .into_iter()
+        .filter(|r| r[0] == case)
+        .map(|r| r[1].clone())
+        .collect()
+}
+
+/// The Java exception an automaton raises as a panic for a state that does not
+/// exist (`RunAutomaton::step`, `Automaton::get_num_transitions`).
+const ARRAY_INDEX_OUT_OF_BOUNDS: &str = "java.lang.ArrayIndexOutOfBoundsException";
+
 /// `PostingsFormatOracle.error`: `!` and the exception's simple name.
 fn error_name(e: &rucene::error::LuceneError) -> String {
     let (class, _) = java_error_of(e);
@@ -1957,7 +1972,8 @@ pub fn enum_trace(path: &Path) -> Vec<String> {
 /// [`enum_trace`], with an intersection that panics with `known_panic` (a
 /// core `debug_assert!` that Java runs as an `assert`, raising
 /// `AssertionError` under `-ea`) listed as Java lists that error,
-/// `!AssertionError`; `panics` counts them.
+/// `!AssertionError`; `panics` counts them. A panic that carries Java's
+/// `ArrayIndexOutOfBoundsException` is listed as that exception.
 pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usize) -> Vec<String> {
     use rucene::error::Result;
     install_codecs();
@@ -2071,7 +2087,7 @@ pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usiz
                 for start in [None, second.as_ref()] {
                     let mut sb = format!("  intersect {r} from={}", hex_or_null(start));
                     let mut listed_terms = String::new();
-                    let mut list = || -> Result<()> {
+                    let list = || -> Result<()> {
                         let mut ie = terms.intersect(&compiled, start)?;
                         while let Some(t) = ie.next()? {
                             // Appended piece by piece, as Java's
@@ -2088,25 +2104,27 @@ pub fn enum_trace_with(path: &Path, known_panic: Option<&str>, panics: &mut usiz
                         }
                         Ok(())
                     };
-                    let listed = match known_panic {
-                        None => list(),
-                        Some(known) => {
-                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(list)) {
-                                Ok(listed) => listed,
-                                Err(payload) => {
-                                    let message = payload
-                                        .downcast_ref::<&str>()
-                                        .map(|m| m.to_string())
-                                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                                        .unwrap_or_default();
-                                    if !message.contains(known) {
-                                        std::panic::resume_unwind(payload);
-                                    }
-                                    *panics += 1;
-                                    Err(rucene::error::LuceneError::from(
-                                        rucene::error::LuceneErrorKind::AssertionError(message),
-                                    ))
-                                }
+                    let listed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(list))
+                    {
+                        Ok(listed) => listed,
+                        Err(payload) => {
+                            let message = payload
+                                .downcast_ref::<&str>()
+                                .map(|m| m.to_string())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_default();
+                            if message.starts_with(ARRAY_INDEX_OUT_OF_BOUNDS) {
+                                Err(rucene::error::LuceneError::unchecked(
+                                    ARRAY_INDEX_OUT_OF_BOUNDS,
+                                    message,
+                                ))
+                            } else if known_panic.is_some_and(|known| message.contains(known)) {
+                                *panics += 1;
+                                Err(rucene::error::LuceneError::from(
+                                    rucene::error::LuceneErrorKind::AssertionError(message),
+                                ))
+                            } else {
+                                std::panic::resume_unwind(payload);
                             }
                         }
                     };
@@ -2134,9 +2152,8 @@ pub struct FormatOracle {
     pub extensions: &'static [&'static str],
     /// The codec of the corpus.
     pub codec: fn() -> Arc<dyn Codec>,
-    /// The extra jars `SimpleTextReadOracle.java` needs to resolve the
-    /// format, beyond `lucene-core` and `lucene-codecs`: paths under the
-    /// local Maven repository.
+    /// The extra artifacts `SimpleTextReadOracle.java` needs to resolve the
+    /// format, beyond `lucene-core` and `lucene-codecs`.
     pub extra_jars: &'static [&'static str],
     /// Whether the dump's `live` lines meet the core defect of
     /// [`assert_same_lines_but_live`].
@@ -2301,11 +2318,7 @@ impl FormatOracle {
     /// [`assert_enum_trace_matches`](Self::assert_enum_trace_matches), whose
     /// Rucene index `write` writes.
     pub fn assert_case_enum_trace_matches(&self, case: &str, write: impl Fn(&Path)) {
-        let expected: Vec<String> = rows(&format!("{}_enum.tsv", self.prefix))
-            .into_iter()
-            .filter(|r| r[0] == case)
-            .map(|r| r[1].clone())
-            .collect();
+        let expected = enum_rows(self.prefix, case);
         assert!(
             !expected.is_empty(),
             "{}: {case}: no enum trace",
@@ -2383,7 +2396,7 @@ impl FormatOracle {
              SimpleTextReadOracle.java",
         );
         let mut jars = vec![lucene_jar("lucene-core"), lucene_jar("lucene-codecs")];
-        jars.extend(self.extra_jars.iter().map(|a| m2_jar(a)));
+        jars.extend(self.extra_jars.iter().map(|a| lucene_jar(a)));
         let classpath = jars
             .iter()
             .map(|j| j.display().to_string())
@@ -2394,6 +2407,7 @@ impl FormatOracle {
         let output = jvm_fixture::launch(
             std::process::Command::new("java")
                 .arg("-ea")
+                .arg(SCALAR_FMA_OFF)
                 .arg("-cp")
                 .arg(&classpath)
                 .arg(&source)

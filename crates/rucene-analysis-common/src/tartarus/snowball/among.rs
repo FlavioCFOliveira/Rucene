@@ -49,7 +49,7 @@ pub type AmongMethod<P> = fn(&mut P) -> bool;
 /// `P` is the program class whose routines the entry names; an entry
 /// without a routine may use any `P`, [`SnowballProgram`] by default.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's five-argument constructor finds
+/// **Divergence from Lucene 10.6.1.** Java's five-argument constructor finds
 /// the routine by name through `MethodHandles.Lookup.findVirtual` and holds
 /// a `MethodHandle` that `SnowballProgram.find_among` calls with
 /// `invokeExact`; a routine the class lacks fails at class initialisation

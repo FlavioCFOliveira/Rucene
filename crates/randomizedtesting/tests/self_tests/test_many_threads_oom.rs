@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestManyThreadsOOM`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): recreating many
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): recreating many
 //! threads, each holding a large blob and touching the context, does not
 //! exhaust memory.
 

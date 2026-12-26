@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestListenersAnnotation`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): listeners declared on
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): listeners declared on
 //! a suite.
 
 use std::sync::{Arc, LazyLock, Mutex};

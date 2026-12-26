@@ -1,6 +1,6 @@
 // Oracle of task #331 (rucene-test-framework/tests/nio_oracle.rs): the
 // default java.nio.file provider of JDK 25 and the call order of Lucene
-// 10.5.0's FSDirectory, NIOFSDirectory, MMapDirectory, lock factories and
+// 10.6.1's FSDirectory, NIOFSDirectory, MMapDirectory, lock factories and
 // IOUtils over a recording FilterFileSystemProvider. Writes
 // <out>/rucene-test-framework/nio_default.tsv and nio_store_trace.tsv; the
 // temporary directory is masked as $D.

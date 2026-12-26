@@ -18,7 +18,7 @@
 //! Token streams driven by one consumer with their attributes borrowed in
 //! place (rmp #679/#682, user decision 2026-11-26: "extend generic").
 //!
-//! **No counterpart in Lucene 10.5.0.** Lucene's stages share one
+//! **No counterpart in Lucene 10.6.1.** Lucene's stages share one
 //! `AttributeSource` by reference and step through it at no cost; the port's
 //! shared stream keeps each attribute implementation in an
 //! `Arc<AtomicRefCell>` and borrows it at every token and stage, and wraps
@@ -563,7 +563,7 @@ pub(crate) fn new_reusable_components<A: Analyzer + ?Sized>(
 /// components whose analyzer describes owned stages (rmp #679/#682, user
 /// decision 2026-11-27: "the owned adapter").
 ///
-/// **No counterpart in Lucene 10.5.0**, whose `tokenStream` returns the
+/// **No counterpart in Lucene 10.6.1**, whose `tokenStream` returns the
 /// components' sink, the last filter of the chain
 /// (`Analyzer.java:172-190`). This stream stands in for that sink: it runs
 /// the analyzer's owned stages ([`OwnedStages`]) on the attributes of the

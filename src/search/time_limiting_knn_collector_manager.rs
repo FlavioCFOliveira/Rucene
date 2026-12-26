@@ -50,17 +50,19 @@ impl KnnCollectorManager for TimeLimitingKnnCollectorManager {
         visited_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         context: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
         let collector = self
             .delegate
             .new_collector(visited_limit, search_strategy, context)?;
-        match &self.query_timeout {
-            None => Ok(collector),
-            Some(timeout) => Ok(Box::new(TimeLimitingKnnCollector::new(
+        let Some(timeout) = &self.query_timeout else {
+            return Ok(collector);
+        };
+        Ok(collector.map(|collector| {
+            Box::new(TimeLimitingKnnCollector::new(
                 collector,
                 Arc::clone(timeout),
-            ))),
-        }
+            )) as Box<dyn KnnCollector>
+        }))
     }
 }
 

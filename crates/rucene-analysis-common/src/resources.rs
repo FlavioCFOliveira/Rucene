@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! The resource files of `lucene-analysis-common` 10.5.0: the 43 data files
+//! The resource files of `lucene-analysis-common` 10.6.1: the 43 data files
 //! of `lucene/analysis/common/src/resources` (stop-word lists, the RSLP
 //! stemmer descriptions, the hyphenation DTD), outside `META-INF/services`
 //! (see [`spi`](crate::spi)).
@@ -27,7 +27,7 @@
 //! over the module's class loader, by absolute name; and
 //! `Class.getResource(name)`. Rust has no class path, so the crate embeds
 //! every file, byte for byte, with `include_bytes!` (the copies in
-//! `crates/rucene-analysis-common/resources/` have the SHA-1 of the 10.5.0
+//! `crates/rucene-analysis-common/resources/` have the SHA-1 of the 10.6.1
 //! originals), and this module resolves names as Java's class loader does:
 //!
 //! | Rucene | Java |

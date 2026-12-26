@@ -37,6 +37,7 @@ use rucene::codecs::{
 use rucene::error::{LuceneError, Result};
 use rucene::index::{FieldInfo, VectorEncoding};
 use rucene::search::{Executor, TaskExecutor};
+use rucene::store::{DataAccessHint, FileDataHint, FileTypeHint};
 
 use super::flat_bit_vectors_scorer::FlatBitVectorsScorer;
 
@@ -152,6 +153,11 @@ impl KnnVectorsFormat for HnswBitVectorsFormat {
         NAME
     }
 
+    /// `toString()`: the format's [`Display`](std::fmt::Display).
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         let flat_vector_writer = self.flat_vectors_format.fields_writer_flat(state)?;
         Ok(Box::new(FlatBitVectorsWriter {
@@ -170,7 +176,14 @@ impl KnnVectorsFormat for HnswBitVectorsFormat {
     }
 
     fn fields_reader<'a>(&self, state: &SegmentReadState<'a>) -> Result<Box<dyn KnnVectorsReader>> {
-        let flat_reader = self.flat_vectors_format.fields_reader_flat(state)?;
+        let context = state.context.with_hints(&[
+            Arc::new(FileTypeHint::Data),
+            Arc::new(FileDataHint::KnnVectors),
+            Arc::new(DataAccessHint::Random),
+        ]);
+        let flat_reader = self
+            .flat_vectors_format
+            .fields_reader_flat(&state.with_context(context.as_ref()))?;
         Ok(Box::new(Lucene99HnswVectorsReader::new(
             state,
             flat_reader,

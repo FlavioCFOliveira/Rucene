@@ -281,7 +281,9 @@ impl LocaleDisplayNamesImpl {
         locale: &ULocale,
         dialect_handling: DialectHandling,
     ) -> Result<Arc<dyn LocaleDisplayNames>> {
-        let mut cache = CACHE.lock().expect("cache lock");
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(cache.get_dialect(locale, dialect_handling)? as Arc<dyn LocaleDisplayNames>)
     }
 
@@ -294,7 +296,9 @@ impl LocaleDisplayNamesImpl {
         locale: &ULocale,
         contexts: &[DisplayContext],
     ) -> Result<Arc<dyn LocaleDisplayNames>> {
-        let mut cache = CACHE.lock().expect("cache lock");
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(cache.get_contexts(locale, contexts)? as Arc<dyn LocaleDisplayNames>)
     }
 
@@ -495,7 +499,7 @@ impl LocaleDisplayNamesImpl {
                 let mut brk = self
                     .capitalization_brk_iter
                     .lock()
-                    .expect("break iterator lock");
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if brk.is_none() {
                     // should only happen when deserializing, etc.
                     *brk = Some(break_iterator::get_sentence_instance_ulocale(&self.locale)?);

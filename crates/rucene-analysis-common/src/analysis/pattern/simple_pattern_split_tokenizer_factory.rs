@@ -18,7 +18,6 @@
 //! Factory for `SimplePatternSplitTokenizer`, ported from
 //! `org.apache.lucene.analysis.pattern.SimplePatternSplitTokenizerFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -28,6 +27,7 @@ use rucene::analysis::Tokenizer;
 use rucene::error::Result;
 use rucene::util::attribute::AttributeFactory;
 use rucene::util::automaton::{Automaton, Operations, RegExp, DEFAULT_DETERMINIZE_WORK_LIMIT};
+use rucene::util::java_collections::JavaHashMap;
 
 use super::simple_pattern_split_tokenizer::simple_pattern_split_tokenizer_parts;
 use crate::spi::check_unknown_parameters;
@@ -91,7 +91,7 @@ impl SimplePatternSplitTokenizerFactory {
     /// for an invalid regular expression, `TooComplexToDeterminizeException`
     /// past the work limit, and `IllegalArgumentException` for a leftover
     /// argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let determinize_work_limit = AbstractAnalysisFactory::get_int(
             args,
@@ -143,7 +143,7 @@ impl SimplePatternSplitTokenizerFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -21,10 +21,11 @@ use std::sync::Arc;
 
 use crate::analysis::tokenattributes::{
     BytesTermAttribute, CharTermAttribute, FlagsAttribute, KeywordAttribute, OffsetAttribute,
-    PayloadAttribute, PositionIncrementAttribute, PositionLengthAttribute, TermFrequencyAttribute,
-    TermToBytesRefAttribute, TypeAttribute,
+    PayloadAttribute, PositionIncrementAttribute, PositionLengthAttribute, SentenceAttribute,
+    TermFrequencyAttribute, TermToBytesRefAttribute, TypeAttribute,
 };
 use crate::error::LuceneError;
+use crate::search::BoostAttribute;
 use crate::util::atomic_ref_cell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 
 /// Base marker trait for all Lucene attributes.
@@ -180,8 +181,17 @@ pub trait AttributeImpl: Attribute + Debug + Send + Sync + 'static {
 
     /// Copies the values from this attribute into `target`.
     ///
-    /// The target must be an implementation of the same concrete type; the
-    /// implementation should downcast via [`Any`] and copy its fields.
+    /// Equivalent to `AttributeImpl.copyTo(AttributeImpl)`
+    /// (`AttributeImpl.java:95-99`): "The target implementation must support
+    /// all the Attributes this implementation supports." An
+    /// implementation therefore casts `target` to its attribute interface
+    /// with [`cast_target`], as Java does, and writes through it; a target of
+    /// another class that implements the interface receives the values.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ClassCastException` when `target` does not support an
+    /// interface this implementation copies.
     fn copy_to(&self, target: &mut dyn AttributeImpl);
 
     /// Reports this attribute's properties to `reflector`.
@@ -377,6 +387,30 @@ pub trait AttributeImpl: Attribute + Debug + Send + Sync + 'static {
         None
     }
 
+    /// This implementation as a `SentenceAttribute`, Java's cast `(SentenceAttribute) impl`;
+    /// `None` when it does not implement the interface.
+    fn as_sentence_attribute(&self) -> Option<&dyn SentenceAttribute> {
+        None
+    }
+
+    /// This implementation mutably as a `SentenceAttribute`; see
+    /// [`as_sentence_attribute`](Self::as_sentence_attribute).
+    fn as_sentence_attribute_mut(&mut self) -> Option<&mut dyn SentenceAttribute> {
+        None
+    }
+
+    /// This implementation as a `BoostAttribute`, Java's cast `(BoostAttribute) impl`;
+    /// `None` when it does not implement the interface.
+    fn as_boost_attribute(&self) -> Option<&dyn BoostAttribute> {
+        None
+    }
+
+    /// This implementation mutably as a `BoostAttribute`; see
+    /// [`as_boost_attribute`](Self::as_boost_attribute).
+    fn as_boost_attribute_mut(&mut self) -> Option<&mut dyn BoostAttribute> {
+        None
+    }
+
     /// Returns this attribute as [`Any`] for immutable downcasting.
     ///
     /// Implementations typically return `self`.
@@ -457,7 +491,7 @@ pub fn find_attribute_impl_ctor<I: AttributeImpl + Default>() -> AttributeCtor {
 
 /// The hasher of the maps keyed by [`TypeId`] in this module.
 ///
-/// **This has no counterpart in Lucene 10.5.0**, whose `AttributeSource` keys
+/// **This has no counterpart in Lucene 10.6.1**, whose `AttributeSource` keys
 /// its maps by `Class` and hashes them with the identity hash. A `TypeId` is
 /// itself a hash of its type, so the DoS-resistant SipHash of `HashMap`'s
 /// default `RandomState` only adds cost to the lookups a token stream makes
@@ -571,9 +605,9 @@ impl AttributeFactory for DefaultAttributeFactory {
     /// Equivalent to `DefaultAttributeFactory.createAttributeInstance`, whose
     /// missing implementation surfaces as `new IllegalArgumentException("Cannot
     /// find implementing class for: " + attClass.getName(), cnfe)`
-    /// (`AttributeFactory.java:79-87`).
+    /// (`AttributeFactory.java:80-87`).
     ///
-    /// **Divergence from Lucene 10.5.0.** The message names the attribute by
+    /// **Divergence from Lucene 10.6.1.** The message names the attribute by
     /// its [`TypeId`] (its `Debug` form) instead of the Java class name: the
     /// factory receives only a `TypeId`, and Rust has no reflection that maps
     /// a `TypeId` back to a type name. The message prefix is Java's.
@@ -862,6 +896,64 @@ impl AttributeInterface for dyn KeywordAttribute {
     }
 }
 
+impl AttributeInterface for dyn SentenceAttribute {
+    fn cast(att: &dyn AttributeImpl) -> Option<&Self> {
+        att.as_sentence_attribute()
+    }
+
+    fn cast_mut(att: &mut dyn AttributeImpl) -> Option<&mut Self> {
+        att.as_sentence_attribute_mut()
+    }
+}
+
+impl AttributeInterface for dyn BoostAttribute {
+    fn cast(att: &dyn AttributeImpl) -> Option<&Self> {
+        att.as_boost_attribute()
+    }
+
+    fn cast_mut(att: &mut dyn AttributeImpl) -> Option<&mut Self> {
+        att.as_boost_attribute_mut()
+    }
+}
+
+/// Java's cast of the target of [`AttributeImpl::copy_to`] to the attribute
+/// interface `I`, whose fully qualified Java name is `interface`.
+///
+/// # Panics
+///
+/// With Java's `ClassCastException` when `target` does not implement `I`; see
+/// [`throw_class_cast`].
+pub fn cast_target<'a, I: AttributeInterface + ?Sized>(
+    target: &'a mut dyn AttributeImpl,
+    interface: &str,
+) -> &'a mut I {
+    let from = target.impl_type_name();
+    match I::cast_mut(target) {
+        Some(target) => target,
+        None => throw_class_cast(from, interface),
+    }
+}
+
+/// Throws the `ClassCastException` Java's cast of an instance of `from` to the
+/// class or interface `to` raises: a panic, in the form of
+/// [`throw_unchecked`](crate::store::java_nio_file::throw_unchecked).
+///
+/// **Divergence from Lucene 10.6.1**: an [`AttributeImpl`] carries no Java
+/// class name, so the message names the instance by its Rust type
+/// ([`AttributeImpl::impl_type_name`]).
+///
+/// # Panics
+///
+/// Always.
+pub fn throw_class_cast(from: &str, to: &str) -> ! {
+    crate::store::java_nio_file::throw_unchecked(
+        "java.lang.ClassCastException",
+        Some(&format!(
+            "class {from} cannot be cast to class {to} ({from} and {to} are in unnamed module of loader 'app')"
+        )),
+    )
+}
+
 /// A shared, mutable attribute implementation held by an [`AttributeSource`].
 pub type AttributeCell = Arc<AtomicRefCell<Box<dyn AttributeImpl>>>;
 
@@ -916,7 +1008,7 @@ impl SharedAttributes {
 /// [`get_attribute_by_id`](Self::get_attribute_by_id), and is the instance
 /// [`add_attribute`](Self::add_attribute) returns to the other.
 ///
-/// **Divergence from Lucene 10.5.0.** [`get_attribute`](Self::get_attribute)
+/// **Divergence from Lucene 10.6.1.** [`get_attribute`](Self::get_attribute)
 /// and [`get_attribute_mut`](Self::get_attribute_mut) return a guard borrowed
 /// from the source itself, which a map shared behind an `AtomicRefCell` cannot lend
 /// without `unsafe`; they read the source's own view of the shared map, which
@@ -1232,7 +1324,7 @@ impl AttributeSource {
     /// whatever implementation provides it, or `None`.
     ///
     /// Equivalent to `getAttribute(XAttribute.class)` (`AttributeSource.java:
-    /// 323-325`), which returns the instance as the interface.
+    /// 248-250`), which returns the instance as the interface.
     ///
     /// # Panics
     ///
@@ -1634,7 +1726,7 @@ impl<T: 'static> CloseableThreadLocal<T> {
     ///
     /// Divergence: Lucene declares the method `protected` and returns `null`
     /// from it, so that a subclass supplies the value by overriding it
-    /// (`CloseableThreadLocal.java` lines 62-64), and `get` returns `null` when
+    /// (`CloseableThreadLocal.java` lines 63-64), and `get` returns `null` when
     /// it is not overridden. Rust has no inheritance, so the override is the
     /// closure handed to [`Self::new`] and this method invokes it; because a
     /// closure is always supplied, the `null` case does not arise and the
@@ -1975,7 +2067,7 @@ mod tests {
     }
 
     /// `AttributeSource(AttributeSource input)` shares the very maps of its
-    /// input (`AttributeSource.java:105-114`): an attribute added through the
+    /// input (`AttributeSource.java:79-85`): an attribute added through the
     /// derived source is cleared by the input's `clearAttributes()` and is the
     /// instance `addAttribute` returns on the input. Lucene's
     /// `BaseTokenStreamTestCase` relies on it: it adds
@@ -2353,7 +2445,7 @@ impl std::fmt::Display for AttributeSource {
     /// `getClass().getSimpleName() + '@' + Integer.toHexString(System.identityHashCode(this))
     /// + " " + reflectAsString(false)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash; the
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash; the
     /// address of the value stands in for it, the convention this port already
     /// uses for `Object.hashCode()` (see `IndexCommit`). The digits differ from
     /// a JVM's, exactly as two JVM runs differ from each other. Everything after

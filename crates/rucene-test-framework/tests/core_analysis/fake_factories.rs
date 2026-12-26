@@ -2,7 +2,6 @@
 //! `FakeTokenFilterFactory`, and of the `META-INF/services` files of
 //! `lucene/core/src/test` that declare them.
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use rucene::analysis::factories::{
@@ -11,6 +10,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharReader, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClassLoader, ServiceProvider};
 
 /// `org.apache.lucene.analysis.FakeCharFilterFactory`.
@@ -26,7 +26,7 @@ impl FakeCharFilterFactory {
 
     /// `FakeCharFilterFactory(Map<String, String> args)`: "Create a
     /// FakeCharFilterFactory".
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             base: AbstractAnalysisFactory::new(args)?,
         })
@@ -51,7 +51,7 @@ impl FakeCharFilterFactory {
         )
     }
 
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn CharFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn CharFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }
@@ -80,7 +80,7 @@ impl FakeTokenFilterFactory {
 
     /// `FakeTokenFilterFactory(Map<String, String> args)`: "Create a
     /// FakeTokenFilterFactory".
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             base: AbstractAnalysisFactory::new(args)?,
         })
@@ -105,7 +105,7 @@ impl FakeTokenFilterFactory {
         )
     }
 
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

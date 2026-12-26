@@ -33,7 +33,7 @@ const RAW_START: i32 = 0;
 /// copied into a reused buffer instead of referenced
 /// (`FCDUTF16CollationIterator.java:517-522`).
 ///
-/// [`UTF16CollationIterator`]: crate::r#impl::coll::utf16_collation_iterator::UTF16CollationIterator
+/// [`UTF16CollationIterator`]: crate::impl::coll::utf16_collation_iterator::UTF16CollationIterator
 #[derive(Debug, Clone)]
 pub struct FCDUTF16CollationIterator {
     base: CollationIteratorBase,

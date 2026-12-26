@@ -1,5 +1,5 @@
 //! Portability test of the pt-PT analysis chain (rmp #535): the token
-//! streams of [`PortugueseFoldingAnalyzer`] equal those of the Lucene 10.5.0
+//! streams of [`PortugueseFoldingAnalyzer`] equal those of the Lucene 10.6.1
 //! `CustomAnalyzer` its module documentation names, built by Lucene itself
 //! from the same components in the same order:
 //!

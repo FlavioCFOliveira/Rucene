@@ -28,7 +28,7 @@ use rucene::error::{LuceneError, Result};
 /// stream utilities.
 ///
 /// **Divergence.** Lucene builds the GZIP and BZIP2 streams with Apache
-/// commons-compress's `CompressorStreamFactory` (`StreamUtils.java:46-66`).
+/// commons-compress's `CompressorStreamFactory` (`StreamUtils.java:47-66`).
 /// The port uses `flate2` (on the workspace's `zlib-rs` backend) and
 /// `bzip2` 0.6.1 (user decision on rmp #611): decoding is equal both ways,
 /// but the compressed bytes written may differ from commons-compress's. The

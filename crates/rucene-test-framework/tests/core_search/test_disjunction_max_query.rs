@@ -53,6 +53,11 @@ impl Similarity for TestSimilarity {
         "org.apache.lucene.search.TestDisjunctionMaxQuery$TestSimilarity"
     }
 
+    /// `TestSimilarity extends ClassicSimilarity`.
+    fn as_tfidf_similarity(&self) -> Option<&dyn TFIDFSimilarity> {
+        Some(self)
+    }
+
     fn scorer<'a>(
         &'a self,
         boost: f32,
@@ -989,4 +994,14 @@ fn print_hits(test: &str, h: &[ScoreDoc], searcher: &IndexSearcher) -> Result<()
         );
     }
     Ok(())
+}
+
+/// `sim instanceof TFIDFSimilarity` (`IDFValueSource.java:63-72`)
+/// holds for `TestSimilarity`: the cast answers the similarity itself.
+#[test]
+fn test_similarity_is_a_tfidf_similarity() {
+    let sim = TestSimilarity;
+    let seen =
+        Similarity::as_tfidf_similarity(&sim).expect("TestSimilarity extends TFIDFSimilarity");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

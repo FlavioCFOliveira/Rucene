@@ -3,7 +3,7 @@
 //! Ported from `org.apache.lucene.util.packed.AbstractBlockPackedWriter`,
 //! `org.apache.lucene.util.packed.MonotonicBlockPackedWriter` and
 //! `org.apache.lucene.util.packed.MonotonicBlockPackedReader` of Apache Lucene
-//! Core 10.5.0.
+//! Core 10.6.1.
 
 #![warn(missing_docs)]
 

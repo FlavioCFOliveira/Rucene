@@ -10,8 +10,7 @@ use std::sync::Arc;
 use crate::error::{LuceneError, Result};
 use crate::index::TermStates;
 use crate::index::{
-    ImpactsEnum, LeafReaderContext, SlowImpactsEnum, Term, TermsEnum, POSTINGS_ENUM_OFFSETS,
-    POSTINGS_ENUM_POSITIONS,
+    LeafReaderContext, Term, TermsEnum, POSTINGS_ENUM_OFFSETS, POSTINGS_ENUM_POSITIONS,
 };
 use crate::search::boolean_clause::Occur;
 use crate::search::exact_phrase_matcher::ExactPhraseMatcher;
@@ -66,13 +65,13 @@ pub fn term_positions_cost(terms_enum: &mut dyn TermsEnum) -> Result<f32> {
 ///
 /// Equivalent to the internal `PhraseQuery.PostingsAndFreq`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps two fields, `postings` and
+/// **Divergence from Lucene 10.6.1.** Java keeps two fields, `postings` and
 /// `impacts`, which hold the *same* enum under
 /// [`ScoreMode::TOP_SCORES`] and a postings enum plus a `SlowImpactsEnum`
 /// wrapping it otherwise. Rust cannot alias one object through two fields, so
 /// this type keeps a single [`SharedPostings`] that answers both roles: the
 /// non-`TOP_SCORES` case wraps the postings in a
-/// [`SlowImpactsEnum`] first, which delegates
+/// [`SlowImpactsEnum`](crate::index::SlowImpactsEnum) first, which delegates
 /// every postings method to it, so the enum the matcher reads positions from is
 /// the one Java reads them from.
 #[derive(Debug)]
@@ -745,7 +744,7 @@ struct PhraseQueryWeightImpl {
     /// The per-term states, built by `get_stats` and read by
     /// `get_phrase_matcher`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java stores them in a `transient`
+    /// **Divergence from Lucene 10.6.1.** Java stores them in a `transient`
     /// field it assigns from `getStats`, which the constructor calls before any
     /// leaf is visited. A `Weight` is `Sync` here and `get_phrase_matcher`
     /// takes `&self`, so the field is a write-once cell.
@@ -792,12 +791,16 @@ impl PhraseWeightImpl for PhraseQueryWeightImpl {
         let collection_stats = searcher
             .collection_statistics(&self.field)?
             .ok_or_else(LuceneError::null_pointer)?;
-        Ok(Some(Arc::new(SimScorerSource::new(
-            Arc::clone(&self.similarity),
-            self.boost,
-            collection_stats,
-            term_stats,
-        ))))
+        // The scorer itself: a document is scored with one dynamic call.
+        Ok(Some(
+            SimScorerSource::new(
+                Arc::clone(&self.similarity),
+                self.boost,
+                collection_stats,
+                term_stats,
+            )
+            .into_shared(),
+        ))
     }
 
     fn get_phrase_matcher(
@@ -849,16 +852,16 @@ impl PhraseWeightImpl for PhraseQueryWeightImpl {
             } else {
                 POSTINGS_ENUM_POSITIONS
             };
-            let postings: Box<dyn ImpactsEnum> = if self.score_mode == ScoreMode::TOP_SCORES {
-                te.impacts(flags)?
+            let postings = if self.score_mode == ScoreMode::TOP_SCORES {
+                SharedPostings::new(te.impacts(flags)?)
             } else {
-                Box::new(SlowImpactsEnum::new(
+                SharedPostings::from_postings(
                     te.postings(None, flags)?
                         .ok_or_else(LuceneError::null_pointer)?,
-                ))
+                )
             };
             postings_freqs.push(PostingsAndFreq::new(
-                SharedPostings::new(postings),
+                postings,
                 self.query.get_positions()[i],
                 vec![t.clone()],
             ));

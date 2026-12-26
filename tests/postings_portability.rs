@@ -1,4 +1,4 @@
-//! Postings contracts pinned against Apache Lucene Core 10.5.0.
+//! Postings contracts pinned against Apache Lucene Core 10.6.1.
 //!
 //! * **rmp #238.** `readLevel0PosData` reads the position and payload skip
 //!   data of the next level-0 block from the **doc** file
@@ -12,7 +12,7 @@
 //! * **rmp #240.** The `PostingsEnum` flag constants have Lucene's values
 //!   (`PostingsEnum.java:34-64`).
 //! * **rmp #241.** `ForUtil.decode` reached with a width past its 32-entry mask
-//!   table throws `ArrayIndexOutOfBoundsException` (`ForUtil.java:168-170`);
+//!   table throws `ArrayIndexOutOfBoundsException` (`ForUtil.java:171`);
 //!   the port panicked. The Java side is measured on `ForUtil` directly; the
 //!   Rust side on a `.doc` file whose full block was corrupted, which is the
 //!   path that reaches it (`Lucene104PostingsReader.java:594-597`).
@@ -29,7 +29,7 @@
 //! # Where the expected values come from
 //!
 //! `PostingsSkipFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar PostingsSkipFixture.java <dir>`) writes
+//! (`java -cp lucene-core-10.6.1.jar PostingsSkipFixture.java <dir>`) writes
 //! the index and prints what Lucene's own reader returns.
 
 #[path = "jvm_fixture/mod.rs"]
@@ -86,15 +86,7 @@ struct JavaRun {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs the fixture once per test process; every test reads the same index.

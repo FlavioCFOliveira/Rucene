@@ -100,7 +100,7 @@ impl std::fmt::Debug for SingleTermsEnum {
 }
 
 impl std::fmt::Display for SingleTermsEnum {
-    /// `org.apache.lucene.index.SingleTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `org.apache.lucene.index.SingleTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -358,7 +358,7 @@ pub trait PostingsFormat: Send + Sync + fmt::Debug {
     /// code makes on a `PostingsFormat` (`TestUtil.getPostingsFormat(Codec, String)` narrows
     /// to `PerFieldPostingsFormat`, `TestUtil.java:1396-1403`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -1576,7 +1576,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let segment_info = crate::index::SegmentInfo::new(
             std::sync::Arc::new(crate::store::ByteBuffersDirectory::default()),
             crate::util::Version::LUCENE_10_5_0,
@@ -1604,7 +1603,7 @@ mod tests {
             &seg_updates,
             context,
         );
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
 
         let mut consumer = format.fields_consumer(&write_state).unwrap();
         consumer.write(&StubFields, None).unwrap();
@@ -1627,7 +1626,6 @@ mod tests {
     fn stub_postings_reader_base_compiles_and_runs() {
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let segment_info = crate::index::SegmentInfo::new(
             std::sync::Arc::new(crate::store::ByteBuffersDirectory::default()),
             crate::util::Version::LUCENE_10_5_0,
@@ -1645,7 +1643,7 @@ mod tests {
         .unwrap();
         let field_infos = crate::codecs::stub::FieldInfos::default();
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
 
         let mut reader = StubPostingsReader;
         reader

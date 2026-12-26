@@ -1,6 +1,6 @@
 //! The stored-fields half of the per-segment indexing pipeline.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`StoredFieldsConsumer`] | `org.apache.lucene.index.StoredFieldsConsumer` |
 //!
@@ -233,6 +233,18 @@ impl StoredFieldsConsumer {
         self.last_doc
     }
 
+    /// Returns the codec writer once it exists, and an accountable that
+    /// reports zero before.
+    ///
+    /// Equivalent to the `StoredFieldsConsumer.accountable` field
+    /// (`StoredFieldsConsumer.java:34-36`, `:51`).
+    pub fn accountable(&self) -> Box<dyn crate::util::Accountable + '_> {
+        match self.writer.as_deref() {
+            Some(writer) => Box::new(writer),
+            None => Box::new(crate::util::NullAccountable),
+        }
+    }
+
     /// Returns the approximate heap usage of the buffered stored fields.
     ///
     /// Equivalent to `StoredFieldsConsumer.accountable.ramBytesUsed()`, which
@@ -260,8 +272,8 @@ impl StoredFieldsConsumer {
             // (`StoredFieldsConsumer.java:112-114`), but
             // `Lucene90CompressingStoredFieldsWriter.close()` nulls
             // `metaStream`, `fieldsStream`, `indexWriter` and `compressor` in
-            // its `finally` (`:166-176`) and its `startDocument()` is empty
-            // (`:181`), so a further document would appear to succeed and only
+            // its `finally` (`:169-179`) and its `startDocument()` is empty
+            // (`:184`), so a further document would appear to succeed and only
             // fail much later with a `NullPointerException` inside `flush`.
             // Rust has to release the writer in order to close it, which would
             // instead let the lazy initialisation build a *second* set of
@@ -463,9 +475,11 @@ impl StoredFieldsConsumer {
                  because \"this.writer\" is null",
             ));
         };
-        let finished = writer.finish(max_doc);
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        finished?;
+        crate::util::IOUtils::try_finally(
+            &mut writer,
+            |writer| writer.finish(max_doc),
+            |writer| writer.close(),
+        )?;
         self.copy_attributes_to(segment_info)
     }
 
@@ -528,9 +542,7 @@ impl crate::util::Accountable for StoredFieldsConsumer {
     /// `StoredFieldsConsumer.accountable` / `TermVectorsConsumer.accountable` /
     /// `VectorValuesConsumer.getAccountable()`, each of which holds the segment
     /// writer when there is one and `Accountable.NULL_ACCOUNTABLE` when there is
-    /// not. Implementing the trait on the consumer itself lets
-    /// `IndexingChain.getChildResources()` borrow it, which a `Box<dyn
-    /// Accountable>` view could not offer.
+    /// not.
     fn ram_bytes_used(&self) -> i64 {
         StoredFieldsConsumer::ram_bytes_used(self)
     }
@@ -737,7 +749,7 @@ mod tests {
 
         fn fields_reader(
             &self,
-            _directory: &dyn Directory,
+            _directory: &Arc<dyn Directory>,
             _segment_info: &SegmentInfo,
             _field_infos: &FieldInfos,
             _context: &dyn IOContext,
@@ -841,7 +853,7 @@ mod tests {
         }
     }
 
-    /// Writes `documents` through a real Lucene 10.5.0 codec consumer and reads
+    /// Writes `documents` through a real Lucene 10.6.1 codec consumer and reads
     /// every document back with `visitor_for`.
     fn round_trip(
         documents: &[Vec<(FieldInfo, StoredValue)>],
@@ -900,12 +912,7 @@ mod tests {
         let field_infos = FieldInfos::new(infos).expect("field infos");
         let reader = lucene_codec()
             .stored_fields_format()
-            .fields_reader(
-                directory.as_ref(),
-                &flushed,
-                &field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )
+            .fields_reader(&directory, &flushed, &field_infos, &*DEFAULT_IO_CONTEXT)
             .expect("fields reader");
 
         (0..max_doc)
@@ -1243,7 +1250,7 @@ mod tests {
         );
     }
 
-    // -- round trips through the real Lucene 10.5.0 codec -------------------
+    // -- round trips through the real Lucene 10.6.1 codec -------------------
 
     #[test]
     fn every_stored_value_variant_round_trips_through_the_codec() {

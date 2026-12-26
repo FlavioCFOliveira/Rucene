@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestValidation`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the runner rejects
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the runner rejects
 //! malformed suite classes and hooks.
 
 use std::sync::Arc;

@@ -26,10 +26,12 @@ use rucene::index::index_file_names::segment_file_name;
 use rucene::index::index_sorter::{sort_field_provider_for_name, write_sort_field};
 use rucene::index::SegmentInfo;
 use rucene::search::Sort;
-use rucene::store::{ByteArrayDataInput, DataOutput, Directory, IOContext, IndexInput};
+use rucene::store::{
+    BufferedChecksumIndexInput, ByteArrayDataInput, DataOutput, Directory, IOContext, IndexInput,
+};
 use rucene::util::java_collections::JavaHashSet;
 use rucene::util::string_helper::StringHelper;
-use rucene::util::{BytesRef, Version};
+use rucene::util::{BytesRef, IOUtils, Version};
 
 use super::util::{self, hash_map_capacity, java_message, parse_boolean, parse_int, JavaScratch};
 
@@ -98,7 +100,7 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
         let seg_file_name = segment_file_name(segment_name, "", SI_EXTENSION);
         let mut input = directory.open_checksum_input(&seg_file_name)?;
         // `try (ChecksumIndexInput input = ...)` (`SimpleTextSegmentInfoFormat.java:82-226`).
-        let result = (|| -> Result<_> {
+        let read = |input: &mut Box<BufferedChecksumIndexInput>| -> Result<_> {
             scratch.read_line(input.as_mut())?;
             debug_assert!(scratch.starts_with(SI_VERSION));
             let version = Version::parse(&scratch.new_string(SI_VERSION.len())?).map_err(|pe| {
@@ -137,7 +139,7 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
             scratch.read_line(input.as_mut())?;
             debug_assert!(scratch.starts_with(SI_NUM_DIAG));
             let num_diag = parse_int(&scratch.new_string(SI_NUM_DIAG.len())?)?;
-            // `HashMap.newHashMap(numDiag)` (`SimpleTextSegmentInfoFormat.java:118`).
+            // `HashMap.newHashMap(numDiag)` (`SimpleTextSegmentInfoFormat.java:124`).
             new_hash_map_check(num_diag)?;
             let mut diagnostics: HashMap<String, String> = HashMap::new();
             for _ in 0..num_diag {
@@ -154,7 +156,7 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
             scratch.read_line(input.as_mut())?;
             debug_assert!(scratch.starts_with(SI_NUM_ATT));
             let num_att = parse_int(&scratch.new_string(SI_NUM_ATT.len())?)?;
-            // `HashMap.newHashMap(numAtt)` (`SimpleTextSegmentInfoFormat.java:133`).
+            // `HashMap.newHashMap(numAtt)` (`SimpleTextSegmentInfoFormat.java:140`).
             new_hash_map_check(num_att)?;
             let mut attributes: HashMap<String, String> = HashMap::new();
             for _ in 0..num_att {
@@ -171,7 +173,7 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
             scratch.read_line(input.as_mut())?;
             debug_assert!(scratch.starts_with(SI_NUM_FILES));
             let num_files = parse_int(&scratch.new_string(SI_NUM_FILES.len())?)?;
-            // `HashSet.newHashSet(numFiles)` (`SimpleTextSegmentInfoFormat.java:148`).
+            // `HashSet.newHashSet(numFiles)` (`SimpleTextSegmentInfoFormat.java:156`).
             if num_files < 0 {
                 return Err(LuceneError::illegal_argument(format!(
                     "Negative number of elements: {num_files}"
@@ -207,7 +209,7 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
             scratch.read_line(input.as_mut())?;
             debug_assert!(scratch.starts_with(SI_SORT));
             let num_sort_fields = parse_int(&scratch.new_string(SI_SORT.len())?)?;
-            // `new SortField[numSortFields]` (`SimpleTextSegmentInfoFormat.java:173`).
+            // `new SortField[numSortFields]` (`SimpleTextSegmentInfoFormat.java:181`).
             if num_sort_fields < 0 {
                 return Err(util::negative_array_size(num_sort_fields));
             }
@@ -266,8 +268,8 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
             )?;
             info.set_files(files.iter().cloned().collect::<Vec<_>>())?;
             Ok(info)
-        })();
-        rucene::store::close_after(input.as_mut(), result)
+        };
+        IOUtils::try_with_resource(&mut input, read, |input| input.close())
     }
 
     /// Port of `SimpleTextSegmentInfoFormat.write`.
@@ -280,123 +282,118 @@ impl SegmentInfoFormat for SimpleTextSegmentInfoFormat {
         let seg_file_name = segment_file_name(&si.name, "", SI_EXTENSION);
 
         let mut output = dir.create_output(&seg_file_name, io_context)?;
-        // Only add the file once we've successfully created it, else IFD
-        // assert can trip:
-        si.add_file(seg_file_name)?;
-        // try-with-resources (`SimpleTextSegmentInfoFormat.java:239`): the output is closed
-        // whether or not writing it failed, a failure to close it suppressed
-        // by the write's own.
-        let result = (|| -> Result<()> {
-            let out = output.as_mut();
+        // `try (IndexOutput output = ...)` (`SimpleTextSegmentInfoFormat.java:239`).
+        IOUtils::try_with_resource(
+            &mut output,
+            |output| {
+                // Only add the file once we've successfully created it, else IFD
+                // assert can trip:
+                si.add_file(seg_file_name)?;
+                let out = output.as_mut();
 
-            util::write_bytes(out, SI_VERSION)?;
-            util::write_str(out, &si.version().to_string())?;
-            util::write_newline(out)?;
-
-            util::write_bytes(out, SI_MIN_VERSION)?;
-            match si.min_version() {
-                None => util::write_str(out, "null")?,
-                Some(min_version) => util::write_str(out, &min_version.to_string())?,
-            }
-            util::write_newline(out)?;
-
-            util::write_bytes(out, SI_DOCCOUNT)?;
-            util::write_str(out, &si.max_doc()?.to_string())?;
-            util::write_newline(out)?;
-
-            util::write_bytes(out, SI_USECOMPOUND)?;
-            util::write_str(out, util::bool_str(si.get_use_compound_file()))?;
-            util::write_newline(out)?;
-
-            util::write_bytes(out, SI_HAS_BLOCKS)?;
-            util::write_str(out, util::bool_str(si.get_has_blocks()))?;
-            util::write_newline(out)?;
-
-            let diagnostics = si.get_diagnostics();
-            let num_diagnostics = diagnostics.len();
-            util::write_bytes(out, SI_NUM_DIAG)?;
-            util::write_str(out, &num_diagnostics.to_string())?;
-            util::write_newline(out)?;
-
-            for (key, value) in diagnostics.iter() {
-                util::write_bytes(out, SI_DIAG_KEY)?;
-                util::write_str(out, key)?;
+                util::write_bytes(out, SI_VERSION)?;
+                util::write_str(out, &si.version().to_string())?;
                 util::write_newline(out)?;
 
-                util::write_bytes(out, SI_DIAG_VALUE)?;
-                util::write_str(out, value)?;
-                util::write_newline(out)?;
-            }
-
-            let attributes = si.get_attributes_ordered();
-            util::write_bytes(out, SI_NUM_ATT)?;
-            util::write_str(out, &attributes.len().to_string())?;
-            util::write_newline(out)?;
-
-            for (key, value) in attributes.iter() {
-                util::write_bytes(out, SI_ATT_KEY)?;
-                util::write_str(out, key)?;
+                util::write_bytes(out, SI_MIN_VERSION)?;
+                match si.min_version() {
+                    None => util::write_str(out, "null")?,
+                    Some(min_version) => util::write_str(out, &min_version.to_string())?,
+                }
                 util::write_newline(out)?;
 
-                util::write_bytes(out, SI_ATT_VALUE)?;
-                util::write_str(out, value)?;
+                util::write_bytes(out, SI_DOCCOUNT)?;
+                util::write_str(out, &si.max_doc()?.to_string())?;
                 util::write_newline(out)?;
-            }
 
-            let files = si.files_ordered()?;
-            util::write_bytes(out, SI_NUM_FILES)?;
-            util::write_str(out, &files.len().to_string())?;
-            util::write_newline(out)?;
-
-            for file_name in files.iter() {
-                util::write_bytes(out, SI_FILE)?;
-                util::write_str(out, file_name)?;
+                util::write_bytes(out, SI_USECOMPOUND)?;
+                util::write_str(out, util::bool_str(si.get_use_compound_file()))?;
                 util::write_newline(out)?;
-            }
 
-            util::write_bytes(out, SI_ID)?;
-            util::write_str(out, &BytesRef::new(si.id().to_vec()).to_string())?;
-            util::write_newline(out)?;
+                util::write_bytes(out, SI_HAS_BLOCKS)?;
+                util::write_str(out, util::bool_str(si.get_has_blocks()))?;
+                util::write_newline(out)?;
 
-            // Java's `getIndexSort()` is `null` for an unsorted segment.
-            let sort_fields: &[rucene::search::SortField] = match si.index_sort() {
-                Some(index_sort) => index_sort.fields(),
-                None => &[],
-            };
-            util::write_bytes(out, SI_SORT)?;
-            util::write_str(out, &sort_fields.len().to_string())?;
-            util::write_newline(out)?;
-            for sort_field in sort_fields {
-                let Some(sorter) = sort_field.get_index_sorter() else {
-                    return Err(LuceneError::illegal_state(format!(
-                        "Cannot serialize sort {sort_field}"
-                    )));
+                let diagnostics = si.get_diagnostics();
+                let num_diagnostics = diagnostics.len();
+                util::write_bytes(out, SI_NUM_DIAG)?;
+                util::write_str(out, &num_diagnostics.to_string())?;
+                util::write_newline(out)?;
+
+                for (key, value) in diagnostics.iter() {
+                    util::write_bytes(out, SI_DIAG_KEY)?;
+                    util::write_str(out, key)?;
+                    util::write_newline(out)?;
+
+                    util::write_bytes(out, SI_DIAG_VALUE)?;
+                    util::write_str(out, value)?;
+                    util::write_newline(out)?;
+                }
+
+                let attributes = si.get_attributes_ordered();
+                util::write_bytes(out, SI_NUM_ATT)?;
+                util::write_str(out, &attributes.len().to_string())?;
+                util::write_newline(out)?;
+
+                for (key, value) in attributes.iter() {
+                    util::write_bytes(out, SI_ATT_KEY)?;
+                    util::write_str(out, key)?;
+                    util::write_newline(out)?;
+
+                    util::write_bytes(out, SI_ATT_VALUE)?;
+                    util::write_str(out, value)?;
+                    util::write_newline(out)?;
+                }
+
+                let files = si.files_ordered()?;
+                util::write_bytes(out, SI_NUM_FILES)?;
+                util::write_str(out, &files.len().to_string())?;
+                util::write_newline(out)?;
+
+                for file_name in files.iter() {
+                    util::write_bytes(out, SI_FILE)?;
+                    util::write_str(out, file_name)?;
+                    util::write_newline(out)?;
+                }
+
+                util::write_bytes(out, SI_ID)?;
+                util::write_str(out, &BytesRef::new(si.id().to_vec()).to_string())?;
+                util::write_newline(out)?;
+
+                // Java's `getIndexSort()` is `null` for an unsorted segment.
+                let sort_fields: &[rucene::search::SortField] = match si.index_sort() {
+                    Some(index_sort) => index_sort.fields(),
+                    None => &[],
                 };
-
-                util::write_bytes(out, SI_SORT_NAME)?;
-                util::write_str(out, sorter.get_provider_name())?;
+                util::write_bytes(out, SI_SORT)?;
+                util::write_str(out, &sort_fields.len().to_string())?;
                 util::write_newline(out)?;
+                for sort_field in sort_fields {
+                    let Some(sorter) = sort_field.get_index_sorter() else {
+                        return Err(LuceneError::illegal_state(format!(
+                            "Cannot serialize sort {sort_field}"
+                        )));
+                    };
 
-                util::write_bytes(out, SI_SORT_TYPE)?;
-                util::write_str(out, &sort_field.to_string())?;
-                util::write_newline(out)?;
+                    util::write_bytes(out, SI_SORT_NAME)?;
+                    util::write_str(out, sorter.get_provider_name())?;
+                    util::write_newline(out)?;
 
-                util::write_bytes(out, SI_SORT_BYTES)?;
-                let mut b = BytesRefOutput::default();
-                write_sort_field(sort_field, &mut b)?;
-                util::write_str(out, &BytesRef::new(b.bytes).to_string())?;
-                util::write_newline(out)?;
-            }
-            util::write_checksum(out)?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => output.close(),
-            Err(error) => {
-                let _ = output.close();
-                Err(error)
-            }
-        }
+                    util::write_bytes(out, SI_SORT_TYPE)?;
+                    util::write_str(out, &sort_field.to_string())?;
+                    util::write_newline(out)?;
+
+                    util::write_bytes(out, SI_SORT_BYTES)?;
+                    let mut b = BytesRefOutput::default();
+                    write_sort_field(sort_field, &mut b)?;
+                    util::write_str(out, &BytesRef::new(b.bytes).to_string())?;
+                    util::write_newline(out)?;
+                }
+                util::write_checksum(out)?;
+                Ok(())
+            },
+            |output| output.close(),
+        )
     }
 }
 
@@ -457,7 +454,7 @@ mod tests {
 
     /// Regression (rmp #526): `HashMap.newHashMap` and `HashSet.newHashSet`
     /// reject negative sizes, and `new SortField[n]` a negative sort count
-    /// (`SimpleTextSegmentInfoFormat.java:118-173`).
+    /// (`SimpleTextSegmentInfoFormat.java:124-181`).
     #[test]
     fn negative_counts_fail_as_in_java() {
         let dir = directory();
@@ -512,7 +509,7 @@ mod tests {
 
     /// Regression (rmp #526): a relevance index sort is written like any
     /// other, and its `SortField` has no `IndexSorter`
-    /// (`SimpleTextSegmentInfoFormat.java:290-296`); the port skipped it.
+    /// (`SimpleTextSegmentInfoFormat.java:324-328`); the port skipped it.
     #[test]
     fn relevance_index_sort_cannot_be_serialized() {
         let dir = directory();

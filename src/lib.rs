@@ -1,10 +1,10 @@
-//! Rucene — a Rust port of Apache Lucene Core 10.5.0.
+//! Rucene — a Rust port of Apache Lucene Core 10.6.1.
 //!
 //! This crate aims for functional parity and 100% index-file compatibility
 //! with the reference Java implementation. Module organization mirrors
 //! Lucene Core's package structure to simplify porting and comparison.
 //!
-//! Reference: <https://lucene.apache.org/core/10_5_0/index.html>
+//! Reference: <https://lucene.apache.org/core/10_6_1/index.html>
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]

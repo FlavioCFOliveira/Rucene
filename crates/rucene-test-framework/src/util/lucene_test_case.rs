@@ -629,6 +629,14 @@ impl QueryCachingPolicy for MaybeCachePolicy {
 pub static MAYBE_CACHE_POLICY: LazyLock<Arc<dyn QueryCachingPolicy>> =
     LazyLock::new(|| Arc::new(MaybeCachePolicy));
 
+/// See [`LuceneTestCase::set_merge_scheduler_hook`].
+type MergeSchedulerHook =
+    fn(Arc<dyn rucene::index::MergeScheduler>) -> Arc<dyn rucene::index::MergeScheduler>;
+
+/// The hook [`LuceneTestCase::set_merge_scheduler_hook`] installed.
+static MERGE_SCHEDULER_HOOK: std::sync::RwLock<Option<MergeSchedulerHook>> =
+    std::sync::RwLock::new(None);
+
 /// `classNameRule`: the rule that stores the class under test, which
 /// `getTestClass()` reads; installed by `LuceneTestCase`'s class rules.
 pub static CLASS_NAME_RULE: LazyLock<Arc<TestRuleStoreClassName>> =
@@ -981,14 +989,7 @@ impl LuceneTestCase {
         };
         if !hints_of::<ReadOnceHint>(old_context).is_empty() {
             // just return as-is
-            return match (old_context.merge_info(), old_context.flush_info()) {
-                (Some(m), _) => merge_io_context(m),
-                (_, Some(f)) => flush_io_context(f),
-                _ => Box::new(
-                    DefaultIOContext::with_hints_slice(old_context.hints())
-                        .expect("INVARIANT: the hints of a valid context are valid"),
-                ),
-            };
+            return old_context.with_hints(old_context.hints());
         }
         let random_num_docs = random.next_int_bound(4192);
         let size = random.next_int_bound(512).wrapping_mul(random_num_docs);
@@ -1647,7 +1648,7 @@ impl LuceneTestCase {
 /// A `java.util.function.Consumer` that can throw any checked exception.
 ///
 /// Port of the functional interface `LuceneTestCase.ThrowingConsumer<T>`
-/// (`LuceneTestCase.java:2906-2910`): one method, `void accept(T t) throws
+/// (`LuceneTestCase.java:2917-2921`): one method, `void accept(T t) throws
 /// Exception`. As for Java's lambdas, every closure `FnMut(T) -> Result<(),
 /// Throwable>` is one; an `Err` is the exception `accept` throws. The error
 /// type is the crate's [`Throwable`], as the other `Throwing…` callbacks of
@@ -1772,18 +1773,17 @@ pub enum Concurrency {
 /// started from the creating thread's group, so that tasks run inside the
 /// test's randomized context as Java's do.
 ///
-/// **Divergence.** A task that panics does not end its worker: Java's pool
-/// lets the worker die, reports the exception to the thread's uncaught
-/// exception handler and replaces the worker. The tasks submitted by the
-/// port's `TaskExecutor` (wrapped as Java's `FutureTask`s) catch their own
-/// failures, so the difference is never reached through `newSearcher`.
+/// A task that panics ends its worker, as `ThreadPoolExecutor.runWorker`
+/// does for a task that throws: the worker is replaced
+/// (`processWorkerExit`), and the exception reaches the thread's uncaught
+/// exception handler.
 pub struct LuceneTestCaseExecutor {
     shared: Arc<ExecutorShared>,
     threads: usize,
-    thread_factory: rucene::util::NamedThreadFactory,
 }
 
 struct ExecutorShared {
+    thread_factory: rucene::util::NamedThreadFactory,
     state: std::sync::Mutex<ExecutorState>,
     /// Signalled when a task is queued or the pool shuts down.
     work_available: std::sync::Condvar,
@@ -1812,6 +1812,7 @@ impl LuceneTestCaseExecutor {
     pub fn new(threads: usize) -> LuceneTestCaseExecutor {
         LuceneTestCaseExecutor {
             shared: Arc::new(ExecutorShared {
+                thread_factory: rucene::util::NamedThreadFactory::new("LuceneTestCase"),
                 state: std::sync::Mutex::new(ExecutorState {
                     queue: std::collections::VecDeque::new(),
                     shutdown: false,
@@ -1822,7 +1823,6 @@ impl LuceneTestCaseExecutor {
                 terminated: std::sync::Condvar::new(),
             }),
             threads,
-            thread_factory: rucene::util::NamedThreadFactory::new("LuceneTestCase"),
         }
     }
 
@@ -1838,15 +1838,25 @@ impl LuceneTestCaseExecutor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The worker loop: the first task, then queued tasks until the pool is
+    /// `addWorker(firstTask, core)`'s thread, started: the state counts it
+    /// already.
+    fn start_worker(shared: &Arc<ExecutorShared>, first: Option<rucene::search::Command>) {
+        let name = shared.thread_factory.next_thread_name();
+        let shared = Arc::clone(shared);
+        randomizedtesting::jdk::thread::Thread::new(name, move || Self::run_worker(shared, first))
+            .start();
+    }
+
+    /// `runWorker(w)`: the first task, then queued tasks until the pool is
     /// shut down and the queue is empty.
-    fn run_worker(shared: Arc<ExecutorShared>, first: rucene::search::Command) {
-        let mut task = Some(first);
+    fn run_worker(shared: Arc<ExecutorShared>, first: Option<rucene::search::Command>) {
+        let mut task = first;
         loop {
             if let Some(command) = task.take() {
-                // A panicking task does not end the worker: ThreadPoolExecutor
-                // replaces a worker whose task throws, which is equivalent here.
-                let _ = catch_unwind(AssertUnwindSafe(command));
+                if let Err(payload) = catch_unwind(AssertUnwindSafe(command)) {
+                    Self::process_worker_exit(&shared);
+                    std::panic::resume_unwind(payload);
+                }
             }
             let mut state = shared
                 .state
@@ -1869,6 +1879,26 @@ impl LuceneTestCaseExecutor {
             }
         }
     }
+
+    /// `processWorkerExit(w, true)`: the worker whose task threw is replaced,
+    /// unless the pool is shut down and has no task left.
+    fn process_worker_exit(shared: &Arc<ExecutorShared>) {
+        let replace = {
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let replace = !state.shutdown || !state.queue.is_empty();
+            if !replace {
+                state.live -= 1;
+                shared.terminated.notify_all();
+            }
+            replace
+        };
+        if replace {
+            Self::start_worker(shared, None);
+        }
+    }
 }
 
 impl rucene::search::Executor for LuceneTestCaseExecutor {
@@ -1889,12 +1919,7 @@ impl rucene::search::Executor for LuceneTestCaseExecutor {
             state.started += 1;
             state.live += 1;
             drop(state);
-            let shared = Arc::clone(&self.shared);
-            let name = self.thread_factory.next_thread_name();
-            randomizedtesting::jdk::thread::Thread::new(name, move || {
-                Self::run_worker(shared, command)
-            })
-            .start();
+            Self::start_worker(&self.shared, Some(command));
         } else {
             state.queue.push_back(command);
             drop(state);
@@ -2479,7 +2504,7 @@ mod ensure_sane_iwc_tests {
     /// `new LogByteSizeMergePolicy()`, `new LogDocMergePolicy()` and
     /// `new TieredMergePolicy()` after `setNoCFSRatio(0.1)`: the policy held is
     /// `==` the one installed, `getUseCompoundFile()` is `true`, and
-    /// `toString()` is the string below (Lucene 10.5.0's
+    /// `toString()` is the string below (Lucene 10.6.1's
     /// `TieredMergePolicy.toString` has no closing `]`).
     #[test]
     fn mutates_the_installed_policy_as_lucene_does() {
@@ -2529,7 +2554,7 @@ mod vector_format_support_tests {
     /// `supportsVectorSearch(format)` answer as Java's for every KNN-vectors
     /// format on the oracle's class path (`vfmt` rows of `ltc_members.tsv`,
     /// recorded by reflection on `LuceneTestCase` under `lucene-core`,
-    /// `lucene-codecs` and `lucene-test-framework` 10.5.0).
+    /// `lucene-codecs` and `lucene-test-framework` 10.6.1).
     #[test]
     fn support_predicates_match_lucene() {
         reload_knn_vectors_format(crate::class_loader()).unwrap();
@@ -2781,14 +2806,14 @@ impl LuceneTestCase {
     }
 
     /// `TimeZone.getDefault()`: the time zone `TestRuleSetupAndRestoreClassEnv`
-    /// set for the class.
-    ///
-    /// **Divergence.** A Rust process has no JVM default time zone: before
-    /// the rule set one, this is `None` where Java returns the platform's.
-    pub fn get_default_time_zone() -> Option<TimeZone> {
-        *DEFAULT_TIME_ZONE
+    /// set for the class, else the platform's.
+    pub fn get_default_time_zone() -> TimeZone {
+        let set = *DEFAULT_TIME_ZONE
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.unwrap_or_else(|| {
+            TimeZone::get_time_zone(rucene_analysis_common::jdk::time_zone::default_id())
+        })
     }
 
     /// `TimeZone.setDefault(timeZone)` (see
@@ -2892,7 +2917,8 @@ impl LuceneTestCase {
             }
             cms.set_force_merge_mb_per_sec(10.0 + 10.0 * Self::random().next_double())
                 .expect(INVARIANT);
-            c.set_merge_scheduler(Some(Arc::new(cms))).expect(INVARIANT);
+            c.set_merge_scheduler(Some(Self::hooked_merge_scheduler(cms)))
+                .expect(INVARIANT);
         } else {
             // Always use consistent settings, else CMS's dynamic (SSD or not)
             // defaults can change, hurting reproducibility:
@@ -2906,7 +2932,8 @@ impl LuceneTestCase {
             // with up to 3 pending merges before segment-producing threads are
             // stalled:
             cms.set_max_merges_and_threads(3, 1).expect(INVARIANT);
-            c.set_merge_scheduler(Some(Arc::new(cms))).expect(INVARIANT);
+            c.set_merge_scheduler(Some(Self::hooked_merge_scheduler(cms)))
+                .expect(INVARIANT);
         }
 
         if r.next_boolean() {
@@ -2963,7 +2990,40 @@ impl LuceneTestCase {
             Self::at_least_with(r, 200)
         };
         c.set_max_full_flush_merge_wait_millis(i64::from(wait));
+
+        // Randomize incremental (sparse) doc-values overlays; 0 keeps the
+        // classic full-column rewrite.
+        c.set_max_doc_values_overlays(TestUtil::next_int(r, 0, 4))
+            .expect(INVARIANT);
         c
+    }
+
+    /// Replaces each `ConcurrentMergeScheduler` that `newIndexWriterConfig`
+    /// makes with what `hook` returns for it; `None` removes the hook.
+    ///
+    /// **Divergence from Lucene 10.6.1.** Lucene has no such method. The
+    /// oracles that record Lucene's draws put a shadow
+    /// `ConcurrentMergeScheduler` before `lucene-core` on the class path, so
+    /// that no draw depends on the time a background merge takes; Rust has no
+    /// class path, and this hook is what a test does instead. No draw is made
+    /// or left out because of it.
+    pub fn set_merge_scheduler_hook(hook: Option<MergeSchedulerHook>) {
+        *MERGE_SCHEDULER_HOOK
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    /// `cms`, or what the installed hook makes of it.
+    fn hooked_merge_scheduler(
+        cms: rucene::index::merge_scheduler::ConcurrentMergeScheduler,
+    ) -> Arc<dyn rucene::index::MergeScheduler> {
+        let hook = *MERGE_SCHEDULER_HOOK
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match hook {
+            Some(hook) => hook(Arc::new(cms)),
+            None => Arc::new(cms),
+        }
     }
 
     /// `new TestConcurrentMergeScheduler()`: the package-private
@@ -3359,11 +3419,11 @@ impl LuceneTestCase {
         let clazz = match CommandLineUtil::load_fs_directory_class(&fsdir_class) {
             Ok(clazz) => clazz,
             // TEST_DIRECTORY is not a sub-class of FSDirectory, so draw one at random
-            // (`CommandLineUtil.loadFSDirectoryClass`'s `ClassCastException`
-            // carries `Class.toString()`, `class <name>` or `interface <name>`).
             Err(ref __lerr)
-                if let rucene::error::LuceneErrorKind::Other(message) = &__lerr.kind
-                    && (message.starts_with("class ") || message.starts_with("interface ")) =>
+                if let rucene::error::LuceneErrorKind::Unchecked {
+                    class: "java.lang.ClassCastException",
+                    ..
+                } = &__lerr.kind =>
             {
                 fsdir_class = RandomPicks::random_from(&*random, &FS_DIRECTORIES).to_string();
                 CommandLineUtil::load_fs_directory_class(&fsdir_class)
@@ -3529,7 +3589,7 @@ impl LockFactoryArg {
 
     /// `lf instanceof FSLockFactory`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A `dyn LockFactory` cannot be asked
+    /// **Divergence from Lucene 10.6.1.** A `dyn LockFactory` cannot be asked
     /// whether it implements [`rucene::store::FSLockFactory`]; the port
     /// recognises the two `FSLockFactory` subclasses Lucene ships,
     /// `NativeFSLockFactory` and `SimpleFSLockFactory`, by their type name.
@@ -4267,7 +4327,7 @@ impl LuceneTestCase {
     /// `getDataPath(name)` (protected): "Gets a resource from the test's
     /// classpath as `Path`."
     ///
-    /// **Divergence from Lucene 10.5.0.** Java resolves `name` with
+    /// **Divergence from Lucene 10.6.1.** Java resolves `name` with
     /// `getClass().getResource(name)`, relative to the test class's package
     /// on the classpath. Rust has no classpath: `class_resources` is the
     /// directory that stands for that package (a test passes the directory
@@ -4306,7 +4366,7 @@ impl LuceneTestCase {
 
     /// `runWithRestrictedPermissions(action, permissions...)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java first assumes
+    /// **Divergence from Lucene 10.6.1.** Java first assumes
     /// `System.getSecurityManager() != null` and runs the action in an
     /// `AccessControlContext` restricted to `permissions`. Rust has no
     /// security manager, so the assumption always fails, as it does in Java
@@ -4324,7 +4384,7 @@ impl LuceneTestCase {
     /// `supportsVectorEncoding(format, vectorEncoding)` (private):
     /// `HnswBitVectorsFormat` "only supports BYTE".
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests `format instanceof
+    /// **Divergence from Lucene 10.6.1.** Java tests `format instanceof
     /// HnswBitVectorsFormat`; a `dyn KnnVectorsFormat` has no class, so the
     /// port compares the SPI name that class (`final`) registers.
     fn supports_vector_encoding(
@@ -4341,7 +4401,7 @@ impl LuceneTestCase {
     /// `supportsVectorSearch(format)` (private): `format instanceof
     /// FlatVectorsFormat == false`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A `dyn KnnVectorsFormat` has no
+    /// **Divergence from Lucene 10.6.1.** A `dyn KnnVectorsFormat` has no
     /// class hierarchy; the port recognises the `FlatVectorsFormat`
     /// subclasses of Lucene's core and codecs modules,
     /// `Lucene99FlatVectorsFormat` and `Lucene104ScalarQuantizedVectorsFormat`,

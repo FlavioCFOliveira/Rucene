@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Random;
+import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
@@ -42,9 +43,15 @@ import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.search.highlight.GradientFormatter;
 import org.apache.lucene.search.highlight.Highlighter;
 import org.apache.lucene.search.highlight.QueryScorer;
+import org.apache.lucene.search.highlight.QueryTermScorer;
+import org.apache.lucene.search.highlight.Scorer;
 import org.apache.lucene.search.highlight.SimpleFragmenter;
+import org.apache.lucene.search.highlight.TextFragment;
+import org.apache.lucene.search.highlight.WeightedSpanTerm;
+import org.apache.lucene.search.highlight.WeightedTerm;
 import org.apache.lucene.search.matchhighlight.FieldValueHighlighters;
 import org.apache.lucene.search.matchhighlight.MatchHighlighter;
 import org.apache.lucene.search.matchhighlight.PassageFormatter;
@@ -125,6 +132,7 @@ public class HighlighterOracle {
     switch (scenario) {
       case "smoke" -> smoke(r, out);
       case "fragments" -> fragments(r, out);
+      case "nan" -> nan(out);
       default -> throw unknown(scenario);
     }
   }
@@ -235,6 +243,74 @@ public class HighlighterOracle {
                         }
                       });
                 });
+      }
+    }
+  }
+
+  /** The weights, scores and colours the highlighter gives when a weight or a score is NaN. */
+  static void nan(PrintStream out) throws Exception {
+    float[][] lists = {{Float.NaN, 1}, {1, Float.NaN}, {2, 1}, {-0f, 0f}, {0f, -0f}, {-0f}};
+    for (float[] weights : lists) {
+      WeightedSpanTerm[] spans = new WeightedSpanTerm[weights.length];
+      WeightedTerm[] terms = new WeightedTerm[weights.length];
+      for (int i = 0; i < weights.length; i++) {
+        spans[i] = new WeightedSpanTerm(weights[i], "t" + i);
+        terms[i] = new WeightedTerm(weights[i], "t" + i);
+      }
+      float span = new QueryScorer(spans).getMaxTermWeight();
+      float term = new QueryTermScorer(terms).getMaxTermWeight();
+      out.println("weights " + Arrays.toString(weights) + " " + span + " " + term);
+    }
+    class Colors extends GradientFormatter {
+      Colors(float maxScore) {
+        super(maxScore, "#102030", "#F0E0D0", "#000000", "#FFFFFF");
+      }
+
+      String colors(float score) {
+        return getForegroundColorString(score) + " " + getBackgroundColorString(score);
+      }
+    }
+    for (float maxScore : new float[] {2, Float.NaN, 0, Float.POSITIVE_INFINITY}) {
+      for (float score : new float[] {1, 3, Float.NaN}) {
+        out.println("colors " + maxScore + " " + score + " " + new Colors(maxScore).colors(score));
+      }
+    }
+    for (float[] scores : new float[][] {{Float.NaN, 1}, {1, Float.NaN}, {1, 2}}) {
+      Scorer scorer =
+          new Scorer() {
+            private int fragment = -1;
+
+            @Override
+            public TokenStream init(TokenStream tokenStream) {
+              return null;
+            }
+
+            @Override
+            public void startFragment(TextFragment newFragment) {
+              fragment++;
+            }
+
+            @Override
+            public float getTokenScore() {
+              return 0;
+            }
+
+            @Override
+            public float getFragmentScore() {
+              return scores[fragment];
+            }
+          };
+      Highlighter highlighter = new Highlighter(scorer);
+      highlighter.setTextFragmenter(new SimpleFragmenter(5));
+      String text = "aaaa bbbb";
+      try (StandardAnalyzer analyzer = new StandardAnalyzer()) {
+        for (TextFragment fragment :
+            highlighter.getBestTextFragments(analyzer.tokenStream("f", text), text, true, 2)) {
+          if (fragment != null) {
+            out.println(
+                "merged " + Arrays.toString(scores) + " " + fragment.getScore() + " " + fragment);
+          }
+        }
       }
     }
   }

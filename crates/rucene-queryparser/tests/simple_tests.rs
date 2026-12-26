@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test class of Lucene 10.5.0
+//! Port of the test class of Lucene 10.6.1
 //! `lucene/queryparser/src/test/org/apache/lucene/queryparser/simple/` that
 //! rmp task #485 lists, run as a suite by the ported runner:
 //! `TestSimpleQueryParser`.

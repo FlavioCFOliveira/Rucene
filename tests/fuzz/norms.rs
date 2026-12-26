@@ -302,7 +302,7 @@ fn visit_all(directory: &Arc<dyn Directory>, info: &SegmentInfo, max_doc: i32) -
 /// the file header.
 fn visit_all_unguarded(directory: &Arc<dyn Directory>, info: &SegmentInfo, max_doc: i32) -> usize {
     let infos = field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
     let producer = match codec().norms_format().norms_producer(&read_state) {
         Ok(producer) => producer,
         // Refusing to open a corrupt segment is a perfectly good answer.
@@ -711,12 +711,8 @@ fn a_metadata_entry_naming_an_unknown_field_is_refused() {
         let corrupt_info = segment_info(&corrupt, fixture.max_doc, id);
 
         let infos = field_infos();
-        let read_state = SegmentReadState::new(
-            corrupt.as_ref(),
-            &corrupt_info,
-            &infos,
-            &*DEFAULT_IO_CONTEXT,
-        );
+        let read_state =
+            SegmentReadState::new(corrupt.clone(), &corrupt_info, &infos, &*DEFAULT_IO_CONTEXT);
         assert!(
             codec().norms_format().norms_producer(&read_state).is_err(),
             "a metadata entry for field number {number} must be refused"
@@ -731,7 +727,7 @@ fn a_field_the_metadata_never_mentions_is_refused_not_answered() {
     let fixture = &fixtures()[0];
     let (directory, info, _) = build(fixture);
     let infos = field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let producer = codec()
         .norms_format()
         .norms_producer(&read_state)
@@ -752,7 +748,7 @@ fn a_document_id_outside_the_segment_is_never_answered_with_a_value() {
         let (directory, info, _) = build(&fixture);
         let infos = field_infos();
         let read_state =
-            SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+            SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
         let producer = codec()
             .norms_format()
             .norms_producer(&read_state)

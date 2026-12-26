@@ -17,9 +17,7 @@ use crate::class_path_data;
 
 /// `java.util.Currency`.
 pub mod currency;
-/// `java.math`: `BigInteger`, `BigDecimal`, `MathContext`, `RoundingMode`.
 pub mod math;
-/// `java.text`: `Format`, `Format.Field`, `FieldPosition`, `AttributedString`.
 pub mod text;
 
 // ---------------------------------------------------------------------------

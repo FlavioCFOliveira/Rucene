@@ -127,7 +127,10 @@ fn test_random_sampling() -> Result<()> {
     let mut total_hits = 0;
     let mut num_sampled_docs = vec![0i32; matching_docs.len()];
     for (i, md) in matching_docs.iter().enumerate() {
-        let mut iter = md.bits().iterator()?;
+        let mut iter = md
+            .bits()
+            .iterator()?
+            .ok_or_else(rucene::error::LuceneError::null_pointer)?;
         while iter.next_doc()? != NO_MORE_DOCS {
             num_sampled_docs[i] += 1;
         }

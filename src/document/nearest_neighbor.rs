@@ -15,6 +15,7 @@ use crate::geo::geometry::Rectangle;
 use crate::index::point_values::{IntersectVisitor, PointTree, Relation};
 use crate::index::PointValues;
 use crate::util::extra::{PriorityQueue, PriorityQueueComparator};
+use crate::util::java_double_compare;
 use crate::util::sloppy_math::SloppyMath;
 use crate::util::Bits;
 
@@ -53,7 +54,7 @@ impl PriorityQueueComparator<NearestHit> for NearestHitQueueComparator {
     fn less_than(&self, a: &NearestHit, b: &NearestHit) -> bool {
         // Keep the worst hit — the highest distance — at the top, so it can be
         // evicted when a better hit arrives.
-        let cmp = a.distance_sort_key.total_cmp(&b.distance_sort_key);
+        let cmp = java_double_compare(a.distance_sort_key, b.distance_sort_key);
         if cmp != Ordering::Equal {
             return cmp == Ordering::Greater;
         }
@@ -114,7 +115,7 @@ impl std::fmt::Debug for Cell {
 
 impl PartialEq for Cell {
     fn eq(&self, other: &Self) -> bool {
-        self.distance_sort_key.total_cmp(&other.distance_sort_key) == Ordering::Equal
+        java_double_compare(self.distance_sort_key, other.distance_sort_key) == Ordering::Equal
     }
 }
 
@@ -125,7 +126,7 @@ impl Ord for Cell {
     /// — a *min*-heap by natural order — and Rust's [`BinaryHeap`] is a max-heap.
     /// The cell explored first is therefore the same one in both.
     fn cmp(&self, other: &Self) -> Ordering {
-        other.distance_sort_key.total_cmp(&self.distance_sort_key)
+        java_double_compare(other.distance_sort_key, self.distance_sort_key)
     }
 }
 

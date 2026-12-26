@@ -17,7 +17,6 @@
 //! Factory for `DelimitedTermFrequencyTokenFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.DelimitedTermFrequencyTokenFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::delimited_term_frequency_token_filter::{
     new_delimited_term_frequency_token_filter_with_delimiter, DEFAULT_DELIMITER,
@@ -57,7 +57,7 @@ impl DelimitedTermFrequencyTokenFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, `IllegalArgumentException` for a `delimiter` that is not one char, and for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let delimiter =
             AbstractAnalysisFactory::get_char(args, Self::DELIMITER_ATTR, DEFAULT_DELIMITER)?;
@@ -94,7 +94,7 @@ impl DelimitedTermFrequencyTokenFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

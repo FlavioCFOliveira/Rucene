@@ -40,13 +40,15 @@ import org.apache.lucene.index.SegmentCommitInfo;
 import org.apache.lucene.index.SegmentInfos;
 import org.apache.lucene.index.SerialMergeScheduler;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.search.Sort;
+import org.apache.lucene.search.SortField;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.InfoStream;
 
 /**
- * Reference tool for the RAM Apache Lucene Core 10.5.0 charges while indexing, which {@code
+ * Reference tool for the RAM Apache Lucene Core 10.6.1 charges while indexing, which {@code
  * FlushByRamOrCountsPolicy} compares against the RAM buffer to decide where segments end, and for
  * where those decisions cut segments. Each case prints what {@code tests/indexing_ram.rs} compares
  * Rucene against:
@@ -140,6 +142,13 @@ public final class IndexingRamFixture {
         d.add(new NumericDocValuesField("num", id));
         d.add(new BinaryDocValuesField("bin", new BytesRef("b" + id)));
         d.add(new SortedDocValuesField("sorted", new BytesRef("s" + (id % 13))));
+      }
+      case "sortedvectors" -> {
+        d.add(new StringField("id", "d" + id, Field.Store.YES));
+        d.add(new StoredField("s", "v" + id));
+        d.add(new StoredField("n", id));
+        d.add(new Field("tv", text(id), TV_TYPE));
+        d.add(new NumericDocValuesField("num", id * 7919L % 1000));
       }
       default -> throw new IllegalArgumentException(kind);
     }
@@ -260,12 +269,38 @@ public final class IndexingRamFixture {
     writer[0].close();
   }
 
+  /**
+   * Indexes {@code docs} documents with stored fields and term vectors under an index sort, whose
+   * consumers write both to temporary outputs until the flush, and prints the writer's RAM after every tenth
+   * document and the size of every segment the RAM buffer cut.
+   */
+  static void sorted(double ramMB, int docs) throws Exception {
+    Directory dir = new ByteBuffersDirectory();
+    IndexWriterConfig c = new IndexWriterConfig();
+    c.setMergeScheduler(new SerialMergeScheduler());
+    c.setMergePolicy(NoMergePolicy.INSTANCE);
+    c.setRAMBufferSizeMB(ramMB);
+    c.setIndexSort(new Sort(new SortField("num", SortField.Type.LONG)));
+    IndexWriter w = new IndexWriter(dir, c);
+    for (int i = 0; i < docs; i++) {
+      w.addDocument(doc("sortedvectors", i));
+      if (i % 10 == 0) {
+        System.out.println(i + " ram=" + w.ramBytesUsed());
+      }
+    }
+    w.commit();
+    for (SegmentCommitInfo info : SegmentInfos.readLatestCommit(dir)) {
+      System.out.println(info.info.name + " maxDoc=" + info.info.maxDoc());
+    }
+    w.close();
+  }
+
   static void files(double ramMB, int ops, long seed) throws Exception {
     boolean trace = System.getenv("TRACE") != null;
     // PERTURB=<n> draws n identity hash codes first, which shifts every later one. The writer's
     // ReaderPool keys its readerMap by SegmentCommitInfo, whose hashCode is the identity hash, and
     // getReadersByRam breaks ties between equal-RAM segments in that map's order (ReaderPool.java
-    // :47, 395-422), so a case whose output changes with PERTURB depends on JVM identity hashes.
+    // :47, 399-426), so a case whose output changes with PERTURB depends on JVM identity hashes.
     String perturb = System.getenv("PERTURB");
     if (perturb != null) {
       for (int i = 0, n = Integer.parseInt(perturb); i < n; i++) {
@@ -344,6 +379,7 @@ public final class IndexingRamFixture {
           dvUpdates(
               args[1], Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]));
       case "flushing" -> flushing(Integer.parseInt(args[1]), Integer.parseInt(args[2]));
+      case "sorted" -> sorted(Double.parseDouble(args[1]), Integer.parseInt(args[2]));
       case "files" -> files(Double.parseDouble(args[1]), Integer.parseInt(args[2]), Long.parseLong(args[3]));
       default -> throw new IllegalArgumentException(args[0]);
     }

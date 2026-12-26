@@ -275,6 +275,11 @@ struct TopScoreDocLeafCollector<'a> {
 
 impl TopScoreDocLeafCollector<'_> {
     /// Equivalent to the anonymous collector's `collectCompetitiveHit`.
+    ///
+    /// PERF: out of line, as is [`threshold_exceeded`](Self::threshold_exceeded),
+    /// so that `collect` keeps a small frame for the hits that do not compete,
+    /// the common case.
+    #[inline(never)]
     fn collect_competitive_hit(
         &mut self,
         doc: i32,
@@ -289,6 +294,7 @@ impl TopScoreDocLeafCollector<'_> {
 
     /// Equivalent to the anonymous collector's
     /// `updateGlobalMinCompetitiveScore`.
+    #[inline(never)]
     fn update_global_min_competitive_score(&mut self, scorer: &mut dyn Scorable) -> Result<()> {
         let Some(acc) = self.parent.min_score_acc.as_ref() else {
             debug_assert!(false, "minScoreAcc must be present");
@@ -310,6 +316,14 @@ impl TopScoreDocLeafCollector<'_> {
             }
         }
         Ok(())
+    }
+
+    /// [`update_min_competitive_score`](Self::update_min_competitive_score) for
+    /// the hits of `collect` that call it once per search.
+    #[cold]
+    #[inline(never)]
+    fn threshold_exceeded(&mut self, scorer: &mut dyn Scorable) -> Result<()> {
+        self.update_min_competitive_score(scorer)
     }
 
     /// Equivalent to the anonymous collector's `updateMinCompetitiveScore`.
@@ -365,7 +379,7 @@ impl LeafCollector for TopScoreDocLeafCollector<'_> {
             if self.parent.total_hits_relation == TotalHitsRelation::EQUAL_TO {
                 // We just reached totalHitsThreshold, we can start setting the
                 // min competitive score now.
-                self.update_min_competitive_score(scorer)?;
+                self.threshold_exceeded(scorer)?;
             }
             return Ok(());
         }
@@ -376,7 +390,7 @@ impl LeafCollector for TopScoreDocLeafCollector<'_> {
             if hit_count_so_far == self.parent.total_hits_threshold.wrapping_add(1) {
                 // We just exceeded totalHitsThreshold, we can start setting the
                 // min competitive score now.
-                self.update_min_competitive_score(scorer)?;
+                self.threshold_exceeded(scorer)?;
             }
 
             // Since docs are returned in increasing doc ID order, a document

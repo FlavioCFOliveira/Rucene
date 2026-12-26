@@ -1,5 +1,5 @@
 //! `LuceneTestCase.createTempDir` / `createTempFile` and the filesystem chain
-//! `TestRuleTemporaryFilesCleanup.before()` installs, against Lucene 10.5.0
+//! `TestRuleTemporaryFilesCleanup.before()` installs, against Lucene 10.6.1
 //! under the same seeds and annotations (`tests/fixtures/temp_files.tsv`,
 //! written by `TempFilesOracle.java`): the chain and its random parameters,
 //! the paths, and the removal of the suite's folder after a successful suite

@@ -15,7 +15,7 @@
 //!   one line from its `impl Similarity`, which is the closest Rust gets to
 //!   inheriting a `final` method.
 //! * `newStats` returns an associated [`SimilarityBase::Stats`] type instead of
-//!   a `BasicStats` that Java then downcasts (`LMSimilarity.java:56`). The
+//!   a `BasicStats` that Java then downcasts (`LMSimilarity.java:72`). The
 //!   downcast is what the associated type replaces: the language-modelling
 //!   family sets `Stats = LMStats` and reads its extra field without a cast.
 //!
@@ -44,7 +44,7 @@ use super::SimilarityRef;
 use super::{BasicStats, CollectionStatistics, Explanation, SimScorer, Similarity, TermStatistics};
 
 /// Cache of decoded norm bytes, as `SimilarityBase.LENGTH_TABLE`
-/// (`SimilarityBase.java:158-164`).
+/// (`SimilarityBase.java:153-158`).
 ///
 /// Entry `i` is `SmallFloat.byte4ToInt((byte) i)` as a `float`; the `float` is
 /// deliberate, because lengths above `2^24` lose precision there and the loss
@@ -67,7 +67,7 @@ pub(crate) fn length_table() -> &'static [f32; 256] {
 ///
 /// This is the `LENGTH_TABLE[Byte.toUnsignedInt((byte) norm)]` lookup that
 /// `SimilarityBase.BasicSimScorer.getLengthValue`
-/// (`SimilarityBase.java:180-182`), `BM25Similarity.BM25Scorer.explainTF`
+/// (`SimilarityBase.java:183-185`), `BM25Similarity.BM25Scorer.explainTF`
 /// (`BM25Similarity.java:281`) and `TFIDFSimilarity` all perform. Java keeps
 /// one private copy of the table per class, all filled identically; one shared
 /// table produces the same values.
@@ -86,7 +86,7 @@ pub(crate) fn decode_norm(norm: i64) -> f64 {
 /// Returns `SmallFloat.byte4ToInt((byte) index)`.
 ///
 /// `TFIDFSimilarity` caches this as an `int[]` rather than a `float[]`
-/// (`TFIDFSimilarity.java:410-417`) because `TFIDFSimilarity.lengthNorm` takes
+/// (`TFIDFSimilarity.java:442-445`) because `TFIDFSimilarity.lengthNorm` takes
 /// an `int`; the integer form is therefore kept separate from
 /// [`norm_length`].
 pub(crate) fn decoded_length(index: u8) -> i32 {
@@ -95,7 +95,7 @@ pub(crate) fn decoded_length(index: u8) -> i32 {
 
 /// Returns the base-two logarithm of `x`.
 ///
-/// Equivalent to `SimilarityBase.log2(double)` (`SimilarityBase.java:169-172`),
+/// Equivalent to `SimilarityBase.log2(double)` (`SimilarityBase.java:164-167`),
 /// which divides `Math.log(x)` by a precomputed `Math.log(2)`.
 /// [`std::f64::consts::LN_2`] is the same `double`.
 pub fn log2(x: f64) -> f64 {
@@ -105,7 +105,7 @@ pub fn log2(x: f64) -> f64 {
 /// Fills the fields every ranking method needs.
 ///
 /// This is the body of `SimilarityBase.fillBasicStats`
-/// (`SimilarityBase.java:88-101`), factored out so that
+/// (`SimilarityBase.java:79-92`), factored out so that
 /// [`SimilarityBase::fill_basic_stats`] can keep its default and a similarity
 /// that overrides it — as [`LMSimilarity`](super::LMSimilarity) does — can
 /// still run it first, the way Java's `super.fillBasicStats` does.
@@ -166,7 +166,7 @@ pub trait SimilarityBase: Similarity + std::fmt::Display {
     /// Factory method returning a custom statistics object.
     ///
     /// Equivalent to `SimilarityBase.newStats(String, double)`
-    /// (`SimilarityBase.java:82-84`).
+    /// (`SimilarityBase.java:71-73`).
     fn new_stats(&self, field: &str, boost: f64) -> Self::Stats {
         BasicStats::new(field, boost).into()
     }
@@ -174,7 +174,7 @@ pub trait SimilarityBase: Similarity + std::fmt::Display {
     /// Fills all fields defined in [`BasicStats`].
     ///
     /// Equivalent to `SimilarityBase.fillBasicStats`
-    /// (`SimilarityBase.java:88-101`). Implementors that add statistics of
+    /// (`SimilarityBase.java:79-92`). Implementors that add statistics of
     /// their own should call [`fill_basic_stats`] first, as Java's overrides
     /// call `super.fillBasicStats`.
     fn fill_basic_stats(
@@ -189,14 +189,14 @@ pub trait SimilarityBase: Similarity + std::fmt::Display {
     /// Scores a document.
     ///
     /// Equivalent to the abstract `SimilarityBase.score(BasicStats, double,
-    /// double)` (`SimilarityBase.java:112`). `freq` is the term frequency and
+    /// double)` (`SimilarityBase.java:104`). `freq` is the term frequency and
     /// `doc_len` the decoded document length.
     fn score(&self, stats: &Self::Stats, freq: f64, doc_len: f64) -> f64;
 
     /// Adds this similarity's own details to an explanation.
     ///
     /// Equivalent to `SimilarityBase.explain(List, BasicStats, double, double)`
-    /// (`SimilarityBase.java:125-126`), whose default does nothing.
+    /// (`SimilarityBase.java:118-119`), whose default does nothing.
     fn explain_details(
         &self,
         sub_expls: &mut Vec<Explanation>,
@@ -210,7 +210,7 @@ pub trait SimilarityBase: Similarity + std::fmt::Display {
     /// Explains the score.
     ///
     /// Equivalent to `SimilarityBase.explain(BasicStats, Explanation, double)`
-    /// (`SimilarityBase.java:140-148`), which renders
+    /// (`SimilarityBase.java:133-141`), which renders
     /// `score(<name>, freq=<freq>), computed from:` over the details collected
     /// by [`Self::explain_details`].
     fn explain(&self, stats: &Self::Stats, freq: &Explanation, doc_len: f64) -> Explanation {
@@ -235,7 +235,7 @@ pub trait SimilarityBase: Similarity + std::fmt::Display {
 /// Builds the scorer for a [`SimilarityBase`] descendant.
 ///
 /// This is the body of `SimilarityBase.scorer`
-/// (`SimilarityBase.java:64-77`), which Java declares `final`. One
+/// (`SimilarityBase.java:55-68`), which Java declares `final`. One
 /// `BasicSimScorer` is built per term; a single term returns its scorer
 /// directly, and several terms are combined with the scorer of
 /// [`MultiSimilarity`](super::MultiSimilarity), which sums them.
@@ -302,7 +302,7 @@ where
 /// Delegates scoring and explaining to the enclosing [`SimilarityBase`].
 ///
 /// Equivalent to `SimilarityBase.BasicSimScorer`
-/// (`SimilarityBase.java:174-190`), which Java declares as a non-static inner
+/// (`SimilarityBase.java:176-196`), which Java declares as a non-static inner
 /// class so that it can reach `SimilarityBase.this`; the borrow here plays the
 /// same role.
 pub struct BasicSimScorer<'a, S: SimilarityBase + ?Sized> {
@@ -311,7 +311,7 @@ pub struct BasicSimScorer<'a, S: SimilarityBase + ?Sized> {
 }
 
 impl<S: SimilarityBase + ?Sized> BasicSimScorer<'_, S> {
-    /// `stats`, package-private in Java (`SimilarityBase.java:175`).
+    /// `stats`, package-private in Java (`SimilarityBase.java:177`).
     pub fn stats(&self) -> &S::Stats {
         &self.stats
     }
@@ -322,7 +322,7 @@ impl<S: SimilarityBase + ?Sized> BasicSimScorer<'_, S> {
 /// Java tests in `org.apache.lucene.search.similarities` cast the result of
 /// a one-term `SimilarityBase.scorer` call to `BasicSimScorer` to read its
 /// `stats`; a non-`'static` `dyn SimScorer` cannot be downcast, so this
-/// returns the same scorer unboxed (`SimilarityBase.java:68-71`).
+/// returns the same scorer unboxed (`SimilarityBase.java:55-64`).
 pub fn basic_sim_scorer<'a, S>(
     sim: &'a S,
     boost: f32,

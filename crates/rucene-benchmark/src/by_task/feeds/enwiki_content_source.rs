@@ -285,7 +285,7 @@ impl DefaultHandler for Parser {
                             .as_deref()
                             .ok_or_else(LuceneError::null_pointer)?
                             .replace('\t', " ");
-                        tmp_tuple[BODY] = body.replace(['\t', '\n'], " ");
+                        tmp_tuple[BODY] = jdk::replace_ascii(body, *b"\t\n", b' ');
                         tmp_tuple[ID] = self.id.clone().unwrap_or_else(|| "null".to_string());
                         let mut hand_off = jdk::lock(&self.shared.hand_off);
                         while hand_off.tuple.is_some() && !hand_off.stopped {
@@ -364,9 +364,9 @@ impl DefaultHandler for Parser {
 /// properties:
 ///
 /// * keep.image.only.docs=false|true (default **true**).
-/// * docs.file=<path to the file>
+/// * `docs.file=<path to the file>`
 ///
-/// The XML is parsed by [`SaxParser`](crate::jdk::sax::SaxParser), which
+/// The XML is parsed by [`SaxParser`], which
 /// streams the dump as the JDK's SAX parser does; its differences from the
 /// JDK's parser are declared there.
 pub struct EnwikiContentSource {

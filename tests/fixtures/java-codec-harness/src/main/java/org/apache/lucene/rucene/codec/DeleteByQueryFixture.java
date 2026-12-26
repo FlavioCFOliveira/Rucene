@@ -47,7 +47,7 @@ import org.apache.lucene.util.Bits;
 /**
  * Reference tool for delete-by-query: it runs a scripted sequence of additions
  * and {@link IndexWriter#deleteDocuments(org.apache.lucene.search.Query...)}
- * calls with a real Apache Lucene Core 10.5.0 {@link IndexWriter} and reports
+ * calls with a real Apache Lucene Core 10.6.1 {@link IndexWriter} and reports
  * which documents survived, which files the directory holds, and what each
  * segment records about its deletions.
  *

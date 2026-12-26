@@ -12,7 +12,7 @@ use super::int_to_int_function::IntToIntFunction;
 /// extends `KnnCollector.Decorator`; Rust has no implementation inheritance, so the
 /// decorator's delegation is written out. Java's decorator holds the collector it
 /// wraps; this one borrows it for the search it serves, which is the only use
-/// Lucene makes of it (`Lucene99HnswVectorsReader.java:340-342`).
+/// Lucene makes of it (`Lucene99HnswVectorsReader.java:350-352`).
 pub struct OrdinalTranslatedKnnCollector<'a> {
     collector: &'a mut dyn KnnCollector,
     vector_ordinal_to_doc_id: Box<dyn IntToIntFunction + Send + 'a>,

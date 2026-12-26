@@ -167,14 +167,16 @@ impl UniformSplitTermsReader {
     ) -> Result<Self> {
         let mut block_input: Option<Box<dyn IndexInput>> = None;
         let mut dictionary_input: Option<Box<dyn IndexInput>> = None;
-        let opened = Self::open(
-            postings_reader.as_mut(),
-            state,
-            block_decoder.as_deref(),
-            &parameters,
-            &mut block_input,
-            &mut dictionary_input,
-        );
+        let opened = IOUtils::try_block(|| {
+            Self::open(
+                postings_reader.as_mut(),
+                state,
+                block_decoder.as_deref(),
+                &parameters,
+                &mut block_input,
+                &mut dictionary_input,
+            )
+        });
         let (version, field_metadata_collection) = match opened {
             Ok(v) => v,
             Err(e) => {
@@ -185,11 +187,9 @@ impl UniformSplitTermsReader {
                     dictionary_input
                         .as_mut()
                         .and_then(|i| IOUtils::closeable(move || i.close())),
+                    IOUtils::closeable(|| postings_reader.close()),
                 ])?;
-                IOUtils::close_while_handling_exception([IOUtils::closeable(|| {
-                    postings_reader.close()
-                })])?;
-                return Err(e);
+                return Err(e.rethrow());
             }
         };
         let (Some(block_input), Some(dictionary_input)) = (block_input, dictionary_input) else {
@@ -208,31 +208,33 @@ impl UniformSplitTermsReader {
             sorted_field_names: Vec::new(),
             fields_cleared: Arc::new(AtomicBool::new(false)),
         };
-        let filled = if parameters.shared_terms {
-            st_uniform_split_terms_reader::fill_field_map(
-                &mut reader,
-                &postings_reader,
-                state,
-                block_decoder.as_ref(),
-                dictionary_on_heap,
-                &dictionary_input,
-                &block_input,
-                field_metadata_collection,
-                state.field_infos,
-            )
-        } else {
-            reader.fill_field_map(
-                &postings_reader,
-                block_decoder.as_ref(),
-                dictionary_on_heap,
-                &dictionary_input,
-                &block_input,
-                field_metadata_collection,
-            )
-        };
+        let filled = IOUtils::try_block(|| {
+            if parameters.shared_terms {
+                st_uniform_split_terms_reader::fill_field_map(
+                    &mut reader,
+                    &postings_reader,
+                    state,
+                    block_decoder.as_ref(),
+                    dictionary_on_heap,
+                    &dictionary_input,
+                    &block_input,
+                    field_metadata_collection,
+                    state.field_infos,
+                )
+            } else {
+                reader.fill_field_map(
+                    &postings_reader,
+                    block_decoder.as_ref(),
+                    dictionary_on_heap,
+                    &dictionary_input,
+                    &block_input,
+                    field_metadata_collection,
+                )
+            }
+        });
         if let Err(e) = filled {
-            let _ = reader.close_inputs_while_handling_exception();
-            return Err(e);
+            reader.close_inputs_while_handling_exception()?;
+            return Err(e.rethrow());
         }
 
         let mut field_names: Vec<String> = reader.field_to_terms_map.keys().cloned().collect();

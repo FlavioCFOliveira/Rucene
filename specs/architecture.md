@@ -1,11 +1,11 @@
 # Rucene — Architecture Specification
 
 **Spec ID:** ARCH  
-**Scope:** Rust crate structure, public API design, async model, core abstractions, and error handling.
+**Scope:** Rust crate structure, public API design, threading model, core abstractions, and error handling.
 
 ## 1. Crate structure
 
-Rucene is a **single Cargo crate** (`rucene`). Modules inside `src/` mirror Lucene Core's Java package names:
+Lucene Core is **one Cargo crate** (`rucene`), the root of a workspace. The other Lucene modules and the third-party libraries they need are separate crates in `crates/`, listed in [`README.md`](../README.md). Modules inside `src/` mirror Lucene Core's Java package names:
 
 | Java package | Rust module | Cargo feature |
 |--------------|-------------|---------------|
@@ -17,7 +17,7 @@ Rucene is a **single Cargo crate** (`rucene`). Modules inside `src/` mirror Luce
 | `org.apache.lucene.index` | `rucene::index` | `index` |
 | `org.apache.lucene.search` | `rucene::search` | `search` |
 
-The default feature set enables all modules. Downstream users can opt out of higher-level modules if they only need lower-level building blocks.
+Every module is always compiled: the per-module features are declared in `Cargo.toml` but gate no code. The default features are `std` and `mmap`.
 
 ## 2. Public API design
 
@@ -25,13 +25,13 @@ The default feature set enables all modules. Downstream users can opt out of hig
 - **Organization:** Keep the same package/module hierarchy to make side-by-side comparison easy.
 - **Idioms:** Use Rust `Result`, `Option`, iterators, and builders where they improve ergonomics without obscuring the Lucene equivalent.
 
-## 3. Async model
+## 3. Threading model
 
-- The **public API is fully async** and built on `tokio`.
-- CPU-bound work inside `IndexSearcher` is kept on `tokio` tasks; if profiling shows contention, a dedicated blocking pool may be introduced later behind the same async API.
-- `Directory` I/O is async at the public API layer, even when the underlying OS calls are synchronous.
-- Backpressure is modeled explicitly through bounded channels, semaphores, or configurable in-flight operation caps.
-- Cancellation completes the current atomic unit (e.g., a single document add, a single segment read) before returning, leaving the index in a recoverable state.
+- The **public API is synchronous**, as Lucene's is: calls block the calling thread, and those that can fail return `Result`. The crate has no async runtime.
+- `IndexSearcher` searches on the calling thread. When the caller provides an `Executor` (`IndexSearcher::with_executor`), `TaskExecutor` runs the slices on that executor and on the calling thread.
+- `Directory` I/O is synchronous.
+- Backpressure is Lucene's: `DocumentsWriterStallControl` stalls indexing threads while flushes fall behind, and `ConcurrentMergeScheduler` stalls them while merges do.
+- A running merge stops when it is aborted (`OneMerge::check_aborted`), and a search stops, with partial results, once the `QueryTimeout` set on its searcher (`IndexSearcher::set_timeout`) expires.
 
 ## 4. Core abstractions
 
@@ -47,23 +47,23 @@ Core Lucene abstractions are modeled as **generic traits with associated types**
 
 ## 5. Error handling
 
-All recoverable errors are returned as `Result<T, LuceneError>`:
+All recoverable errors are returned as `Result<T, LuceneError>`. `LuceneError::kind` gives the `LuceneErrorKind`, among them:
 
-- `LuceneError::Io` wraps `std::io::Error`.
-- `LuceneError::CorruptIndex` maps Java `CorruptIndexException`.
-- `LuceneError::IndexFormatNotSupported` maps unsupported format exceptions.
-- `LuceneError::IllegalArgument` / `LuceneError::IllegalState` map the Java equivalents.
-- `LuceneError::ResourceLimit` captures security/resource-boundary violations.
-- `LuceneError::Cancelled` signals async cancellation.
+- `LuceneErrorKind::Io` wraps `std::io::Error`.
+- `LuceneErrorKind::CorruptIndex` maps Java `CorruptIndexException`.
+- `LuceneErrorKind::IndexFormatNotSupported` maps unsupported format exceptions.
+- `LuceneErrorKind::IllegalArgument` / `LuceneErrorKind::IllegalState` map the Java equivalents.
+- `LuceneErrorKind::ResourceLimit` captures security/resource-boundary violations.
+- `LuceneErrorKind::Cancelled` stands for a cancelled operation; no library code returns it.
 
 `panic!` is not used for error reporting in library code.
 
 ## 6. Concurrency model
 
 - `IndexWriter` allows multiple concurrent document operations coordinated internally, matching Java Lucene semantics.
-- `Directory` implementations use asynchronous locking primitives (`tokio::sync`) because the public API is async.
+- Shared state is protected by the locks, condition variables, and atomics of `std::sync`, where Lucene uses monitors, locks, and `volatile` fields.
 - The multi-reader/single-writer invariant is enforced by `IndexWriter` and `Directory` together.
-- Segment merges run as background `tokio` tasks and are cancellable when backpressure rises.
+- `ConcurrentMergeScheduler` runs segment merges on background OS threads.
 - Lucene's per-thread buffers and contexts are modeled with OS thread-local storage.
 
 ## 7. Memory management

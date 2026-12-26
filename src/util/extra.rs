@@ -42,6 +42,21 @@ pub trait LongValues {
     /// Equivalent to `org.apache.lucene.util.LongValues#get`.
     fn get(&self, index: i64) -> i64;
 
+    /// Writes the values of `[start, start + values.len())` to `values`.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `PanamaDocValuesRangeSupport.rangeIntoBitSet` that loads its scratch
+    /// buffer with one [`get`](Self::get) per lane, which HotSpot inlines. As a
+    /// method of the trait the loop is compiled once per implementation, with
+    /// a direct call of its `get`, and only the batch is dispatched. None
+    /// should override it with other values.
+    #[doc(hidden)]
+    fn fill(&self, start: i64, values: &mut [i64]) {
+        for (index, value) in (start..).zip(values) {
+            *value = self.get(index);
+        }
+    }
+
     /// Answers `instanceof` and the identity of the shared `LongValues.ZEROES`
     /// and `LongValues.IDENTITY` instances: the default `None`, overridden by
     /// [`ZeroesLongValues`] and [`IdentityLongValues`], which stand for those
@@ -1225,8 +1240,16 @@ impl Version {
     pub const LUCENE_10_4_0: Version = Version::new_const(10, 4, 0, 0);
     /// Lucene 10.5.0.
     pub const LUCENE_10_5_0: Version = Version::new_const(10, 5, 0, 0);
+    /// Lucene 10.5.1.
+    pub const LUCENE_10_5_1: Version = Version::new_const(10, 5, 1, 0);
+    /// Lucene 10.5.2.
+    pub const LUCENE_10_5_2: Version = Version::new_const(10, 5, 2, 0);
+    /// Lucene 10.6.0.
+    pub const LUCENE_10_6_0: Version = Version::new_const(10, 6, 0, 0);
+    /// Lucene 10.6.1.
+    pub const LUCENE_10_6_1: Version = Version::new_const(10, 6, 1, 0);
     /// Latest supported version.
-    pub const LATEST: Version = Version::LUCENE_10_5_0;
+    pub const LATEST: Version = Version::LUCENE_10_6_1;
     /// Constant for backwards compatibility.
     pub const LUCENE_CURRENT: Version = Version::LATEST;
     /// Minimal supported major version of an index.
@@ -1247,7 +1270,7 @@ impl Version {
     }
 
     /// Equivalent to the private constructor `Version(int, int, int, int)`
-    /// (`Version.java:451-484`), with its range checks in Java's order.
+    /// (`Version.java:477-509`), with its range checks in Java's order.
     ///
     /// # Errors
     ///
@@ -1325,7 +1348,7 @@ impl Version {
 
     /// Parses a dot-separated version of the form `major.minor.bugfix.prerelease`.
     ///
-    /// Equivalent to `Version.parse(String)` (`Version.java:288-384`): the
+    /// Equivalent to `Version.parse(String)` (`Version.java:313-409`): the
     /// parts are split with a [`StrictStringTokenizer`] on `'.'` and read as
     /// `int`s, then the constructor checks their ranges. The bugfix and
     /// prerelease components are optional, and the parsed version does not need
@@ -1387,7 +1410,7 @@ impl Version {
     /// Parses a version number leniently, accepting constant names such as
     /// `LATEST`, `LUCENE_CURRENT`, `LUCENE_X_Y`, `LUCENE_X_Y_Z`, or `LUCENE_XY`.
     ///
-    /// Equivalent to `Version.parseLeniently(String)` (`Version.java:393-420`):
+    /// Equivalent to `Version.parseLeniently(String)` (`Version.java:418-445`):
     /// the input is upper-cased, the three `LUCENE_` spellings are rewritten to
     /// `major.minor.bugfix` in Java's order, and whatever results — a plain
     /// `8.11.0` included — goes to [`parse`](Self::parse).
@@ -1418,7 +1441,7 @@ impl Version {
         }
     }
 
-    /// The three `replaceFirst` calls of `parseLeniently` (`Version.java:401-405`):
+    /// The three `replaceFirst` calls of `parseLeniently` (`Version.java:426-430`):
     /// `^LUCENE_(\d+)_(\d+)_(\d+)$` to `$1.$2.$3`, then `^LUCENE_(\d+)_(\d+)$`
     /// to `$1.$2.0`, then `^LUCENE_(\d)(\d)$` to `$1.$2.0`. A later pattern
     /// can only match an input the earlier ones left alone, so the first match
@@ -1443,7 +1466,7 @@ impl Version {
 
     /// Creates a version from raw numeric components.
     ///
-    /// Equivalent to `Version.fromBits(int, int, int)` (`Version.java:427-429`):
+    /// Equivalent to `Version.fromBits(int, int, int)` (`Version.java:452-454`):
     /// the components are Java `int`s, checked by the constructor.
     ///
     /// # Errors
@@ -1997,9 +2020,21 @@ mod tests {
 
     #[test]
     fn version_constants_and_parse() {
-        assert_eq!(Version::LATEST, Version::LUCENE_10_5_0);
+        assert_eq!(Version::LATEST, Version::LUCENE_10_6_1);
+        assert_eq!(Version::LATEST.to_string(), "10.6.1");
+        assert_eq!(Version::LUCENE_CURRENT, Version::LATEST);
+        assert_eq!(Version::MIN_SUPPORTED_MAJOR, 9);
+        for (text, constant) in [
+            ("10.5.0", Version::LUCENE_10_5_0),
+            ("10.5.1", Version::LUCENE_10_5_1),
+            ("10.5.2", Version::LUCENE_10_5_2),
+            ("10.6.0", Version::LUCENE_10_6_0),
+            ("10.6.1", Version::LUCENE_10_6_1),
+        ] {
+            assert_eq!(Version::parse(text).unwrap(), constant, "{text}");
+            assert_eq!(constant.to_string(), text);
+        }
         let v = Version::parse("10.5.0").unwrap();
-        assert_eq!(v, Version::LUCENE_10_5_0);
         assert!(v.on_or_after(&Version::LUCENE_9_0_0));
         assert!(!Version::LUCENE_9_0_0.on_or_after(&v));
 
@@ -2020,8 +2055,8 @@ mod tests {
             ("LUCENE_8_11", "8.11.0"),
             ("lucene_9_5_1", "9.5.1"),
             ("LUCENE_99", "9.9.0"),
-            ("LUCENE_CURRENT", "10.5.0"),
-            ("latest", "10.5.0"),
+            ("LUCENE_CURRENT", "10.6.1"),
+            ("latest", "10.6.1"),
         ] {
             assert_eq!(
                 Version::parse_leniently(input).unwrap().to_string(),

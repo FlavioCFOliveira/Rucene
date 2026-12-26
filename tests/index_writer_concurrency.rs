@@ -1,6 +1,6 @@
 //! `IndexWriter` under concurrent indexing, commits, merges and NRT reopens.
 //!
-//! Pins two writer defects against Apache Lucene Core 10.5.0:
+//! Pins two writer defects against Apache Lucene Core 10.6.1:
 //!
 //! * **rmp #233.** `maybe_merge_with` held the writer's state lock while
 //!   `TieredMergePolicy::find_merges` called back into
@@ -13,23 +13,23 @@
 //!   * the merge asked `MergePolicy::use_compound_file` about a snapshot of
 //!     the segments taken *after* releasing the writer's lock, so the policy
 //!     sized segments a concurrent merge had already deleted; Java asks under
-//!     the lock (`IndexWriter.java:5465-5467`, `:3594-3597`);
+//!     the lock (`IndexWriter.java:5811-5813`, `:3650-3653`);
 //!   * the commit held no reference on the files of the `SegmentInfos` it was
 //!     committing, so a merge completing between `prepare_commit` and `commit`
-//!     deleted them; Java takes `filesToCommit` (`IndexWriter.java:3842-3847`,
-//!     `:4270`). A deterministic test pins this one.
+//!     deleted them; Java takes `filesToCommit` (`IndexWriter.java:3952`,
+//!     `:4333`). A deterministic test pins this one.
 //! * **Lost deletes and lost documents under concurrent merges** (defect B of
 //!   the #234 audit), for three reasons, each a departure from
 //!   `IndexWriter.java`:
 //!   * `mergeInit` did not wait for the packets older than its segments
-//!     (`bufferedUpdatesStream.waitApplyForMerge`, `:5035-5037`), so a packet
+//!     (`bufferedUpdatesStream.waitApplyForMerge`, `:5377-5379`), so a packet
 //!     applied after the merge reached the merged segment — whose
 //!     buffered-deletes generation is the smallest of its sources' — and
 //!     deleted documents it never saw;
 //!   * a packet did not retry against a merge that committed while it was
-//!     being resolved (`forceApply`, `:6320-6461`), and `commitMerge` did not
+//!     being resolved (`forceApply`, `:6666-6807`), and `commitMerge` did not
 //!     carry over deletes, advance `mergeFinishedGen` and replace the segments
-//!     under one hold of the lock (`:4669-4806`), so a delete resolved against
+//!     under one hold of the lock (`:5011-5148`), so a delete resolved against
 //!     a source segment in between was lost;
 //!   * the merge readers were closed and the checkpoint taken after releasing
 //!     the lock, so a packet resolving meanwhile referenced and released the
@@ -222,8 +222,8 @@ fn concurrent_updates_commits_merges_and_nrt_reopens_finish_with_an_index_sort()
 /// delete the files of the segments the pending commit names.
 ///
 /// `IndexWriter.prepareCommitInternal` takes a reference on
-/// `toCommit.files(false)` (`IndexWriter.java:3842-3847`) and `finishCommit`
-/// releases it only once `segments_N` is written (`IndexWriter.java:4270`).
+/// `toCommit.files(false)` (`IndexWriter.java:3898`) and `finishCommit`
+/// releases it only once `segments_N` is written (`IndexWriter.java:4333`).
 /// Without that reference the merge's checkpoint deleted the flushed segments
 /// it merged away, and the commit then recorded segments whose files were
 /// gone.
@@ -329,7 +329,7 @@ impl MergePolicy for LockProbePolicy {
 ///
 /// `IndexWriter.mergeMiddle` calls `mergePolicy.useCompoundFile(segmentInfos,
 /// merge.info, this)` inside `synchronized (this) { // Guard segmentInfos`
-/// (`IndexWriter.java:5465-5467`): the policy sizes every live segment, and
+/// (`IndexWriter.java:5811-5813`): the policy sizes every live segment, and
 /// only the lock keeps a concurrent merge from deleting one of them in the
 /// meantime. Asked about a snapshot after releasing the lock, the policy read
 /// the files of segments already merged away ("file not found", rmp #234).
@@ -435,7 +435,7 @@ impl Directory for SyncRecordingDirectory {
 /// `segments_N`.
 ///
 /// `IndexWriter.startCommit` calls `directory.sync(toSync.files(false))`
-/// (`IndexWriter.java:5774`): without it a crash after the commit could leave a
+/// (`IndexWriter.java:6120`): without it a crash after the commit could leave a
 /// `segments_N` naming files that never reached stable storage.
 #[test]
 fn a_commit_syncs_every_file_of_its_segments() {
@@ -466,7 +466,7 @@ fn a_commit_syncs_every_file_of_its_segments() {
 /// Two threads committing at once never interleave their commits.
 ///
 /// `IndexWriter.commitInternal` runs under `commitLock`
-/// (`IndexWriter.java:4224`); without it, one thread's `finishCommit` could
+/// (`IndexWriter.java:4287`); without it, one thread's `finishCommit` could
 /// finish, or find missing, the commit the other prepared.
 #[test]
 fn concurrent_commits_are_serialised() {

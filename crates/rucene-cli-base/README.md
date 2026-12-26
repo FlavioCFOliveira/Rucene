@@ -1,7 +1,7 @@
 # rucene-cli-base
 
 A second command-line example of the [`rucene`](../../README.md) crate, a Rust
-port of Apache Lucene Core 10.5.0, over a European Portuguese dataset: the
+port of Apache Lucene Core 10.6.1, over a European Portuguese dataset: the
 public procurement records of **Portal BASE** (IMPIC), published as open data
 on dados.gov.pt. The `rucene-base` binary manages **one Lucene index per
 entity** of the dataset, each with its own command, and searches them
@@ -233,7 +233,7 @@ In Java this is a `CustomAnalyzer` with tokenizer `standard` and filters
 `portuguese_stop.txt`), three `patternReplace` (`replace=first`),
 `portugueseLightStem` and `asciiFolding`; the module documentation of
 `src/analysis.rs` gives the exact builder calls, and the portability test
-`tests/analysis_oracle_pt.rs` proves the equality against Lucene 10.5.0 (see
+`tests/analysis_oracle_pt.rs` proves the equality against Lucene 10.6.1 (see
 [Tests](#tests)).
 
 * **Folding comes first.** Spellings that differ only in diacritics become
@@ -592,7 +592,7 @@ the layout under one root (`tests/layout.rs`), the binary's exit codes
 with plain string operations, never from the crate's analyzer or index. Each
 test uses its own directory, so the tests run in parallel.
 
-**Portability test** (`tests/analysis_oracle_pt.rs`): Lucene 10.5.0 builds the
+**Portability test** (`tests/analysis_oracle_pt.rs`): Lucene 10.6.1 builds the
 `CustomAnalyzer` above (its stop file derived by Lucene from
 `PortugueseAnalyzer.getDefaultStopSet()`, `tests/oracle/PortugueseStopFolded.java`)
 and the test compares its token streams with `PortugueseFoldingAnalyzer`'s,
@@ -600,7 +600,7 @@ token by token (terms, positions, offsets, types, keyword flags), over the
 spelling groups above, every stop word, accented and upper-case pt-PT
 samples, every fixture text and seeded random input. It reuses the
 Java-oracle harness of `rucene-analysis-common` and needs a JDK (`java` on the
-path) and the Lucene 10.5.0 jars `lucene-core` and `lucene-analysis-common` in
+path) and the Lucene 10.6.1 jars `lucene-core` and `lucene-analysis-common` in
 the local Maven repository (`~/.m2/repository/org/apache/lucene/`).
 
 **Question set** ([`perguntas-portal-base.md`](perguntas-portal-base.md)): 100 pt-PT

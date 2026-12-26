@@ -49,7 +49,7 @@ import org.apache.lucene.store.FSDirectory;
 
 /**
  * Reference tool for the vector merge: two segments of vector documents are
- * written with a real Apache Lucene Core 10.5.0 {@link IndexWriter}, optionally
+ * written with a real Apache Lucene Core 10.6.1 {@link IndexWriter}, optionally
  * some documents are deleted, and the two are force-merged into one. The tool
  * prints the merged segment's name and id and every byte of its vector files.
  *

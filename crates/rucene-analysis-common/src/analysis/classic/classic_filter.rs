@@ -41,7 +41,7 @@ fn acronym_type() -> &'static str {
 /// Java's `type == CONSTANT`: whether `type_value` is the very string
 /// `constant`, compared by reference as Java compares `String`s with `==`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java interns every string literal, so a
+/// **Divergence from Lucene 10.6.1.** Java interns every string literal, so a
 /// type set from any `"<APOSTROPHE>"` literal of any class is the same object
 /// as `ClassicTokenizer.TOKEN_TYPES[APOSTROPHE]`; Rust does not intern, so only
 /// a type set from the element of [`TOKEN_TYPES`] itself (as `ClassicTokenizer`

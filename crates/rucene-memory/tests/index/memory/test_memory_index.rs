@@ -1010,11 +1010,11 @@ fn test_knn_float_vector_only_one_vector_allowed(_f: &mut MemoryIndexTest) -> Re
     let mut doc = Document::new();
     doc.add(KnnFloatVectorField::with_euclidean(
         "knnFloatA",
-        &[1.0, 2.0],
+        [1.0, 2.0],
     )?);
     doc.add(KnnFloatVectorField::with_euclidean(
         "knnFloatA",
-        &[3.0, 4.0],
+        [3.0, 4.0],
     )?);
     expect_throws("java.lang.IllegalArgumentException", || {
         MemoryIndex::from_document(fields(&doc), Some(&StandardAnalyzer::new()))
@@ -1024,11 +1024,11 @@ fn test_knn_float_vector_only_one_vector_allowed(_f: &mut MemoryIndexTest) -> Re
 
 fn test_knn_float_vectors(_f: &mut MemoryIndexTest) -> Result<()> {
     let mut vectors: Vec<KnnFloatVectorField> = vec![
-        KnnFloatVectorField::with_euclidean("knnFloatA", &[1.0, 2.0])?,
-        KnnFloatVectorField::with_euclidean("knnFloatB", &[3.0, 4.0, 5.0, 6.0])?,
+        KnnFloatVectorField::with_euclidean("knnFloatA", [1.0, 2.0])?,
+        KnnFloatVectorField::with_euclidean("knnFloatB", [3.0, 4.0, 5.0, 6.0])?,
         KnnFloatVectorField::new(
             "knnFloatC",
-            &[7.0, 8.0, 9.0],
+            [7.0, 8.0, 9.0],
             VectorSimilarityFunction::DOT_PRODUCT,
         )?,
     ];
@@ -1068,8 +1068,8 @@ fn test_knn_float_vectors(_f: &mut MemoryIndexTest) -> Result<()> {
 
 fn test_knn_byte_vector_only_one_vector_allowed(_f: &mut MemoryIndexTest) -> Result<()> {
     let mut doc = Document::new();
-    doc.add(KnnByteVectorField::with_euclidean("knnByteA", &[1, 2])?);
-    doc.add(KnnByteVectorField::with_euclidean("knnByteA", &[3, 4])?);
+    doc.add(KnnByteVectorField::with_euclidean("knnByteA", [1, 2])?);
+    doc.add(KnnByteVectorField::with_euclidean("knnByteA", [3, 4])?);
     expect_throws("java.lang.IllegalArgumentException", || {
         MemoryIndex::from_document(fields(&doc), Some(&StandardAnalyzer::new()))
     });
@@ -1078,13 +1078,9 @@ fn test_knn_byte_vector_only_one_vector_allowed(_f: &mut MemoryIndexTest) -> Res
 
 fn test_knn_byte_vectors(_f: &mut MemoryIndexTest) -> Result<()> {
     let mut vectors: Vec<KnnByteVectorField> = vec![
-        KnnByteVectorField::with_euclidean("knnByteA", &[1, 2])?,
-        KnnByteVectorField::with_euclidean("knnByteB", &[3, 4, 5, 6])?,
-        KnnByteVectorField::new(
-            "knnByteC",
-            &[7, 8, 9],
-            VectorSimilarityFunction::DOT_PRODUCT,
-        )?,
+        KnnByteVectorField::with_euclidean("knnByteA", [1, 2])?,
+        KnnByteVectorField::with_euclidean("knnByteB", [3, 4, 5, 6])?,
+        KnnByteVectorField::new("knnByteC", [7, 8, 9], VectorSimilarityFunction::DOT_PRODUCT)?,
     ];
     shuffle(&mut vectors, &*random());
     let mut doc = Document::new();

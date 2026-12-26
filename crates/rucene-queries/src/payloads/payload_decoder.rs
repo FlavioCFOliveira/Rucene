@@ -30,7 +30,7 @@ use rucene::util::BytesRef;
 /// Equivalent to the functional interface
 /// `org.apache.lucene.queries.payloads.PayloadDecoder`.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java `PayloadDecoder` — a lambda, as
+/// **Divergence from Lucene 10.6.1.** A Java `PayloadDecoder` — a lambda, as
 /// [`FLOAT_DECODER`] is — inherits `Object.equals` and `Object.hashCode`, which
 /// [`PayloadScoreQuery`](crate::payloads::payload_score_query::PayloadScoreQuery)
 /// reads (`PayloadScoreQuery.java:136,141`). Rust has no object identity for a

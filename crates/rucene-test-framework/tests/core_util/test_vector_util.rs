@@ -21,7 +21,7 @@ use rucene_test_framework::util::java_exceptions::expect_throws;
 use rucene_test_framework::util::test_util::TestUtil;
 use rucene_test_framework::util::LuceneTestCase;
 
-use crate::core_support::{assert_equals, class, random, test};
+use crate::core_support::{assert_equals, assert_equals_msg, class, random, test};
 
 /// `TestVectorUtil`.
 pub fn class_def() -> Arc<Class> {
@@ -100,6 +100,11 @@ pub fn class_def() -> Arc<Class> {
                 test_basic_int4_bit_dot_product,
             ),
             test("testInt4BitDotProduct", test_int4_bit_dot_product),
+            test("testInt4Unpack", test_int4_unpack),
+            test(
+                "testInt4UnpackRejectsBadLength",
+                test_int4_unpack_rejects_bad_length,
+            ),
         ],
     )
 }
@@ -795,4 +800,34 @@ pub fn popcount(a: &[u8], a_offset: usize, b: &[u8], length: usize) -> i32 {
         }
     }
     res
+}
+
+/// The original scalar loop `VectorUtil.int4Unpack` replaced.
+pub fn scalar_int4_unpack(packed: &[u8]) -> Vec<u8> {
+    let high = packed.iter().map(|b| b >> 4);
+    let low = packed.iter().map(|b| b & 0x0F);
+    high.chain(low).collect()
+}
+
+fn test_int4_unpack() -> Result<()> {
+    // Cover lengths below, at, and above a vector register, plus odd lengths that force the
+    // scalar tail of the vectorized implementation to run.
+    for packed_len in [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 2048] {
+        let mut packed = vec![0u8; packed_len];
+        random().next_bytes(&mut packed);
+        let mut actual = vec![0u8; packed_len * 2];
+        VectorUtil::int4_unpack(&packed, &mut actual)?;
+        let message = format!("packedLen={packed_len}");
+        assert_equals_msg(Some(&message), &scalar_int4_unpack(&packed), &actual);
+        // every output nibble must be in [0,15]
+        Assert::assert_true_msg(&message, actual.iter().all(|&b| b <= 15));
+    }
+    Ok(())
+}
+
+fn test_int4_unpack_rejects_bad_length() -> Result<()> {
+    expect_throws("java.lang.IllegalArgumentException", || {
+        VectorUtil::int4_unpack(&[0; 4], &mut [0; 7])
+    });
+    Ok(())
 }

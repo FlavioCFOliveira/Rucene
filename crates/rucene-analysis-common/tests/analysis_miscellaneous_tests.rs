@@ -16,7 +16,7 @@
  */
 
 //! Port of the `org.apache.lucene.analysis.miscellaneous` test classes of
-//! Lucene 10.5.0 `lucene/analysis/common/src/test` that rmp task #450
+//! Lucene 10.6.1 `lucene/analysis/common/src/test` that rmp task #450
 //! lists, each run as a suite by the ported runner.
 //!
 //! `TestFixBrokenOffsetsFilter` is `@Deprecated` and exercises the
@@ -384,7 +384,8 @@ fn aff_test_multi_term_analysis() -> Result<()> {
     use rucene::analysis::factories::TokenFilterFactory;
     use rucene_analysis_common::analysis::miscellaneous::ascii_folding_filter_factory::ASCIIFoldingFilterFactory;
 
-    let factory = ASCIIFoldingFilterFactory::new(&mut std::collections::HashMap::new())?;
+    let factory =
+        ASCIIFoldingFilterFactory::new(&mut rucene::util::java_collections::JavaHashMap::new())?;
     let stream = canned(vec![tok("Été", 0, 3)]);
     let mut stream = factory.create(stream)?;
     B::assert_token_stream_contents(&mut *stream, &["Ete"])?;

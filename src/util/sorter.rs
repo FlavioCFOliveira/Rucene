@@ -1,6 +1,6 @@
 //! Sorting algorithms ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`Sorter`] | `Sorter` |
 //! | [`InPlaceMergeSorter`] | `InPlaceMergeSorter` |
@@ -932,7 +932,7 @@ where
 ///
 /// Port of `org.apache.lucene.util.ArrayIntroSorter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java stores the pivot as a reference to
+/// **Divergence from Lucene 10.6.1.** Java stores the pivot as a reference to
 /// the array element (`T pivot`). Rust cannot hold a borrow into the slice
 /// while the slice is being permuted, so the pivot is a clone; hence the
 /// `T: Clone` bound, which Java does not need.
@@ -1008,7 +1008,7 @@ where
 ///
 /// Port of `org.apache.lucene.util.ArrayTimSorter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's temporary storage is an
+/// **Divergence from Lucene 10.6.1.** Java's temporary storage is an
 /// `Object[]` holding references; this port holds `Option<T>` clones, mirroring
 /// the null-initialised Java array while satisfying Rust's ownership rules.
 /// Hence the `T: Clone` bound, which Java does not need.
@@ -1672,7 +1672,7 @@ pub trait StableMSBRadixSorterOps: MSBRadixSorterOps {
 /// Port of `StableMSBRadixSorter.reorder`. Implementors of
 /// [`StableMSBRadixSorterOps`] override `reorder` to call this.
 ///
-/// **Divergence from Lucene 10.5.0.** Java caches the untouched copy of
+/// **Divergence from Lucene 10.6.1.** Java caches the untouched copy of
 /// `startOffsets` in a `fixedStartOffsets` field so that repeated sorts reuse
 /// one allocation. This port keeps it on the stack: it is a fixed 257-element
 /// array, so no allocation happens either way, and the result is identical.
@@ -2012,7 +2012,7 @@ fn compare_unsigned(a: &[u8], b: &[u8]) -> i32 {
 /// Port of the abstract `get`/`swap` of
 /// `org.apache.lucene.util.StringSorter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's signature is
+/// **Divergence from Lucene 10.6.1.** Java's signature is
 /// `get(BytesRefBuilder, BytesRef, int)`: the caller supplies scratch that the
 /// implementation fills, because a Java `BytesRef` is a view over a shared
 /// `byte[]`. Rucene's [`BytesRef`] owns its buffer (see

@@ -28,7 +28,7 @@ pub trait StoredFieldsFormat: Send + Sync + fmt::Debug {
     /// Returns a [`StoredFieldsReader`] to load stored fields.
     fn fields_reader(
         &self,
-        directory: &dyn Directory,
+        directory: &Arc<dyn Directory>,
         segment_info: &SegmentInfo,
         field_infos: &FieldInfos,
         context: &dyn IOContext,
@@ -40,7 +40,7 @@ pub trait StoredFieldsFormat: Send + Sync + fmt::Debug {
     /// `Directory` reference, the writer may create, read back and delete
     /// files after this call returns — the fields index streams to temporary
     /// files it only turns into the `.fdx`/`.tvx` at `finish`
-    /// (`FieldsIndexWriter.java:83-87, 105-181`).
+    /// (`FieldsIndexWriter.java:83-87, 106-181`).
     fn fields_writer(
         &self,
         directory: &std::sync::Arc<dyn Directory>,
@@ -81,6 +81,19 @@ pub trait StoredFieldsReader: Send + Sync + fmt::Debug {
         self.clone_reader()
     }
 
+    /// Optional: releases what [`get_merge_instance`](Self::get_merge_instance)
+    /// set up, once the merge is over. Whatever is not released here is
+    /// released by [`close`](Self::close). The default implementation is empty.
+    ///
+    /// Equivalent to `StoredFieldsReader.finishMerge()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of releasing the merge's resources.
+    fn finish_merge(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Optional hint that the given document will be read in the near future.
     fn prefetch(&self, _doc_id: i32) -> Result<()> {
         Ok(())
@@ -92,7 +105,7 @@ pub trait StoredFieldsReader: Send + Sync + fmt::Debug {
     ///
     /// Divergence: Lucene writes `candidate instanceof
     /// Lucene90CompressingStoredFieldsReader`
-    /// (`Lucene90CompressingStoredFieldsWriter.java:681-689`). Rust has no
+    /// (`Lucene90CompressingStoredFieldsWriter.java:684-692`). Rust has no
     /// `instanceof` over a trait object, so the concrete type is reached
     /// through `Any`. The default answers `None`, which reads as "not a type
     /// anybody can bulk-merge from" and lands the caller on the same
@@ -177,9 +190,9 @@ pub trait StoredFieldsWriter: Accountable + Send + fmt::Debug {
         // zeroed allocation (`vec![0; n]`) whose pages stay untouched until
         // written, as the JVM's zeroed heap arrays are, rather than a fill of
         // every element.
-        Vec::<u8>::new().try_reserve_exact(length).map_err(|_| {
-            crate::error::LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space")
-        })?;
+        Vec::<u8>::new()
+            .try_reserve_exact(length)
+            .map_err(|_| crate::error::LuceneError::jvm_out_of_memory("Java heap space"))?;
         let mut bytes = vec![0u8; length];
         value.data_input().read_bytes(Some(&mut bytes), 0, length)?;
         self.write_field_bytes(info, &bytes)
@@ -342,7 +355,7 @@ impl StoredFieldsWriter for EmptyStoredFieldsWriter {
 ///
 /// Shared with the codecs whose own `merge` keeps the visitor route for some
 /// segments, as `Lucene90CompressingStoredFieldsWriter#merge` does
-/// (`Lucene90CompressingStoredFieldsWriter.java:613-615`).
+/// (`Lucene90CompressingStoredFieldsWriter.java:616-618`).
 pub(crate) fn merge_visitor_remapper(
     merge_state: &MergeState,
     reader_index: usize,

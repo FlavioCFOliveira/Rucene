@@ -1,5 +1,5 @@
 //! Doc-values, range-field and feature queries and selector sorts against
-//! Apache Lucene Core 10.5.0 (rmp task #409).
+//! Apache Lucene Core 10.6.1 (rmp task #409).
 //!
 //! The corpora are defined by the same formulas here and in
 //! `DvRangeFeatureFixture.java`. Under each root, `main` holds the main corpus
@@ -21,7 +21,7 @@
 //!   `IntPoint`/`LongPoint.newSetQuery`, the four relations of every range
 //!   field, `InetAddressPoint` exact/prefix/range/set queries, the
 //!   `FeatureField` saturation (explicit and automatic pivot), log, sigmoid
-//!   and linear queries, `LongField.newDistanceFeatureQuery` (Lucene 10.5.0
+//!   and linear queries, `LongField.newDistanceFeatureQuery` (Lucene 10.6.1
 //!   has no `LongPoint.newDistanceFeatureQuery`), the `SortedNumericSortField`
 //!   sorts (LONG/INT/FLOAT/DOUBLE, MIN/MAX, both orders, missing first and
 //!   last) and `SortedSetSortField` sorts (MIN/MAX/MIDDLE_MIN/MIDDLE_MAX, both
@@ -237,7 +237,7 @@ fn doc(i: i32, perturbed: bool) -> Document {
         d.add(
             KnnFloatVectorField::new(
                 "vec",
-                &[(i % 10) as f32, (i % 7) as f32 + 1.0],
+                [(i % 10) as f32, (i % 7) as f32 + 1.0],
                 VectorSimilarityFunction::EUCLIDEAN,
             )
             .unwrap(),
@@ -783,15 +783,7 @@ fn query_report(root: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `DvRangeFeatureFixture <mode> <root>`: `(success, stdout, stderr)`.

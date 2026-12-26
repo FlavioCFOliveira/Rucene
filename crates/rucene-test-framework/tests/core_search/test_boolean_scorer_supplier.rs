@@ -1,7 +1,7 @@
 //! Port of
 //! `lucene/core/src/test/org/apache/lucene/search/TestBooleanScorerSupplier.java`.
 //!
-//! **Divergence from Lucene 10.5.0.** Java fills one
+//! **Divergence from Lucene 10.6.1.** Java fills one
 //! `Map<Occur, Collection<ScorerSupplier>>` and hands it to several
 //! `BooleanScorerSupplier`s, which share the clause suppliers. Rucene's
 //! `BooleanScorerSupplier::new` takes ownership of its clauses
@@ -570,6 +570,10 @@ fn test_prohibited_lead_cost() -> Result<()> {
     subs.get(Occur::MUST_NOT)
         .push(FakeScorerSupplier::with_lead_cost(80, 42));
     bss(&subs, random_score_mode(), 0, 100)?.get(100)?; // triggers assertions as a side-effect
+    subs.get(Occur::MUST_NOT).clear();
+    // MUST_NOT clauses must use an unbounded lead cost for bulk scoring.
+    subs.get(Occur::MUST_NOT)
+        .push(FakeScorerSupplier::with_lead_cost(80, i64::MAX));
     bss(&subs, random_score_mode(), 0, 100)?.bulk_scorer()?; // triggers assertions as a side-effect
 
     subs.get(Occur::MUST).clear();

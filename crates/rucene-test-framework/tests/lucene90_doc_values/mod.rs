@@ -12,8 +12,8 @@ use randomizedtesting::jdk::util::shuffle;
 use randomizedtesting::junit::Assert;
 use rucene::analysis::StandardAnalyzer;
 use rucene::codecs::lucene90::doc_values::{
-    Lucene90DocValuesFormat, DATA_EXTENSION, DIRECT_MONOTONIC_BLOCK_SHIFT, NUMERIC_BLOCK_SIZE,
-    TERMS_DICT_BLOCK_LZ4_SIZE,
+    Lucene90DocValuesFormat, DATA_EXTENSION, DIRECT_MONOTONIC_BLOCK_SHIFT, DISI_EXTENSION,
+    NUMERIC_BLOCK_SIZE, TERMS_DICT_BLOCK_LZ4_SIZE,
 };
 use rucene::codecs::per_field::PerFieldDocValuesFormat;
 use rucene::codecs::{Codec, DocValuesFormat, PostingsFormat};
@@ -29,7 +29,8 @@ use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::{
-    DocValuesSkipper, IndexReader, IndexableField, NumericDocValues, SeekStatus, Term, TermsEnum,
+    BinaryDocValues, DocValuesSkipper, IndexReader, IndexableField, NumericDocValues, SeekStatus,
+    Term, TermsEnum,
 };
 use rucene::search::sort::{Sort, SortField, SortFieldType};
 use rucene::search::NO_MORE_DOCS;
@@ -149,6 +150,18 @@ pub fn lucene90_methods() -> Vec<Method> {
         lucene90_test(
             "testDenseNumericLongValuesBulkFetch",
             test_dense_numeric_long_values_bulk_fetch,
+        ),
+        lucene90_test(
+            "testDenseBinaryValuesBulkFetch",
+            test_dense_binary_values_bulk_fetch,
+        ),
+        lucene90_test(
+            "testSparseBinaryValuesBulkFetch",
+            test_sparse_binary_values_bulk_fetch,
+        ),
+        lucene90_test(
+            "testSparseDISIStoredInSeparateFile",
+            test_sparse_disi_stored_in_separate_file,
         ),
         lucene90_test(
             "testSortedSetAroundBlockSize",
@@ -488,6 +501,263 @@ fn assert_bulk_long_values(
         Assert::assert_equals(i64::MIN, offset_actual[values_offset + slice_size]);
     }
     Ok(())
+}
+
+/// `byte[] bytes = new byte[length]; random().nextBytes(bytes);`.
+fn random_bytes(length: i32) -> BytesRef {
+    let mut value = vec![0u8; length as usize];
+    random().next_bytes(&mut value);
+    BytesRef::new(value)
+}
+
+/// An index of `expected`, one document per slot of the field `binary`, merged
+/// to one segment by its open writer.
+fn binary_values_index(
+    dir: Arc<dyn Directory>,
+    expected: &[Option<BytesRef>],
+) -> Result<Arc<IndexWriter>> {
+    let conf = IndexWriterConfig::with_analyzer(Some(Arc::new(MockAnalyzer::new(&*random()))));
+    conf.set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))?;
+    let writer = IndexWriter::new(dir, conf)?;
+    for value in expected {
+        let mut doc = Document::new();
+        if let Some(value) = value {
+            doc.add(BinaryDocValuesField::new("binary", value.clone()));
+        }
+        writer.add_document(&doc)?;
+    }
+    writer.force_merge(1)?;
+    Ok(writer)
+}
+
+/// Port of `TestLucene90DocValuesFormat.testDenseBinaryValuesBulkFetch`.
+fn test_dense_binary_values_bulk_fetch(_suite: &CompressingDocValuesSuite) -> Result<()> {
+    do_test_dense_binary_values_bulk_fetch(true)?;
+    do_test_dense_binary_values_bulk_fetch(false)
+}
+
+/// Port of `TestLucene90DocValuesFormat.doTestDenseBinaryValuesBulkFetch` (`private`).
+fn do_test_dense_binary_values_bulk_fetch(fixed_length: bool) -> Result<()> {
+    let expected: Vec<Option<BytesRef>> = (0..512)
+        .map(|_| {
+            let length = if fixed_length {
+                8
+            } else {
+                1 + random().next_int_bound(32)
+            };
+            Some(random_bytes(length))
+        })
+        .collect();
+
+    let dir = LuceneTestCase::new_directory();
+    let writer = binary_values_index(dir.as_directory(), &expected)?;
+    {
+        let reader = directory_reader::open_with_writer(&*writer)?;
+        let leaf = Arc::clone(&reader).leaves()?[0].leaf_reader();
+        let mut values = leaf
+            .get_binary_doc_values("binary")?
+            .unwrap_or_else(|| npe("values"));
+        let mut single_values = leaf
+            .get_binary_doc_values("binary")?
+            .unwrap_or_else(|| npe("singleValues"));
+        for (start_doc, size, doc_step) in [(0, 128, 1), (17, 128, 1), (0, 128, 2)] {
+            assert_bulk_binary_values(
+                &mut *values,
+                &mut *single_values,
+                &expected,
+                (start_doc, size, doc_step),
+                fixed_length,
+            )?;
+        }
+        drop((values, single_values, leaf));
+        reader.close()?;
+    }
+    writer.close()?;
+    dir.close()
+}
+
+/// `assertEquals(message, expected, actual)` of two `BytesRef`s, `null` included.
+fn assert_same_bytes(
+    message: Option<&str>,
+    expected: &Option<BytesRef>,
+    actual: &Option<BytesRef>,
+) {
+    Assert::assert_equals_msg(message, format!("{expected:?}"), format!("{actual:?}"));
+}
+
+/// Port of `TestLucene90DocValuesFormat.assertBulkBinaryValues` (`private static`).
+fn assert_bulk_binary_values(
+    values: &mut dyn BinaryDocValues,
+    single_values: &mut dyn BinaryDocValues,
+    expected: &[Option<BytesRef>],
+    (start_doc, size, doc_step): (i32, i32, i32),
+    fixed_length: bool,
+) -> Result<()> {
+    let docs: Vec<i32> = (0..size).map(|i| start_doc + i * doc_step).collect();
+    let mut actual: Vec<Option<BytesRef>> = vec![None; size as usize];
+
+    values.binary_values_no_offsets(size, &docs, &mut actual)?;
+    if size != 0 {
+        Assert::assert_equals(docs[size as usize - 1], values.doc_id());
+    }
+    for i in 0..size as usize {
+        Assert::assert_true(single_values.advance_exact(docs[i])?);
+        let single_value = Some(BytesRef::deep_copy_of(&single_values.binary_value()?));
+        assert_same_bytes(
+            Some(&format!(
+                "fixedLength={fixed_length} doc={} startDoc={start_doc} docStep={doc_step}",
+                docs[i]
+            )),
+            &single_value,
+            &actual[i],
+        );
+        assert_same_bytes(
+            Some(&format!("fixedLength={fixed_length} doc={}", docs[i])),
+            &expected[docs[i] as usize],
+            &single_value,
+        );
+    }
+
+    // Verify offset-aware variant produces identical results
+    if size > 2 {
+        let docs_offset = 1usize;
+        let slice_size = size as usize - 2;
+        let sentinel = Some(bytes("SENTINEL"));
+        let mut offset_actual = vec![sentinel.clone(); slice_size + 4];
+        let values_offset = 2usize;
+        values.binary_values(
+            slice_size as i32,
+            &docs,
+            docs_offset as i32,
+            &mut offset_actual,
+            values_offset as i32,
+        )?;
+        for i in 0..slice_size {
+            assert_same_bytes(
+                Some(&format!(
+                    "offset variant mismatch at i={i} fixedLength={fixed_length}"
+                )),
+                &actual[docs_offset + i],
+                &offset_actual[values_offset + i],
+            );
+        }
+        // sentinel positions should be untouched
+        assert_same_bytes(None, &sentinel, &offset_actual[0]);
+        assert_same_bytes(None, &sentinel, &offset_actual[1]);
+        assert_same_bytes(None, &sentinel, &offset_actual[values_offset + slice_size]);
+    }
+    Ok(())
+}
+
+/// Port of `TestLucene90DocValuesFormat.testSparseBinaryValuesBulkFetch`.
+fn test_sparse_binary_values_bulk_fetch(_suite: &CompressingDocValuesSuite) -> Result<()> {
+    // Only even-numbered docs have binary values
+    let expected: Vec<Option<BytesRef>> = (0..512)
+        .map(|i| (i % 2 == 0).then(|| random_bytes(8)))
+        .collect();
+
+    let dir = LuceneTestCase::new_directory();
+    let writer = binary_values_index(dir.as_directory(), &expected)?;
+    {
+        let reader = directory_reader::open_with_writer(&*writer)?;
+        let leaf = Arc::clone(&reader).leaves()?[0].leaf_reader();
+        let mut values = leaf
+            .get_binary_doc_values("binary")?
+            .unwrap_or_else(|| npe("values"));
+        let mut single_values = leaf
+            .get_binary_doc_values("binary")?
+            .unwrap_or_else(|| npe("singleValues"));
+
+        // Request a mix of docs with and without values
+        let size = 64usize;
+        // every 4th doc: even (has value) and odd (no value) mix
+        let docs: Vec<i32> = (0..size as i32).map(|i| i * 4).collect();
+        let mut actual: Vec<Option<BytesRef>> = vec![None; size];
+
+        values.binary_values_no_offsets(size as i32, &docs, &mut actual)?;
+        for i in 0..size {
+            if single_values.advance_exact(docs[i])? {
+                let single_value = Some(BytesRef::deep_copy_of(&single_values.binary_value()?));
+                Assert::assert_true_msg(
+                    &format!("doc {} should have a value", docs[i]),
+                    actual[i].is_some(),
+                );
+                assert_same_bytes(Some(&format!("doc {}", docs[i])), &single_value, &actual[i]);
+            } else {
+                Assert::assert_true_msg(
+                    &format!("doc {} should be null", docs[i]),
+                    actual[i].is_none(),
+                );
+            }
+        }
+
+        // Test size == 0 edge case
+        let mut zero_values = leaf
+            .get_binary_doc_values("binary")?
+            .unwrap_or_else(|| npe("zeroValues"));
+        let doc_id_before = zero_values.doc_id();
+        zero_values.binary_values_no_offsets(0, &[], &mut [])?;
+        Assert::assert_equals(doc_id_before, zero_values.doc_id());
+        drop((values, single_values, zero_values, leaf));
+        reader.close()?;
+    }
+    writer.close()?;
+    dir.close()
+}
+
+/// Port of `TestLucene90DocValuesFormat.testSparseDISIStoredInSeparateFile`.
+///
+/// A `.dvp` always gets a header and a footer, so its existence proves nothing:
+/// a sparse field, whose `IndexedDISI` goes there, is compared with a
+/// dense-only baseline.
+fn test_sparse_disi_stored_in_separate_file(_suite: &CompressingDocValuesSuite) -> Result<()> {
+    let num_docs = 512;
+    let dvp_bytes = |has_value: fn(i32) -> bool| -> Result<i64> {
+        let dir = LuceneTestCase::new_directory();
+        let conf = IndexWriterConfig::with_analyzer(Some(Arc::new(MockAnalyzer::new(&*random()))));
+        conf.set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))?;
+        conf.set_use_compound_file(false)?; // keep .dvp visible in the listing
+        let writer = IndexWriter::new(dir.as_directory(), conf)?;
+        for i in 0..num_docs {
+            let mut doc = Document::new();
+            if has_value(i) {
+                doc.add(NumericDocValuesField::new("dv", i64::from(i)));
+            }
+            writer.add_document(&doc)?;
+        }
+        writer.force_merge(1)?;
+        writer.close()?;
+        let total = total_bytes(&*dir.as_directory(), DISI_EXTENSION)?;
+        dir.close()?;
+        Ok(total)
+    };
+
+    // Dense baseline: no IndexedDISI, so .dvp is just header + footer.
+    let dense_dvp_bytes = dvp_bytes(|_| true)?;
+    Assert::assert_true_msg(
+        "a segment with doc values should always have a .dvp",
+        dense_dvp_bytes > 0,
+    );
+    // Sparse field: only some docs have a value, so we expect an IndexedDISI in .dvp.
+    let sparse_dvp_bytes = dvp_bytes(|i| i % 2 == 0)?;
+    Assert::assert_true_msg(
+        &format!(
+            "sparse IndexedDISI should live in .dvp (sparse={sparse_dvp_bytes}B, dense={dense_dvp_bytes}B)"
+        ),
+        sparse_dvp_bytes > dense_dvp_bytes,
+    );
+    Ok(())
+}
+
+/// Port of `TestLucene90DocValuesFormat.totalBytes` (`private static`).
+fn total_bytes(dir: &dyn Directory, extension: &str) -> Result<i64> {
+    let mut total = 0;
+    for file in dir.list_all()? {
+        if file.ends_with(&format!(".{extension}")) {
+            total += dir.file_length(&file)?;
+        }
+    }
+    Ok(total)
 }
 
 /// `field.numericValue().longValue()` of a stored field.

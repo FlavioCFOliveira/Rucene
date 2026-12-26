@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.MurmurHash3`
-//! (randomizedtesting 2.8.1, `MurmurHash3.java`).
+//! (randomizedtesting 2.9.2, `MurmurHash3.java`).
 
 /// Hash routines for primitive types: the finalization step of Austin
 /// Appleby's MurmurHash3. Java's `MurmurHash3` is package-private.

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test class of Lucene 10.5.0 `lucene/sandbox/src/test` that rmp
+//! Port of the test class of Lucene 10.6.1 `lucene/sandbox/src/test` that rmp
 //! task #483 lists, run as a suite by the ported runner:
 //! `org.apache.lucene.sandbox.queries.TestFuzzyLikeThisQuery`.
 

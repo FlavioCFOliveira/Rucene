@@ -172,7 +172,7 @@ pub struct AbstractSAXParser {
     /// Use EntityResolver2.
     use_entity_resolver2: Cell<bool>,
     /// XMLNS URIs: Namespace declarations in the
-    /// http://www.w3.org/2000/xmlns/ namespace.
+    /// `http://www.w3.org/2000/xmlns/` namespace.
     xmlns_uris: Cell<bool>,
     /// Content handler.
     content_handler: RefCell<Option<Rc<dyn ContentHandler>>>,

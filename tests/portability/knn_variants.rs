@@ -1,4 +1,5 @@
-//! kNN query variants against Apache Lucene Core 10.5.0 (rmp task #411).
+//! kNN query variants against Apache Lucene Core 10.6.1 (rmp tasks #411 and
+//! #731).
 //!
 //! The corpus is defined by the same integer formulas here and in
 //! `KnnVariantsFixture.java`: three commits of 800, 800 and 300 documents —
@@ -14,20 +15,25 @@
 //! * The query set (`KnnVariantsFixture.queries`, [`queries`]) runs on both
 //!   roots from both sides: `KnnFloatVectorQuery`/`KnnByteVectorQuery`,
 //!   `SeededKnnVectorQuery.fromFloatQuery`/`fromByteQuery` (seed = a term
-//!   query, with and without a filter; Lucene 10.5.0 has no
+//!   query, with and without a filter; Lucene has no
 //!   `SeededKnnFloatVectorQuery`/`SeededKnnByteVectorQuery` classes),
 //!   `PatienceKnnVectorQuery.fromFloatQuery`/`fromByteQuery`/`fromSeededQuery`
 //!   (default and explicit saturation threshold and patience),
-//!   `FloatVectorSimilarityQuery`/`ByteVectorSimilarityQuery` (result
+//!   `FloatVectorSimilarityQueryAdaptive`/`ByteVectorSimilarityQueryAdaptive` (result
 //!   similarity with the default decay, decay 0 and decay 1, with and without a
-//!   filter; Lucene 10.5.0 replaced the traversal similarity by a decay),
+//!   filter), `FloatVectorSimilarityQueryExplicit`/`ByteVectorSimilarityQueryExplicit`
+//!   (traversal similarity below and equal to the result similarity, with and
+//!   without a filter),
 //!   `RescoreTopNQuery.createFullPrecisionRescorerQuery` over a kNN query and
 //!   over a term query, and the exact-search fallbacks of
 //!   `AbstractKnnVectorQuery.getLeafResults`: a filter whose cost is below the
 //!   per-leaf top k (exact search at once) and a filter whose cost exceeds the
 //!   nodes the graph search is expected to visit, so the filtered graph search
-//!   runs with a visit limit, reaches it and falls back to exact search. Per query: total hits value and relation; per hit: doc id,
-//!   score bits and id. The four reports are compared line by line.
+//!   runs with a visit limit, reaches it and falls back to exact search. Per query: its text, total hits value and relation; per hit: doc id,
+//!   score bits and id. Every similarity
+//!   query is then compared with every one of a second set: equality, and
+//!   whether the hash codes are equal. The explanation of every document for
+//!   five kNN queries follows, rmp #732. The four reports are compared line by line.
 //! * `KnnVariantsFixture probe` reruns the fallback queries through
 //!   subclasses that record every `approximateSearch` and `exactSearch` call;
 //!   the test asserts that Lucene took both fallback paths on this corpus, so
@@ -39,6 +45,8 @@
 //! The oracle runs with `-Dlucene.useScalarFMA=false` and without the
 //! incubator vector module, so Lucene computes every float score with the
 //! scalar, non-fused path Rucene reproduces; the first report line records it.
+
+#![allow(deprecated)] // the `Explicit` kind is deprecated, as in Java
 
 #[path = "../jvm_fixture/mod.rs"]
 mod jvm_fixture;
@@ -55,11 +63,13 @@ use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::{IndexWriterConfig, OpenMode};
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::{IndexReader, StoredFields, Term, VectorSimilarityFunction};
+use rucene::search::similarities::ExplanationValue;
 use rucene::search::{
-    AbstractKnnVectorQueryImpl, BooleanQueryBuilder, ByteVectorSimilarityQuery,
-    FloatVectorSimilarityQuery, IndexSearcher, KnnByteVectorQuery, KnnFloatVectorQuery, Occur,
-    PatienceKnnVectorQuery, Query, RescoreTopNQuery, SeededKnnVectorQuery, TermQuery, TotalHits,
-    TotalHitsRelation,
+    query_to_string, AbstractKnnVectorQueryImpl, BooleanQueryBuilder,
+    ByteVectorSimilarityQueryAdaptive, ByteVectorSimilarityQueryExplicit, Explanation,
+    FloatVectorSimilarityQueryAdaptive, FloatVectorSimilarityQueryExplicit, IndexSearcher,
+    KnnByteVectorQuery, KnnFloatVectorQuery, Occur, PatienceKnnVectorQuery, Query,
+    RescoreTopNQuery, ScoreMode, SeededKnnVectorQuery, TermQuery, TotalHits, TotalHitsRelation,
 };
 use rucene::store::{Directory, FSDirectory};
 use rucene::util::BytesRef;
@@ -132,6 +142,11 @@ fn doc(i: i32, perturbed: bool) -> Document {
             v[0] ^= 1;
         }
         d.add(KnnByteVectorField::new("bvec", &v, VectorSimilarityFunction::DOT_PRODUCT).unwrap());
+    }
+    if i >= BATCHES[2].0 {
+        d.add(
+            KnnFloatVectorField::new("late", fvec(i), VectorSimilarityFunction::EUCLIDEAN).unwrap(),
+        );
     }
     d
 }
@@ -208,13 +223,13 @@ fn arc<Q: Query + 'static>(q: Q) -> Arc<dyn Query> {
 /// `PatienceKnnVectorQuery.fromFloatQuery`/`fromByteQuery`/`fromSeededQuery`
 /// (the default saturation threshold and patience) are
 /// `PatienceKnnVectorQuery::from_query`.
-fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
+fn queries() -> Vec<(String, Arc<dyn Query>)> {
     let ta = fvec(123);
     let tb = fvec(1233);
     let tc = fvec(1777);
     let ba = bvec(123);
     let bb = bvec(1233);
-    let mut q: Vec<(&'static str, Arc<dyn Query>)> = vec![
+    let q: Vec<(&'static str, Arc<dyn Query>)> = vec![
         ("knn-float k=10 A", arc(knn_float(&ta, 10, None))),
         ("knn-float k=10 X", arc(knn_float(&TARGET_X, 10, None))),
         ("knn-byte k=10 A", arc(knn_byte(&ba, 10, None))),
@@ -284,25 +299,33 @@ fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
         ),
         (
             "fsim A result=0.5",
-            arc(FloatVectorSimilarityQuery::new("fvec", ta.clone(), 0.5).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", ta.clone(), 0.5).unwrap()),
         ),
         (
             "fsim A result=0.002 decay=0",
-            arc(
-                FloatVectorSimilarityQuery::with_decay("fvec", ta.clone(), 0.002, 0.0, None)
-                    .unwrap(),
-            ),
+            arc(FloatVectorSimilarityQueryAdaptive::with_decay(
+                "fvec",
+                ta.clone(),
+                0.002,
+                0.0,
+                None,
+            )
+            .unwrap()),
         ),
         (
             "fsim A result=0.002 decay=1",
-            arc(
-                FloatVectorSimilarityQuery::with_decay("fvec", ta.clone(), 0.002, 1.0, None)
-                    .unwrap(),
-            ),
+            arc(FloatVectorSimilarityQueryAdaptive::with_decay(
+                "fvec",
+                ta.clone(),
+                0.002,
+                1.0,
+                None,
+            )
+            .unwrap()),
         ),
         (
             "fsim A result=0.002 filter=g:g3",
-            arc(FloatVectorSimilarityQuery::with_filter(
+            arc(FloatVectorSimilarityQueryAdaptive::with_filter(
                 "fvec",
                 ta.clone(),
                 0.002,
@@ -312,29 +335,38 @@ fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
         ),
         (
             "fsim C result=0.01",
-            arc(FloatVectorSimilarityQuery::new("fvec", tc, 0.01).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", tc, 0.01).unwrap()),
         ),
         (
             "fsim B result=0.002",
-            arc(FloatVectorSimilarityQuery::new("fvec", tb, 0.002).unwrap()),
+            arc(FloatVectorSimilarityQueryAdaptive::new("fvec", tb, 0.002).unwrap()),
         ),
         (
             "bsim A result=0.55",
-            arc(ByteVectorSimilarityQuery::new("bvec", ba.clone(), 0.55).unwrap()),
+            arc(ByteVectorSimilarityQueryAdaptive::new("bvec", ba.clone(), 0.55).unwrap()),
         ),
         (
             "bsim A result=0.55 decay=1",
             arc(
-                ByteVectorSimilarityQuery::with_decay("bvec", ba.clone(), 0.55, 1.0, None).unwrap(),
+                ByteVectorSimilarityQueryAdaptive::with_decay("bvec", ba.clone(), 0.55, 1.0, None)
+                    .unwrap(),
             ),
         ),
         (
             "bsim B result=0.55 filter=tag:t3",
-            arc(
-                ByteVectorSimilarityQuery::with_filter("bvec", bb, 0.55, Some(tq("tag", "t3")))
-                    .unwrap(),
-            ),
+            arc(ByteVectorSimilarityQueryAdaptive::with_filter(
+                "bvec",
+                bb.clone(),
+                0.55,
+                Some(tq("tag", "t3")),
+            )
+            .unwrap()),
         ),
+    ];
+    let mut q: Vec<(String, Arc<dyn Query>)> =
+        q.into_iter().map(|(n, q)| (n.to_string(), q)).collect();
+    q.extend(explicit_queries(&ta, &bb));
+    let rescored: Vec<(&'static str, Arc<dyn Query>)> = vec![
         (
             "rescore knn-float k=20 X n=5",
             RescoreTopNQuery::create_full_precision_rescorer_query(
@@ -351,7 +383,107 @@ fn queries() -> Vec<(&'static str, Arc<dyn Query>)> {
                 .unwrap(),
         ),
     ];
-    q.extend(fallback_queries());
+    q.extend(
+        rescored
+            .into_iter()
+            .chain(fallback_queries())
+            .map(|(n, q)| (n.to_string(), q)),
+    );
+    q
+}
+
+/// `KnnVariantsFixture.explained()`: the queries whose explanations are
+/// compared. The target is the vector of 251 (float) or 256 (byte) documents
+/// apart, so a small `k` cuts through equal scores.
+fn explained_queries() -> Vec<(&'static str, Arc<dyn Query>)> {
+    let late = |k| KnnFloatVectorQuery::new("late", fvec(17), k).unwrap();
+    vec![
+        ("float", arc(knn_float(&fvec(17), 5, None))),
+        (
+            "float g3",
+            arc(knn_float(&fvec(17), 5, Some(tq("g", "g3")))),
+        ),
+        ("byte", arc(knn_byte(&bvec(17), 5, None))),
+        (
+            "byte t3",
+            arc(knn_byte(&bvec(17), 5, Some(tq("tag", "t3")))),
+        ),
+        ("late", arc(late(5))),
+    ]
+}
+
+/// The explanation of every document of `reader` for each query of
+/// [`explained_queries`], then of one document of another reader.
+fn print_explanations(out: &mut String, searcher: &IndexSearcher, other: &Arc<dyn IndexReader>) {
+    let mut line = |name: &str, doc: i32, e: &Explanation| {
+        let value = match e.value() {
+            ExplanationValue::Float(v) => bits(v),
+            other => format!("{other:?}"),
+        };
+        writeln!(
+            out,
+            "explain {name} doc={doc} {} {value} {} {}",
+            e.is_match(),
+            e.description(),
+            e.details().len()
+        )
+        .unwrap();
+    };
+    for (name, query) in explained_queries() {
+        let rewritten = searcher.rewrite(query).unwrap();
+        let weight = searcher
+            .create_weight(rewritten, ScoreMode::COMPLETE, 1.0)
+            .unwrap();
+        for leaf in searcher.get_leaf_contexts() {
+            for doc in 0..leaf.leaf_reader().max_doc() {
+                let e = weight.explain(leaf, doc).unwrap();
+                line(name, leaf.doc_base() + doc, &e);
+            }
+        }
+        let leaves = Arc::clone(other).leaves().unwrap();
+        let e = weight.explain(&leaves[0], 1).unwrap();
+        line(&format!("{name} other reader"), 1, &e);
+    }
+}
+
+/// The `Explicit` queries: traversal similarity below and equal to the result
+/// similarity, with and without a filter.
+fn explicit_queries(ta: &[f32], bb: &[u8]) -> Vec<(String, Arc<dyn Query>)> {
+    let name = |kind: &str, traversal: f32, result: f32, filter: &Option<Arc<dyn Query>>| {
+        let filter = filter
+            .as_ref()
+            .map_or("null".to_string(), |f| query_to_string(&**f));
+        format!("{kind} traversal={traversal} result={result} filter={filter}")
+    };
+    let mut q: Vec<(String, Arc<dyn Query>)> = Vec::new();
+    for traversal in [0.0005, 0.002] {
+        for filter in [None, Some(tq("g", "g3"))] {
+            // `Float.toString` of 5.0E-4, as the fixture concatenates it.
+            let name = name("fsim-explicit A", traversal, 0.002, &filter)
+                .replace("traversal=0.0005", "traversal=5.0E-4");
+            let query = FloatVectorSimilarityQueryExplicit::with_traversal_similarity_and_filter(
+                "fvec",
+                ta.to_vec(),
+                traversal,
+                0.002,
+                filter,
+            );
+            q.push((name, arc(query.unwrap())));
+        }
+    }
+    for traversal in [0.5, 0.55] {
+        for filter in [None, Some(tq("tag", "t3"))] {
+            let name = name("bsim-explicit B", traversal, 0.55, &filter);
+            let query = ByteVectorSimilarityQueryExplicit::with_traversal_similarity_and_filter(
+                "bvec",
+                bb.to_vec(),
+                traversal,
+                0.55,
+                filter,
+            );
+            q.push((name, arc(query.unwrap())));
+        }
+    }
     q
 }
 
@@ -440,6 +572,12 @@ fn query_report(path: &Path) -> String {
     let stored = searcher.stored_fields().unwrap();
     print_reader(&mut out, &reader);
     for (name, query) in queries() {
+        // Before the search: a rewrite changes the text of a patience query
+        // over a seeded one. Java's `RescoreTopNQuery.toString()` throws a
+        // `NullPointerException` for the rescored queries of this set.
+        if !name.starts_with("rescore ") {
+            writeln!(out, "text {name} | {}", query_to_string(&*query)).unwrap();
+        }
         let top = searcher
             .search(query, TOP_N)
             .unwrap_or_else(|e| panic!("query {name}: {e:?}"));
@@ -461,6 +599,22 @@ fn query_report(path: &Path) -> String {
             .unwrap();
         }
     }
+    let similarity =
+        |q: &(String, Arc<dyn Query>)| q.0.starts_with("fsim") || q.0.starts_with("bsim");
+    for (a, qa) in queries().iter().filter(|q| similarity(q)) {
+        for (b, qb) in queries().iter().filter(|q| similarity(q)) {
+            writeln!(
+                out,
+                "relation {a} | {b} | {} {}",
+                qa.query_eq(&**qb),
+                qa.query_hash() == qb.query_hash()
+            )
+            .unwrap();
+        }
+    }
+    let other: Arc<dyn IndexReader> =
+        directory_reader::open(Arc::new(FSDirectory::open(path).unwrap())).unwrap();
+    print_explanations(&mut out, &searcher, &other);
     out
 }
 
@@ -469,15 +623,7 @@ fn query_report(path: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core")
 }
 
 /// Runs `KnnVariantsFixture <mode> <root>` with Lucene's scalar, non-fused
@@ -697,6 +843,24 @@ fn knn_query_variants_match_lucene() {
         queries().len(),
         "the oracle must report every query"
     );
+
+    // Every kind of explanation must be present: the match, a score below the
+    // cutoff, a tie-break, a document without a vector, a document the filter
+    // excludes, a segment without the field, and another reader.
+    for text in [
+        " true ",
+        " < minimum top-K score ",
+        " (tie-break or approximate-search miss) ",
+        "no vector value in field \"bvec\"",
+        "excluded by filter",
+        "explain late doc=0 false 00000000 Not in top 5 doc(s) 0\n",
+        "explain float other reader doc=1 false 00000000 Not in top 5 doc(s) 0\n",
+    ] {
+        assert!(
+            oracle.contains(text),
+            "the oracle has no explanation with {text:?}"
+        );
+    }
 
     // Lucene must take both exact-search fallbacks on this corpus.
     let (ok, probe, err) = run_java("probe", &l);

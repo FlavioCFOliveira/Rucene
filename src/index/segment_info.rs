@@ -89,7 +89,7 @@ pub struct SegmentInfo {
     id: [u8; ID_LENGTH],
 
     /// Sort order of the segment, if any: `None` for an unsorted segment, as
-    /// Java's `indexSort` is `null` (`SegmentInfo.java:92`).
+    /// Java's `indexSort` is `null` (`SegmentInfo.java:69`).
     index_sort: Option<Sort>,
 
     /// Files referenced by this segment.
@@ -242,7 +242,7 @@ impl SegmentInfo {
     ///
     /// Java has no setter: `SegmentMerger`'s constructor assigns the
     /// package-private field `segmentInfo.minVersion` directly
-    /// (`SegmentMerger.java:76-89`). Rust has no package visibility, so the
+    /// (`SegmentMerger.java:78-91`). Rust has no package visibility, so the
     /// assignment goes through this crate-private method, which only that
     /// constructor calls.
     pub(crate) fn set_min_version(&mut self, min_version: Option<Version>) {
@@ -650,9 +650,12 @@ impl Clone for SegmentInfo {
             id: self.id,
             attributes: RwLock::new(self.get_attributes_ordered()),
             index_sort: self.index_sort.clone(),
-            files: RwLock::new(Some(
-                self.with_files(JavaHashSet::clone).unwrap_or_default(),
-            )),
+            files: RwLock::new(
+                self.files
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ),
         }
     }
 }
@@ -702,18 +705,18 @@ fn strip_segment_name(name: &str) -> &str {
 /// Java's object is shared by reference: `IndexWriter`'s `SegmentInfos`, the
 /// `ReaderPool`'s `ReadersAndUpdates` and any caller holding the commit info
 /// see one object, whose generations, counts and update files advance in
-/// place (`ReadersAndUpdates.java:283-298, 628-720`). Here the per-commit
+/// place (`ReadersAndUpdates.java:318-335, 903-1012`). Here the per-commit
 /// state lives behind one shared [`Arc`], so [`Clone`] hands out another
 /// reference to the same object — every holder sees every change, as in
 /// Java — and [`java_clone`](Self::java_clone) is Java's `clone()`
-/// (`SegmentCommitInfo.java:380-401`), a new object with copied state.
+/// (`SegmentCommitInfo.java:426-448`), a new object with copied state.
 /// Equality is identity, as Java's `SegmentCommitInfo` does not override
 /// `equals`.
 pub struct SegmentCommitInfo {
     /// The `SegmentInfo` wrapped by this commit info.
     ///
     /// Java's `public final SegmentInfo info` (`SegmentCommitInfo.java:38`)
-    /// is a reference that `clone()` passes on (`SegmentCommitInfo.java:383-386`),
+    /// is a reference that `clone()` passes on (`SegmentCommitInfo.java:427-430`),
     /// so every commit info over one segment holds the one `SegmentInfo`; the
     /// [`Arc`] is that reference, which [`Clone`] and
     /// [`java_clone`](Self::java_clone) share. The setters that take
@@ -746,17 +749,17 @@ struct CommitState {
     doc_values_gen: i64,
     /// Normally `1 + doc_values_gen`, unless a write failed.
     next_write_doc_values_gen: i64,
-    /// Per-field doc values update files.
-    /// **Residual, declared.** `SegmentInfos.write` iterates this map's
-    /// `entrySet()` to write one field number and file set per entry, so the
-    /// *outer* map's order reaches `segments_N` as well. Java's is a
-    /// `HashMap<Integer, Set<String>>`, i.e. bucket order over
-    /// `Integer.hashCode()`, which this port does not reproduce:
-    /// [`JavaHashMap`](crate::util::java_collections::JavaHashMap) is
-    /// `String`-keyed. Closing it needs that type generalised over a key hash.
-    /// It only bites on a segment carrying doc-values update files.
-    /// `Map<Integer, Set<String>> dvUpdatesFiles = new HashMap<>()`
+    /// `Map<Integer, Set<String>> dvUpdatesFiles = new HashMap<>()`: the
+    /// doc-values update files of each field, by field number.
+    /// `SegmentInfos.write` iterates it, so its bucket order reaches
+    /// `segments_N`; [`JavaIntHashMap`] reproduces it.
     dv_updates_files: JavaIntHashMap<JavaHashSet>,
+    /// `Map<Integer, long[]> dvOverlays = new HashMap<>()`: the sparse
+    /// doc-values overlay of each field, field number to `{baseGen,
+    /// deltaGenNewestFirst...}`, where a `baseGen` of `-1` stands for the
+    /// core column. A field using the classic single-generation column has no
+    /// entry.
+    dv_overlays: JavaIntHashMap<Vec<i64>>,
     /// Field infos update files.
     field_infos_files: JavaHashSet,
     /// Cached total size in bytes, or -1.
@@ -766,7 +769,7 @@ struct CommitState {
 }
 
 impl CommitState {
-    /// `generationAdvanced()` (`SegmentCommitInfo.java:144-147`).
+    /// `generationAdvanced()` (`SegmentCommitInfo.java:457-460`).
     fn generation_advanced(&mut self) {
         self.size_in_bytes = -1;
         self.id = StringHelper::random_id();
@@ -814,6 +817,7 @@ impl SegmentCommitInfo {
                     doc_values_gen + 1
                 },
                 dv_updates_files: JavaIntHashMap::new(),
+                dv_overlays: JavaIntHashMap::new(),
                 field_infos_files: JavaHashSet::new(),
                 size_in_bytes: -1,
                 buffered_deletes_gen: -1,
@@ -827,17 +831,23 @@ impl SegmentCommitInfo {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Java's `clone()` (`SegmentCommitInfo.java:380-401`): a new object over
+    /// Java's `clone()` (`SegmentCommitInfo.java:426-448`): a new object over
     /// the same `SegmentInfo`, with the counts and generations copied, the
-    /// id kept, a deep copy of the doc-values update files and a copy of the
-    /// field-infos files.
+    /// id kept, a deep copy of the doc-values update files and overlays, and a
+    /// copy of the field-infos files.
     pub fn java_clone(&self) -> Self {
         let state = self.state();
         let mut dv_updates_files = JavaIntHashMap::new();
         // a fresh map receiving `new HashSet<>(value)` per entry in
-        // `entrySet()` order (`SegmentCommitInfo.java:394-397`).
+        // `entrySet()` order (`SegmentCommitInfo.java:439-441`).
         for (field_number, set) in state.dv_updates_files.iter() {
             dv_updates_files.insert(field_number, JavaHashSet::from_collection(set.clone()));
+        }
+        // likewise one `put` of a copied array per overlay
+        // (`SegmentCommitInfo.java:444-446`).
+        let mut dv_overlays = JavaIntHashMap::new();
+        for (field_number, packed) in state.dv_overlays.iter() {
+            dv_overlays.insert(field_number, packed.clone());
         }
         let copy = CommitState {
             id: state.id,
@@ -850,16 +860,17 @@ impl SegmentCommitInfo {
             doc_values_gen: state.doc_values_gen,
             next_write_doc_values_gen: state.next_write_doc_values_gen,
             dv_updates_files,
+            dv_overlays,
             field_infos_files: state.field_infos_files.clone(),
             // The new object's field initialisers: `sizeInBytes = -1` and
-            // `bufferedDeletesGen = -1` (`SegmentCommitInfo.java:79,83`);
+            // `bufferedDeletesGen = -1` (`SegmentCommitInfo.java:84,88`);
             // `clone()` copies neither.
             size_in_bytes: -1,
             buffered_deletes_gen: -1,
         };
         Self {
             // PERF: `new SegmentCommitInfo(info, ...)` shares `info`
-            // (`SegmentCommitInfo.java:383-386`); a deep copy cost its name,
+            // (`SegmentCommitInfo.java:427-430`); a deep copy cost its name,
             // diagnostics, attributes and files.
             info: Arc::clone(&self.info),
             state: Arc::new(std::sync::Mutex::new(copy)),
@@ -1072,7 +1083,7 @@ impl SegmentCommitInfo {
         let mut renamed_files: Vec<(i32, JavaHashSet)> = Vec::new();
         for (field_number, set) in files {
             // `new HashSet<>()` then one renamed `add` per file, in the
-            // argument's order (`SegmentCommitInfo.java:125-135`).
+            // argument's order (`SegmentCommitInfo.java:130-179`).
             let mut renamed = JavaHashSet::new();
             for f in set {
                 renamed.insert(self.info.named_for_this_segment(&f));
@@ -1086,6 +1097,60 @@ impl SegmentCommitInfo {
         for (field_number, renamed) in renamed_files {
             state.dv_updates_files.insert(field_number, renamed);
         }
+    }
+
+    /// Returns the incremental doc-values overlay of each field, as field
+    /// number to `{baseGen, deltaGenNewestFirst...}`, in Java's
+    /// `HashMap<Integer, long[]>` order. Empty when every doc-values field of
+    /// the segment uses the classic single-generation column.
+    ///
+    /// Equivalent to `SegmentCommitInfo.getDocValuesOverlays()`. Java returns
+    /// its unmodifiable view of the map; the port returns a snapshot of it, as
+    /// the map is shared by every holder.
+    pub fn get_doc_values_overlays(&self) -> JavaIntHashMap<Vec<i64>> {
+        self.state().dv_overlays.clone()
+    }
+
+    /// Returns the `{baseGen, deltaGenNewestFirst...}` overlay of a field, or
+    /// `None` when it has none.
+    ///
+    /// Equivalent to the package-private
+    /// `SegmentCommitInfo.getDocValuesOverlay(int)`; `pub` for the ported
+    /// tests.
+    pub fn get_doc_values_overlay(&self, field_number: i32) -> Option<Vec<i64>> {
+        self.state().dv_overlays.get(field_number).cloned()
+    }
+
+    /// Records the sparse doc-values overlay generations of a field, newest
+    /// delta first, over `base_gen`; an empty `delta_gens_newest_first` clears
+    /// the entry.
+    ///
+    /// Equivalent to the package-private
+    /// `SegmentCommitInfo.setDocValuesOverlay(int, long, long[])`; `pub` for
+    /// the ported tests.
+    pub fn set_doc_values_overlay(
+        &self,
+        field_number: i32,
+        base_gen: i64,
+        delta_gens_newest_first: &[i64],
+    ) {
+        let mut state = self.state();
+        if delta_gens_newest_first.is_empty() {
+            state.dv_overlays.remove(field_number);
+            return;
+        }
+        let mut packed = Vec::with_capacity(delta_gens_newest_first.len() + 1);
+        packed.push(base_gen);
+        packed.extend_from_slice(delta_gens_newest_first);
+        state.dv_overlays.insert(field_number, packed);
+    }
+
+    /// Returns whether any field of this commit carries a sparse doc-values
+    /// overlay.
+    ///
+    /// Equivalent to `SegmentCommitInfo.hasDocValuesOverlays()`.
+    pub fn has_doc_values_overlays(&self) -> bool {
+        !self.state().dv_overlays.is_empty()
     }
 
     /// Returns the field infos update files.
@@ -1152,7 +1217,7 @@ impl SegmentCommitInfo {
     /// Returns all files in use by this segment commit, iteration order
     /// included.
     ///
-    /// Equivalent to `SegmentCommitInfo.files()` (`SegmentCommitInfo.java:239-260`),
+    /// Equivalent to `SegmentCommitInfo.files()` (`SegmentCommitInfo.java:283-304`),
     /// which builds a `java.util.HashSet` with `new HashSet<>(info.files())`
     /// and then adds the live-docs files, the doc-values update files and the
     /// field-infos files, in that order.
@@ -1163,7 +1228,7 @@ impl SegmentCommitInfo {
     pub fn files_ordered(&self) -> Result<JavaHashSet<IndexFileName>> {
         // PERF: `new HashSet<>(info.files())` copies the segment's set once,
         // read in place, not a clone of it, and shares its names
-        // (`SegmentCommitInfo.java:241`) instead of copying each one.
+        // (`SegmentCommitInfo.java:285`) instead of copying each one.
         let mut files = self.info.with_files(JavaHashSet::from_set)?;
 
         if self.has_deletions() {
@@ -1217,7 +1282,7 @@ impl SegmentCommitInfo {
         let cached = self.state().size_in_bytes;
         if cached == -1 {
             // `for (final String fileName : files())`, in Java's `HashSet`
-            // order (`SegmentCommitInfo.java:226-236`).
+            // order (`SegmentCommitInfo.java:270-280`).
             let mut sum = 0i64;
             for file in self.files_ordered()?.iter() {
                 sum += self.info.directory.file_length(file)?;
@@ -1552,6 +1617,48 @@ mod tests {
         ))
     }
 
+    /// `setDocValuesOverlay` records, replaces and, with an empty delta list,
+    /// clears a field's entry; `clone()` copies the map
+    /// (`SegmentCommitInfo.java:157-178, 444-446`, 10.6.1).
+    #[test]
+    fn doc_values_overlays_are_set_replaced_cleared_and_cloned() {
+        let sci = SegmentCommitInfo::new(
+            test_segment_info("_0", 10),
+            0,
+            0,
+            -1,
+            -1,
+            -1,
+            StringHelper::random_id(),
+        )
+        .unwrap();
+        assert!(!sci.has_doc_values_overlays());
+        assert!(sci.get_doc_values_overlays().is_empty());
+        assert_eq!(sci.get_doc_values_overlay(3), None);
+
+        sci.set_doc_values_overlay(3, -1, &[1]);
+        sci.set_doc_values_overlay(7, 2, &[5, 4]);
+        assert!(sci.has_doc_values_overlays());
+        assert_eq!(sci.get_doc_values_overlay(3), Some(vec![-1, 1]));
+        assert_eq!(sci.get_doc_values_overlay(7), Some(vec![2, 5, 4]));
+
+        sci.set_doc_values_overlay(3, -1, &[6, 1]);
+        assert_eq!(sci.get_doc_values_overlay(3), Some(vec![-1, 6, 1]));
+
+        let copy = sci.java_clone();
+        sci.set_doc_values_overlay(3, -1, &[]);
+        copy.set_doc_values_overlay(7, 8, &[9]);
+        assert_eq!(sci.get_doc_values_overlay(3), None);
+        assert_eq!(sci.get_doc_values_overlay(7), Some(vec![2, 5, 4]));
+        assert_eq!(copy.get_doc_values_overlay(3), Some(vec![-1, 6, 1]));
+        assert_eq!(copy.get_doc_values_overlay(7), Some(vec![8, 9]));
+
+        sci.set_doc_values_overlay(7, 0, &[]);
+        assert!(!sci.has_doc_values_overlays());
+        assert!(sci.get_doc_values_overlays().is_empty());
+        assert!(copy.has_doc_values_overlays());
+    }
+
     fn test_segment_info(name: &str, max_doc: i32) -> SegmentInfo {
         let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
         SegmentInfo::new(
@@ -1608,6 +1715,30 @@ mod tests {
         assert_eq!(info.max_doc().unwrap(), -2);
     }
 
+    /// Regression test: the clone of an info whose files are not set used to
+    /// report an empty set. `files()` must refuse to answer, as for the
+    /// original (`SegmentInfo.java:205-212`).
+    #[test]
+    fn a_clone_has_the_files_of_its_original() {
+        let info = test_segment_info("_0", 42);
+        let before = info.clone();
+        for unset in [&info, &before] {
+            let error = unset.files().unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                crate::error::LuceneErrorKind::IllegalState { message, .. }
+                    if message == "files were not computed yet; segment=_0 maxDoc=42"
+            ));
+        }
+
+        info.set_files(["_0.fdt".to_string(), "_0.fdx".to_string()])
+            .unwrap();
+        let after = info.clone();
+        assert_eq!(after.files().unwrap(), info.files().unwrap());
+        assert_eq!(after.files().unwrap().len(), 2);
+        assert!(before.files().is_err(), "the clone has a set of its own");
+    }
+
     #[test]
     fn segment_info_basic() {
         let info = test_segment_info("_0", 42);
@@ -1626,7 +1757,7 @@ mod tests {
     /// or ends in `.tmp` is refused with Java's message, and a refusal leaves
     /// the new, empty set behind.
     /// `public final SegmentInfo info` (`SegmentCommitInfo.java:38`): a copied
-    /// reference and Java's `clone()` (`SegmentCommitInfo.java:383-386`) both
+    /// reference and Java's `clone()` (`SegmentCommitInfo.java:427-430`) both
     /// hold the one `SegmentInfo`, so `setFiles` through one is seen through
     /// every other.
     #[test]
@@ -1691,7 +1822,7 @@ mod tests {
     }
 
     /// `SegmentCommitInfo.files()` starts from `new HashSet<>(info.files())`
-    /// (`SegmentCommitInfo.java:241`), which copies references: every segment
+    /// (`SegmentCommitInfo.java:285`), which copies references: every segment
     /// name in the commit set is the segment set's own allocation, renamed
     /// names included, and the set iterates as the same `String` set would.
     /// Positive control: [`SegmentInfo::files_ordered`] still returns copies.
@@ -1837,7 +1968,7 @@ mod tests {
         assert!(sci.set_del_count(6).is_ok());
         assert!(sci.set_soft_del_count(5).is_ok());
         // `assert softDelCount + delCount <= info.maxDoc()`
-        // (`SegmentCommitInfo.java:345-346`): an assertion, raised only
+        // (`SegmentCommitInfo.java:389-390`): an assertion, raised only
         // under `-ea`, this port's `debug_assertions`.
         let over =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sci.set_soft_del_count(6)));
@@ -1850,7 +1981,7 @@ mod tests {
 
     #[test]
     fn segment_read_state_new() {
-        let dir: &dyn Directory = &ByteBuffersDirectory::default();
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::default());
         let info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::default();
         let ctx: &dyn crate::store::IOContext = &DefaultIOContext::default();
@@ -1908,7 +2039,7 @@ impl SegmentCommitInfo {
     /// segment id and whichever of the three generations and the soft-delete
     /// count are set to [`SegmentInfo::to_string_verbose`].
     ///
-    /// **Divergence from Lucene 10.5.0.** Java guards the id with
+    /// **Divergence from Lucene 10.6.1.** Java guards the id with
     /// `this.id != null`. This port's [`id`](Self::id) is a `[u8; ID_LENGTH]`
     /// and is always present — every format the crate reads carries one — so
     /// the guard has no counterpart and the clause is always emitted.
@@ -1956,7 +2087,7 @@ mod census_gap_index_sort_tests {
 
     /// G-027: an unsorted segment has `getIndexSort() == null` once written
     /// and read back, so `IndexWriter.validateIndexSort` prints
-    /// `indexSort=null` (`IndexWriter.java:1223-1233`).
+    /// `indexSort=null` (`IndexWriter.java:1224-1234`).
     #[test]
     fn gap_g027_unsorted_segment_has_no_index_sort() {
         let _ = register_codec("Lucene104", Lucene104Codec::new());

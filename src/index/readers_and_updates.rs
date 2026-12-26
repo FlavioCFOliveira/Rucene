@@ -26,31 +26,42 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::codecs::state::SegmentWriteState;
+use crate::codecs::doc_values::{non_null, DocValuesFormat};
+use crate::codecs::state::{SegmentReadState, SegmentWriteState};
 use crate::codecs::DocValuesProducer;
 use crate::error::{LuceneError, LuceneErrorKind, Result};
 use crate::index::directory_reader::StandardDirectoryReader;
-use crate::index::doc_values::{BinaryDocValues, DocValuesIterator, NumericDocValues};
+use crate::index::doc_values::{
+    BinaryDocValues, DocValues, DocValuesIterator, NumericDocValues, SortedNumericDocValues,
+};
 use crate::index::doc_values_field_updates::{
-    merged_iterator, DocValuesFieldUpdates, MergedIterator,
+    as_binary_doc_values, as_numeric_doc_values, merged_iterator, DocValuesFieldUpdates,
+    MergedIterator,
 };
 use crate::index::documents_writer::SharedDirectory;
 use crate::index::field_infos::{FieldInfo, FieldInfos, FieldNumbers};
+use crate::index::index_file_names::parse_generation;
 use crate::index::index_reader::IndexReader;
 use crate::index::index_sorter::SorterDocMap;
+use crate::index::index_writer_config::LiveIndexWriterConfig;
 use crate::index::leaf_reader::LeafReader;
+use crate::index::overlay_binary_doc_values::OverlayBinaryDocValues;
+use crate::index::overlay_numeric_doc_values::OverlayNumericDocValues;
+use crate::index::overlay_sorted_numeric_doc_values::OverlaySortedNumericDocValues;
 use crate::index::segment_info::SegmentCommitInfo;
 use crate::index::segment_infos::SegmentInfos;
-use crate::index::segment_reader::{SegmentReader, SharedBits};
+use crate::index::segment_reader::{SegmentDocValuesProducer, SegmentReader, SharedBits};
 use crate::index::DocValuesType;
-use crate::search::doc_id_set_iterator::NO_MORE_DOCS;
+use crate::search::doc_id_set_iterator::{default_into_bit_set, NO_MORE_DOCS};
 use crate::search::DocIdSetIterator;
 use crate::store::{
     flush_io_context, Directory, FlushInfo, IOContext, TrackingDirectoryWrapper,
     DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
-use crate::util::java_collections::{JavaHashMap, JavaHashSet, JavaIntHashMap};
-use crate::util::{Accountable, Bits, BytesRef, FixedBitSet, InfoStream, NoOutputInfoStream};
+use crate::util::java_collections::{JavaHashMap, JavaHashSet, JavaIntHashMap, JavaStringMap};
+use crate::util::{
+    Accountable, Bits, BytesRef, FixedBitSet, IOUtils, InfoStream, NoOutputInfoStream, Thrown,
+};
 
 // ---------------------------------------------------------------------------
 // PendingDeletes
@@ -457,12 +468,12 @@ impl PendingDeletes {
     /// IOSupplier<CodecReader>)` (`PendingDeletes.java:235-238`):
     /// `policy.numDeletesToMerge(info, getDelCount(), readerIOSupplier)`.
     /// `ReadersAndUpdates.numDeletesToMerge` hands it `this::getLatestReader`
-    /// (`ReadersAndUpdates.java:238-240`).
+    /// (`ReadersAndUpdates.java:272-274`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's supplier takes no argument:
+    /// **Divergence from Lucene 10.6.1.** Java's supplier takes no argument:
     /// `getLatestReader` reaches this very tracker through the enclosing
     /// `ReadersAndUpdates`, and calls `onNewReader` on it
-    /// (`ReadersAndUpdates.java:177-183, 242-252`), while this method is still
+    /// (`ReadersAndUpdates.java:211-217, 276-286`), while this method is still
     /// running on it. Rust cannot reach an object a method already borrows
     /// mutably, so the supplier is handed the tracker explicitly — see
     /// [`PendingDeletesReaderSupplier`] — and returns the `SegmentReader`
@@ -492,9 +503,9 @@ impl PendingDeletes {
 /// The reader supplier `PendingDeletes.numDeletesToMerge` and
 /// `PendingSoftDeletes.ensureInitialized` call: Java's
 /// `IOSupplier<CodecReader>`, which `ReadersAndUpdates` binds to its own
-/// `getLatestReader` (`ReadersAndUpdates.java:238-252`).
+/// `getLatestReader` (`ReadersAndUpdates.java:272-286`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's supplier takes no argument and
+/// **Divergence from Lucene 10.6.1.** Java's supplier takes no argument and
 /// re-enters the tracker it was handed to through the enclosing object. Here
 /// the tracker (`P`) is passed to it explicitly by the method that holds it,
 /// which is the only way Rust lets the supplier reach it while that method
@@ -605,7 +616,7 @@ impl PendingSoftDeletes {
     /// Creates a `PendingSoftDeletes` from a previously opened reader.
     ///
     /// Equivalent to `PendingSoftDeletes(String, SegmentReader,
-    /// SegmentCommitInfo)` (`PendingSoftDeletes.java:47-51`): `super(reader,
+    /// SegmentCommitInfo)` (`PendingSoftDeletes.java:44-50`): `super(reader,
     /// info)` — the reader's live docs, initialised, and a pending count of
     /// `reader.numDeletedDocs() - info.getDelCount()`
     /// (`PendingDeletes.java:41-44`) — and hard deletes built the same way.
@@ -794,7 +805,7 @@ impl PendingSoftDeletes {
     /// document whose soft-delete value was removed counts `-1`, which is how a
     /// soft delete is undone.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java decides whether a document
+    /// **Divergence from Lucene 10.6.1.** Java decides whether a document
     /// carries a value by testing at run time whether the iterator is a
     /// `DocValuesFieldUpdates.Iterator`; here the caller states it, as the
     /// second element of each entry. A caller passing a plain doc-values
@@ -1098,12 +1109,14 @@ impl PendingSoftDeletes {
             // (`PendingSoftDeletes.java:234-238`): closed whatever the read
             // did, and a failure to close replaces the read's, as an exception
             // thrown from `finally` does.
-            let cfs = codec
+            let mut cfs = codec
                 .compound_format()
                 .get_compound_reader(&seg_info.directory, seg_info)?;
-            let read = fis_format.read(&*cfs, seg_info, "", context);
-            crate::util::IOUtils::close([Some(|| cfs.close())])?;
-            read
+            IOUtils::try_finally(
+                &mut cfs,
+                |cfs| fis_format.read(&**cfs, seg_info, "", context),
+                |cfs| IOUtils::close([Some(|| cfs.close())]),
+            )
         } else {
             fis_format.read(seg_info.directory.as_ref(), seg_info, "", context)
         }
@@ -1174,7 +1187,7 @@ impl PendingSoftDeletes {
 
 /// Enum over hard-deletes and soft-deletes pending-deletes implementations.
 ///
-/// **This has no counterpart in Lucene 10.5.0**: Java expresses the choice by
+/// **This has no counterpart in Lucene 10.6.1**: Java expresses the choice by
 /// subclassing, `PendingSoftDeletes extends PendingDeletes`, and stores the
 /// result in a `PendingDeletes` field. Rust has no implementation inheritance,
 /// so the two are held in an enum that dispatches to whichever is present.
@@ -1224,7 +1237,7 @@ impl PendingDeletesKind {
 /// The members of `PendingDeletes` that `ReadersAndUpdates.getLatestReader`
 /// reaches, over whichever tracker it is handed.
 ///
-/// **This has no counterpart in Lucene 10.5.0.** Java calls these through
+/// **This has no counterpart in Lucene 10.6.1.** Java calls these through
 /// virtual dispatch on the `PendingDeletes` field, where
 /// `PendingSoftDeletes` overrides some of them. This port's latest-reader logic
 /// must also run over a tracker handed to it apart from the rest of the
@@ -1344,9 +1357,40 @@ impl LatestReaderDeletes for PendingDeletesKind {
     }
 }
 
+/// What the `try` of `ReadersAndUpdates.writeFieldUpdates` produced: the
+/// locals `fieldInfosFiles`, `newDVFiles` and `newOverlays`.
+struct WrittenFieldUpdates {
+    field_infos_files: JavaHashSet,
+    /// `Map<Integer, Set<String>>`, a `java.util.HashMap`.
+    new_dv_files: JavaIntHashMap<JavaHashSet>,
+    /// Overlay generations staged per field, committed to the segment only if
+    /// the whole write succeeds; they also drive file retention: a field keeps
+    /// the files of the generations it still references.
+    new_overlays: JavaIntHashMap<Vec<i64>>,
+}
+
+/// What `ReadersAndUpdates.handleDVUpdates` fills in: its `fieldFiles` and
+/// `newOverlays` arguments, and the field infos its consumers completed.
+struct HandledDvUpdates {
+    field_files: JavaIntHashMap<JavaHashSet>,
+    new_overlays: JavaIntHashMap<Vec<i64>>,
+    written_field_infos: HashMap<String, FieldInfo>,
+}
+
 // ---------------------------------------------------------------------------
 // ReadersAndUpdates
 // ---------------------------------------------------------------------------
+
+/// Resolved doc-values updates keyed by field: Java's
+/// `Map<String, List<DocValuesFieldUpdates>>`, a `java.util.HashMap`.
+pub type DvUpdatesByField = JavaHashMap<Vec<Arc<DocValuesFieldUpdates>>>;
+
+/// Fold the deltas back into a dense column once they cover at least this
+/// fraction of the segment, capping the read-time overlay depth.
+///
+/// Equivalent to the private
+/// `ReadersAndUpdates.FOLD_TO_DENSE_COVERAGE_RATIO`.
+const FOLD_TO_DENSE_COVERAGE_RATIO: f64 = 0.5;
 
 /// Internal mutable state of a `ReadersAndUpdates`.
 struct RauState {
@@ -1354,18 +1398,22 @@ struct RauState {
     index_created_version_major: i32,
     reader: Option<Arc<SegmentReader>>,
     pending_deletes: PendingDeletesKind,
-    /// `pendingDVUpdates`, a `java.util.HashMap` (`ReadersAndUpdates.java:78`):
+    /// `pendingDVUpdates`, a `java.util.HashMap` (`ReadersAndUpdates.java:91`):
     /// its iteration order is the order the update generations are written
     /// in, so the map is the order-faithful [`JavaHashMap`].
-    pending_dv_updates: JavaHashMap<Vec<DocValuesFieldUpdates>>,
-    /// `mergingDVUpdates`, a `java.util.HashMap` (`ReadersAndUpdates.java:82`).
-    merging_dv_updates: JavaHashMap<Vec<DocValuesFieldUpdates>>,
+    ///
+    /// Java's lists hold references to the update objects, which the merging
+    /// map and the snapshots handed to a merge share; the [`Arc`] is that
+    /// shared reference. A finished update is never changed again.
+    pending_dv_updates: DvUpdatesByField,
+    /// `mergingDVUpdates`, a `java.util.HashMap` (`ReadersAndUpdates.java:95`).
+    merging_dv_updates: DvUpdatesByField,
     is_merging: bool,
     /// The permutation the segment was sorted with when it was flushed, kept
     /// while its segment-private updates are applied.
     ///
     /// Equivalent to the package-private `ReadersAndUpdates.sortMap` field
-    /// (`ReadersAndUpdates.java:86`), which `IndexWriter.publishFlushedSegment`
+    /// (`ReadersAndUpdates.java:99`), which `IndexWriter.publishFlushedSegment`
     /// sets and `FrozenBufferedUpdates` reads.
     sort_map: Option<Arc<SorterDocMap>>,
 }
@@ -1377,6 +1425,9 @@ struct RauState {
 pub struct ReadersAndUpdates {
     ref_count: AtomicI32,
     ram_bytes_used: AtomicI64,
+    /// The writer's live configuration, read for
+    /// [`max_doc_values_overlays`](LiveIndexWriterConfig::max_doc_values_overlays).
+    config: Arc<LiveIndexWriterConfig>,
     state: Mutex<RauState>,
 }
 
@@ -1395,7 +1446,7 @@ impl std::fmt::Debug for ReadersAndUpdates {
 
 impl std::fmt::Display for ReadersAndUpdates {
     /// Port of `ReadersAndUpdates.toString()`
-    /// (`ReadersAndUpdates.java:885-891`).
+    /// (`ReadersAndUpdates.java:1201-1207`).
     ///
     /// The class renames itself: the string opens with `ReadersAndLiveDocs`,
     /// not `ReadersAndUpdates` — the name the class carried before doc-values
@@ -1420,6 +1471,7 @@ impl ReadersAndUpdates {
         index_created_version_major: i32,
         info: SegmentCommitInfo,
         soft_deletes_field: Option<&str>,
+        config: Arc<LiveIndexWriterConfig>,
     ) -> Self {
         let pending_deletes = match soft_deletes_field {
             Some(field) => {
@@ -1430,6 +1482,7 @@ impl ReadersAndUpdates {
         Self {
             ref_count: AtomicI32::new(1),
             ram_bytes_used: AtomicI64::new(0),
+            config,
             state: Mutex::new(RauState {
                 info,
                 index_created_version_major,
@@ -1446,17 +1499,19 @@ impl ReadersAndUpdates {
     /// Creates a new `ReadersAndUpdates` with a pending-deletes tracker the
     /// caller already built.
     ///
-    /// Equivalent to `ReadersAndUpdates(int, SegmentCommitInfo, PendingDeletes)`,
+    /// Equivalent to `ReadersAndUpdates(int, SegmentCommitInfo, PendingDeletes, LiveIndexWriterConfig)`,
     /// the constructor `ReaderPool.get` uses together with
     /// `ReaderPool.newPendingDeletes`.
     pub(crate) fn with_pending_deletes(
         index_created_version_major: i32,
         info: SegmentCommitInfo,
         pending_deletes: PendingDeletesKind,
+        config: Arc<LiveIndexWriterConfig>,
     ) -> Self {
         Self {
             ref_count: AtomicI32::new(1),
             ram_bytes_used: AtomicI64::new(0),
+            config,
             state: Mutex::new(RauState {
                 info,
                 index_created_version_major,
@@ -1473,8 +1528,8 @@ impl ReadersAndUpdates {
     /// Creates a new `ReadersAndUpdates` over an already opened reader, whose
     /// reference it takes over.
     ///
-    /// Equivalent to `ReadersAndUpdates(int, SegmentReader, PendingDeletes)`
-    /// (`ReadersAndUpdates.java:97-108`), which `ReaderPool`'s constructor uses
+    /// Equivalent to `ReadersAndUpdates(int, SegmentReader, PendingDeletes,
+    /// LiveIndexWriterConfig)`, which `ReaderPool`'s constructor uses
     /// to enrol the segments of the reader a writer opens on: the segment is
     /// the reader's original segment info, and the pending deletes are told
     /// about the reader (`pendingDeletes.onNewReader(reader, info)`).
@@ -1486,6 +1541,7 @@ impl ReadersAndUpdates {
         index_created_version_major: i32,
         reader: Arc<SegmentReader>,
         pending_deletes: PendingDeletesKind,
+        config: Arc<LiveIndexWriterConfig>,
     ) -> Result<Self> {
         let mut state = RauState {
             info: reader.get_original_segment_info().clone(),
@@ -1503,6 +1559,7 @@ impl ReadersAndUpdates {
         Ok(Self {
             ref_count: AtomicI32::new(1),
             ram_bytes_used: AtomicI64::new(0),
+            config,
             state: Mutex::new(state),
         })
     }
@@ -1511,7 +1568,7 @@ impl ReadersAndUpdates {
     pub fn inc_ref(&self) {
         let rc = self.ref_count.fetch_add(1, Ordering::SeqCst);
         // `assert rc > 1 : "seg=" + info` on the incremented count
-        // (`ReadersAndUpdates.java:112`); `rc` is the count before the
+        // (`ReadersAndUpdates.java:132`); `rc` is the count before the
         // increment.
         debug_assert!(rc > 0, "seg={}", self.info());
     }
@@ -1520,7 +1577,7 @@ impl ReadersAndUpdates {
     pub fn dec_ref(&self) {
         let rc = self.ref_count.fetch_sub(1, Ordering::SeqCst);
         // `assert rc >= 0 : "seg=" + info` on the decremented count
-        // (`ReadersAndUpdates.java:117`); `rc` is the count before the
+        // (`ReadersAndUpdates.java:137`); `rc` is the count before the
         // decrement.
         debug_assert!(rc > 0, "seg={}", self.info());
     }
@@ -1618,7 +1675,7 @@ impl ReadersAndUpdates {
         Self::get_reader_locked(&mut state, context)
     }
 
-    /// `getReader(IOContext)` (`ReadersAndUpdates.java:177-187`) for a caller
+    /// `getReader(IOContext)` (`ReadersAndUpdates.java:211-221`) for a caller
     /// holding the state lock: a new reader is stored *before*
     /// `pendingDeletes.onNewReader(reader, info)` runs, so a failing
     /// `onNewReader` leaves it owned here, released by `dropReaders`; the
@@ -1688,7 +1745,7 @@ impl ReadersAndUpdates {
         };
         if state.reader.is_none() && must_init {
             // pass a reader to initialize the pending deletes
-            // (`ReadersAndUpdates.java:195-197`): `getReader(...).decRef()`.
+            // (`ReadersAndUpdates.java:229-231`): `getReader(...).decRef()`.
             Self::get_reader_locked(&mut state, &*DEFAULT_IO_CONTEXT)?.dec_ref()?;
         }
         match &mut state.pending_deletes {
@@ -1718,7 +1775,7 @@ impl ReadersAndUpdates {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.reader.is_none() {
-            // `getReader(context).decRef()` (`ReadersAndUpdates.java:221-224`).
+            // `getReader(context).decRef()` (`ReadersAndUpdates.java:255-258`).
             Self::get_reader_locked(&mut state, context)?.dec_ref()?;
         }
         let reader = Arc::clone(state.reader.as_ref().expect("just set"));
@@ -1785,7 +1842,7 @@ impl ReadersAndUpdates {
     /// [`get_hard_live_docs`](Self::get_hard_live_docs) as the shared object
     /// itself: the same object until a delete is applied, as Java's
     /// `ReadersAndUpdates.getHardLiveDocs()` reference is
-    /// (`IndexWriter.java:4642` compares two of them by identity).
+    /// (`IndexWriter.java:4984` compares two of them by identity).
     pub(crate) fn get_hard_live_docs_shared(&self) -> Option<Arc<dyn Bits>> {
         let mut state = self
             .state
@@ -1836,35 +1893,52 @@ impl ReadersAndUpdates {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let field = update.field.clone();
         let ram = update.ram_bytes_used();
+        let update = Arc::new(update);
 
         {
             let state = &mut *state;
             // `pendingDVUpdates.computeIfAbsent(update.field, key -> new
-            // ArrayList<>())` (`ReadersAndUpdates.java:150-151`).
+            // ArrayList<>())` (`ReadersAndUpdates.java:170-171`).
             let updates = state.pending_dv_updates.compute_if_absent(&field, Vec::new);
             debug_assert!(Self::assert_no_dup_gen(updates, &update, &state.info));
             self.ram_bytes_used.fetch_add(ram, Ordering::Relaxed);
-            updates.push(update);
-        }
+            updates.push(Arc::clone(&update));
 
-        if state.is_merging {
-            let clone = state
-                .pending_dv_updates
-                .get(&field)
-                .and_then(|v| v.last())
-                .expect("just pushed")
-                .clone_for_merge();
-            // `mergingDVUpdates.get` then `put` (`ReadersAndUpdates.java:159-164`).
-            if state.merging_dv_updates.get(&field).is_none() {
-                state.merging_dv_updates.insert(field.clone(), Vec::new());
+            // With overlays enabled the merge carry-over reconstructs updates from disk, so we
+            // skip the in-heap buffer entirely; otherwise buffer a copy for the running merge to
+            // carry over.
+            if state.is_merging && self.config.max_doc_values_overlays() == 0 {
+                state
+                    .merging_dv_updates
+                    .compute_if_absent(&field, Vec::new)
+                    .push(update);
             }
-            state
-                .merging_dv_updates
-                .get_mut(&field)
-                .expect("INVARIANT: the field was just mapped")
-                .push(clone);
         }
         Ok(())
+    }
+
+    /// Returns copies of the currently pending (resolved but not yet written)
+    /// doc-values updates, keyed by field. Returning copies lets the merge
+    /// carry-over read them without holding this monitor.
+    ///
+    /// Equivalent to the package-private
+    /// `ReadersAndUpdates.getPendingDVUpdatesSnapshot()`; the copied lists
+    /// share the update objects, as Java's do.
+    pub fn get_pending_dv_updates_snapshot(&self) -> DvUpdatesByField {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::copy_dv_updates(&state.pending_dv_updates)
+    }
+
+    /// `new HashMap<>()` holding `new ArrayList<>(list)` for each entry.
+    fn copy_dv_updates(updates: &DvUpdatesByField) -> DvUpdatesByField {
+        let mut copy = JavaHashMap::new();
+        for (field, updates) in updates.iter() {
+            copy.insert(field.clone(), updates.clone());
+        }
+        copy
     }
 
     /// Returns the number of buffered DV updates.
@@ -1889,7 +1963,7 @@ impl ReadersAndUpdates {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !state.is_merging {
             state.is_merging = true;
-            // `ReadersAndUpdates.java:830`.
+            // `ReadersAndUpdates.java:1143`.
             debug_assert!(state.merging_dv_updates.is_empty());
         }
     }
@@ -1915,34 +1989,25 @@ impl ReadersAndUpdates {
     /// Returns the merging DV updates and clears the merging flag.
     ///
     /// Equivalent to `ReadersAndUpdates.getMergingDVUpdates()`
-    /// (`ReadersAndUpdates.java:878-883`): we must atomically clear `isMerging`
+    /// (`ReadersAndUpdates.java:1194-1199`): we must atomically clear `isMerging`
     /// when we return the DV updates, otherwise we can lose updates. Java hands
     /// back the map itself and leaves it in place until `dropMergingUpdates`
-    /// clears it; this port returns a copy of each update and leaves the map,
-    /// which is equivalent, because the caller only reads it.
-    pub fn get_merging_dv_updates(&self) -> JavaHashMap<Vec<DocValuesFieldUpdates>> {
+    /// clears it; this port returns a copy of the map, whose lists share the
+    /// update objects, and leaves the map, which is equivalent, because the
+    /// caller only reads it.
+    pub fn get_merging_dv_updates(&self) -> DvUpdatesByField {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.is_merging = false;
-        let mut copy = JavaHashMap::new();
-        for (field, updates) in state.merging_dv_updates.iter() {
-            copy.insert(
-                field.clone(),
-                updates
-                    .iter()
-                    .map(DocValuesFieldUpdates::clone_for_merge)
-                    .collect(),
-            );
-        }
-        copy
+        Self::copy_dv_updates(&state.merging_dv_updates)
     }
 
     /// Returns whether `policy` wants a fully deleted segment kept anyway.
     ///
     /// Equivalent to `ReadersAndUpdates.keepFullyDeletedSegment(MergePolicy)`
-    /// (`ReadersAndUpdates.java:897-899`), which is
+    /// (`ReadersAndUpdates.java:1213-1215`), which is
     /// `mergePolicy.keepFullyDeletedSegment(this::getLatestReader)`.
     ///
     /// # Errors
@@ -1966,7 +2031,7 @@ impl ReadersAndUpdates {
     /// Returns `true` if the segment is fully deleted.
     ///
     /// Equivalent to `ReadersAndUpdates.isFullyDeleted()`
-    /// (`ReadersAndUpdates.java:893-895`), which forwards to
+    /// (`ReadersAndUpdates.java:1209-1211`), which forwards to
     /// `pendingDeletes.isFullyDeleted(this::getLatestReader)`: the supplier is
     /// `getLatestReader` over this segment's other fields, handed the pending
     /// deletes and the segment it re-enters, as for
@@ -2052,6 +2117,7 @@ impl ReadersAndUpdates {
         max_del_gen: i64,
         info_stream: &dyn InfoStream,
     ) -> Result<bool> {
+        let start_time = std::time::Instant::now();
         let mut state = self
             .state
             .lock()
@@ -2075,42 +2141,166 @@ impl ReadersAndUpdates {
         }
 
         // Do this so we can delete any created files on exception; this saves
-        // all codecs from having to do it (`ReadersAndUpdates.java:636-638`).
+        // all codecs from having to do it (`ReadersAndUpdates.java:908-909`).
         let tracking = Arc::new(TrackingDirectoryWrapper::new(Box::new(SharedDirectory(
             Arc::clone(dir),
         ))));
         let tracking_dir: Arc<dyn Directory> = Arc::clone(&tracking) as Arc<dyn Directory>;
 
-        let result = self.handle_dv_updates(
-            &mut state,
-            &tracking_dir,
-            field_numbers,
-            max_del_gen,
-            info_stream,
-        );
+        let written = IOUtils::try_block(|| {
+            self.write_field_updates_files(
+                &mut state,
+                &tracking_dir,
+                field_numbers,
+                max_del_gen,
+                info_stream,
+            )
+        });
 
-        if result.is_err() {
-            // Advance only the nextWriteFieldInfosGen and nextWriteDocValuesGen,
-            // so that a second attempt writes to a new file, and delete any
-            // partially created file (`ReadersAndUpdates.java:700-711`).
-            state.info.advance_next_write_field_infos_gen();
-            state.info.advance_next_write_doc_values_gen();
-            for file_name in tracking.get_created_files_ordered() {
-                let _ = dir.delete_file(&file_name);
+        let WrittenFieldUpdates {
+            field_infos_files,
+            mut new_dv_files,
+            new_overlays,
+        } = match written {
+            Ok(written) => written,
+            Err(error) => {
+                // Advance only the nextWriteFieldInfosGen and nextWriteDocValuesGen,
+                // so that a second attempt writes to a new file, and delete any
+                // partially created file.
+                state.info.advance_next_write_field_infos_gen();
+                state.info.advance_next_write_doc_values_gen();
+                IOUtils::delete_files_ignoring_exceptions_in(
+                    dir.as_ref(),
+                    tracking.get_created_files_ordered().iter(),
+                );
+                return Err(error.rethrow());
+            }
+        };
+
+        // Prune the now-written DV updates.
+        let mut bytes_freed = 0i64;
+        let mut fields_to_remove = Vec::new();
+        for (field_name, updates) in state.pending_dv_updates.iter_mut() {
+            updates.retain(|update| {
+                // An update that is not yet applied stays pending.
+                let keep = update.del_gen > max_del_gen;
+                if !keep {
+                    bytes_freed += update.ram_bytes_used();
+                }
+                keep
+            });
+            if updates.is_empty() {
+                fields_to_remove.push(field_name.clone());
             }
         }
-        result
+        for field in fields_to_remove {
+            state.pending_dv_updates.remove(&field);
+        }
+        let new_ram = self
+            .ram_bytes_used
+            .fetch_sub(bytes_freed, Ordering::Relaxed)
+            - bytes_freed;
+        // `assert bytes >= 0`: evaluated only in builds with
+        // `debug_assertions`, this port's `-ea`, where it fails as Java's
+        // `AssertionError` (no message), which the writer's `catch (Error)`
+        // sites turn into a tragedy.
+        if cfg!(debug_assertions) && new_ram < 0 {
+            return Err(LuceneError::from(LuceneErrorKind::AssertionError(
+                String::new(),
+            )));
+        }
+
+        // Writing field updates succeeded.
+        state.info.set_field_infos_files(field_infos_files);
+
+        // A field's live update files are those of the generations its overlay
+        // still references (the core column, baseGen -1, lives in the segment's
+        // own files). Carry over untouched fields; for the rest keep this
+        // session's files plus prior files whose generation is still referenced.
+        debug_assert!(!new_dv_files.is_empty());
+        for (field, files) in state.info.get_doc_values_updates_files().iter() {
+            let Some(written) = new_dv_files.get(field) else {
+                new_dv_files.insert(field, files.clone());
+                continue;
+            };
+            // `{baseGen, deltas...}`, or `{-1}` when cleared.
+            let overlay = new_overlays
+                .get(field)
+                .ok_or_else(LuceneError::null_pointer)?;
+            let mut live = JavaHashSet::from_set(written);
+            for file in files.iter() {
+                let gen = parse_generation(file)?;
+                if overlay
+                    .iter()
+                    .any(|&live_gen| live_gen != -1 && live_gen == gen)
+                {
+                    live.insert(file.clone());
+                }
+            }
+            new_dv_files.insert(field, live);
+        }
+        state.info.set_doc_values_updates_files(
+            new_dv_files
+                .iter()
+                .map(|(field, files)| (field, files.iter().cloned().collect::<Vec<_>>())),
+        );
+
+        // Commit the staged overlay generations now that the write and file
+        // bookkeeping succeeded, and before reopening the reader below so it
+        // reflects them.
+        for (field, packed) in new_overlays.iter() {
+            state
+                .info
+                .set_doc_values_overlay(field, packed[0], &packed[1..]);
+        }
+
+        // If there is a reader open, reopen it to reflect the updates.
+        if state.reader.is_some() {
+            self.swap_new_reader_with_latest_live_docs(&mut state)?;
+        }
+
+        if info_stream.is_enabled("BD") {
+            // `newDVFiles.toString()`: `{field=[file, ...], ...}` in map order.
+            let new_files: Vec<String> = new_dv_files
+                .iter()
+                .map(|(field, files)| {
+                    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+                    format!("{field}=[{}]", files.join(", "))
+                })
+                .collect();
+            info_stream.message(
+                "BD",
+                &format!(
+                    "done write field updates for seg={}; took {:.3}s; new files: {{{}}}",
+                    state.info,
+                    start_time.elapsed().as_secs_f64(),
+                    new_files.join(", ")
+                ),
+            );
+        }
+        Ok(true)
     }
 
-    /// Internal: handles the actual DV update writing.
-    fn handle_dv_updates(
+    /// The part of [`write_field_updates`](Self::write_field_updates) whose
+    /// failure deletes what it wrote: opens a reader when none is pooled,
+    /// builds the segment's new field infos, and writes them and every field's
+    /// updates.
+    ///
+    /// Equivalent to the body of the `try` of
+    /// `ReadersAndUpdates.writeFieldUpdates`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever opening the reader, writing a file, or closing the
+    /// reader raises.
+    fn write_field_updates_files(
         &self,
         state: &mut RauState,
         dir: &Arc<dyn Directory>,
         field_numbers: &FieldNumbers,
         max_del_gen: i64,
         info_stream: &dyn InfoStream,
-    ) -> Result<bool> {
+    ) -> Result<WrittenFieldUpdates> {
         let codec = state
             .info
             .info
@@ -2120,11 +2310,11 @@ impl ReadersAndUpdates {
         // Open a reader if we don't have one.  We clone the Arc so `reader`
         // does not borrow `state`, allowing later `state.info` mutations.
         // `reader` could be null e.g. for a just merged segment: Java opens a
-        // local `READONCE` reader then, and closes it in the `finally`
-        // (`ReadersAndUpdates.java:646-652, 693-697`); `this.reader` is not
-        // set, so the pooled reader is never this confined one.
+        // local `READONCE` reader then, and closes it in the `finally`;
+        // `this.reader` is not set, so the pooled reader is never this confined
+        // one.
         let opened_here = state.reader.is_none();
-        let reader_arc: Arc<SegmentReader> = if let Some(r) = state.reader.as_ref() {
+        let reader: Arc<SegmentReader> = if let Some(r) = state.reader.as_ref() {
             Arc::clone(r)
         } else {
             let r = SegmentReader::new(
@@ -2135,9 +2325,7 @@ impl ReadersAndUpdates {
             Self::init_pending_deletes(state, &r)?;
             Arc::new(r)
         };
-        let written = (|| -> Result<()> {
-            let reader: &SegmentReader = &reader_arc;
-
+        let written = IOUtils::try_block(|| {
             // Build the new FieldInfos: clone the reader's FieldInfos and add
             // new fields for any update fields that don't exist in this segment.
             let reader_field_infos = reader.get_field_infos();
@@ -2157,9 +2345,16 @@ impl ReadersAndUpdates {
                 }
             }
 
-            // Create new fields with the right DV type
-            // (`ReadersAndUpdates.java:669-685`).
+            // Create new fields with the right DV type.
             for updates in state.pending_dv_updates.values() {
+                // Register the field only if one of its updates applies in this
+                // generation (delGen <= maxDelGen), the same filter
+                // `handleDVUpdates` writes under. Otherwise the field lands in the
+                // field infos with no doc-values data, and a later merge reads a
+                // null producer for it and fails.
+                if !updates.iter().any(|update| update.del_gen <= max_del_gen) {
+                    continue;
+                }
                 if let Some(update) = updates.first() {
                     if let Some(fi) = by_name.get(&update.field) {
                         // The field already exists in this segment.
@@ -2174,8 +2369,7 @@ impl ReadersAndUpdates {
                             max_field_number + 1,
                         )?;
                         debug_assert!(fi.is_some());
-                        // Without assertions Java dereferences the null `fi`
-                        // (`ReadersAndUpdates.java:683`).
+                        // Without assertions Java dereferences the null `fi`.
                         let fi = fi.ok_or_else(LuceneError::null_pointer)?;
                         max_field_number += 1;
                         by_name.insert(fi.name.clone(), fi);
@@ -2184,209 +2378,19 @@ impl ReadersAndUpdates {
             }
 
             let field_infos = FieldInfos::new(by_name.into_values().collect::<Vec<_>>())?;
-            let doc_values_format = codec.doc_values_format();
-
-            // Handle each field's DV updates.
-            // `final Map<Integer, Set<String>> newDVFiles = new HashMap<>()`
-            // (`ReadersAndUpdates.java:619`), in Java's iteration order.
-            let mut new_dv_files: JavaIntHashMap<JavaHashSet> = JavaIntHashMap::new();
-
-            // Phase 1: Collect update data from `state.pending_dv_updates` into a
-            // local `Vec` so that Phase 2 can freely mutate `state.info` without
-            // holding an immutable borrow of `state.pending_dv_updates`.
-            struct FieldUpdateData {
-                field: String,
-                dv_type: DocValuesType,
-                bytes: i64,
-                numeric_updates: HashMap<i32, Option<i64>>,
-                binary_updates: HashMap<i32, Option<BytesRef>>,
-            }
-
-            let fields_data: Vec<FieldUpdateData> = {
-                let mut result = Vec::new();
-                for (field, updates) in state.pending_dv_updates.iter() {
-                    let dv_type = updates[0].dv_type;
-                    // `ReadersAndUpdates.java:297-298`.
-                    debug_assert!(
-                        dv_type == DocValuesType::NUMERIC || dv_type == DocValuesType::BINARY,
-                        "unsupported type: {dv_type:?}"
-                    );
-
-                    let updates_to_apply: Vec<&DocValuesFieldUpdates> = updates
-                        .iter()
-                        .filter(|u| u.del_gen <= max_del_gen)
-                        .collect();
-                    if updates_to_apply.is_empty() {
-                        continue;
-                    }
-
-                    let bytes: i64 = updates_to_apply.iter().map(|u| u.ram_bytes_used()).sum();
-                    if info_stream.is_enabled("BD") {
-                        info_stream.message(
-                        "BD",
-                        &format!(
-                            "now write {} pending {:?} DV updates for field={}, seg={}, bytes={:.3} MB",
-                            updates_to_apply.len(),
-                            dv_type,
-                            field,
-                            state.info.info.name,
-                            bytes as f64 / 1_048_576.0
-                        ),
-                    );
-                    }
-
-                    let mut numeric_updates: HashMap<i32, Option<i64>> = HashMap::new();
-                    let mut binary_updates: HashMap<i32, Option<BytesRef>> = HashMap::new();
-
-                    // `DocValuesFieldUpdates.mergedIterator(subs)` over the updates
-                    // to apply (`ReadersAndUpdates.java:333-345`): for a document
-                    // several packets updated, the one with the highest delGen
-                    // wins, whatever order the packets sit in the list — the
-                    // updates a merge carried over arrive in hash order.
-                    let subs = updates_to_apply
-                        .iter()
-                        .map(|update| update.iterator())
-                        .collect::<Vec<_>>();
-                    let mut it = merged_iterator(subs);
-                    loop {
-                        let doc_id = it.next_doc()?;
-                        if doc_id == NO_MORE_DOCS {
-                            break;
-                        }
-                        if it.has_value() {
-                            if dv_type == DocValuesType::NUMERIC {
-                                numeric_updates.insert(doc_id, Some(it.long_value()));
-                            } else {
-                                binary_updates.insert(doc_id, Some(it.binary_value()));
-                            }
-                        } else if dv_type == DocValuesType::NUMERIC {
-                            numeric_updates.insert(doc_id, None);
-                        } else {
-                            binary_updates.insert(doc_id, None);
-                        }
-                    }
-
-                    result.push(FieldUpdateData {
-                        field: field.clone(),
-                        dv_type,
-                        bytes,
-                        numeric_updates,
-                        binary_updates,
-                    });
-                }
-                result
-            };
-
-            // Phase 2: Write each field's DV updates.  `state.info` can be mutated
-            // freely because `fields_data` is owned locally.
-            //
-            // Java sets `fieldInfo.setDocValuesGen(nextDocValuesGen)` on the very
-            // `FieldInfo` the segment's new `FieldInfos` holds
-            // (`ReadersAndUpdates.java:326-328`), and hands that same object to the
-            // doc-values consumer, so the field-infos generation written afterwards
-            // records each updated field's doc-values generation *and* the
-            // attributes the consumer put — `PerFieldDocValuesFormat` records its
-            // format and suffix there. The port's `FieldInfos` is immutable once
-            // built, so each field's info is collected here as the consumer left
-            // it and swapped in before the field infos are written.
-            let mut written_field_infos: HashMap<String, FieldInfo> = HashMap::new();
-            for fd in &fields_data {
-                // `new TrackingDirectoryWrapper(dir)` per field
-                // (`ReadersAndUpdates.java:331`): only the files this field's
-                // consumer creates belong to its generation.
-                let field_tracking = Arc::new(TrackingDirectoryWrapper::new(Box::new(
-                    SharedDirectory(Arc::clone(dir)),
-                )));
-                let next_dv_gen = state.info.get_next_doc_values_gen();
-                let segment_suffix = radix36(next_dv_gen as u64);
-                let flush_context =
-                    flush_io_context(FlushInfo::new(state.info.info.max_doc()?, fd.bytes));
-                let field_info = field_infos.field_info(&fd.field);
-                debug_assert!(field_info.is_some());
-                // Without assertions Java dereferences the null `fieldInfo`
-                // (`ReadersAndUpdates.java:328`).
-                let field_info = field_info.ok_or_else(LuceneError::null_pointer)?.clone();
-                let mut field_info_mut = field_info;
-                field_info_mut.set_doc_values_gen(next_dv_gen);
-
-                let single_field_infos = FieldInfos::new(vec![field_info_mut.clone()])?;
-
-                let field_number = field_info_mut.get_field_number();
-                // `pendingDeletes.onDocValuesUpdate(fieldInfo, ...)`
-                // (`ReadersAndUpdates.java:349`), made before the consumer writes
-                // the field (Java makes it after opening the consumer, which does
-                // not read the counts it changes): an update to the soft-deletes
-                // field soft-deletes the documents it gives a value, and the
-                // segment's soft-delete count follows.
-                {
-                    let RauState {
-                        pending_deletes,
-                        pending_dv_updates,
-                        ..
-                    } = &mut *state;
-                    let subs = pending_dv_updates
-                        .get(&fd.field)
-                        .map(|updates| {
-                            updates
-                                .iter()
-                                .filter(|u| u.del_gen <= max_del_gen)
-                                .map(DocValuesFieldUpdates::iterator)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let mut updates = merged_iterator(subs);
-                    pending_deletes.on_doc_values_update(&field_info_mut, &mut updates)?;
-                }
-
-                {
-                    let empty_updates = crate::codecs::stub::BufferedUpdates::default();
-                    let write_state = SegmentWriteState::with_suffix(
-                        &NoOutputInfoStream,
-                        Arc::clone(&field_tracking) as Arc<dyn Directory>,
-                        &state.info.info,
-                        &single_field_infos,
-                        &empty_updates,
-                        &*flush_context,
-                        segment_suffix.clone(),
-                    );
-
-                    let mut consumer = doc_values_format.fields_consumer(&write_state)?;
-
-                    let merged_producer = MergedDvProducer {
-                        reader: Arc::clone(&reader_arc),
-                        dv_type: fd.dv_type,
-                        field: fd.field.clone(),
-                        numeric_updates: fd.numeric_updates.clone(),
-                        binary_updates: fd.binary_updates.clone(),
-                    };
-
-                    // try-with-resources (`ReadersAndUpdates.java:335-455`): the
-                    // consumer is closed on every exit; a failed write keeps its
-                    // own error, with the close's failure suppressed into it.
-                    let added = if fd.dv_type == DocValuesType::BINARY {
-                        consumer.add_binary_field(&field_info_mut, &merged_producer)
-                    } else {
-                        consumer.add_numeric_field(&field_info_mut, &merged_producer)
-                    };
-                    let closed = consumer.close();
-                    match (added, closed) {
-                        (Err(mut error), Err(suppressed)) => {
-                            error.add_suppressed(suppressed);
-                            return Err(error);
-                        }
-                        (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
-                        (Ok(()), Ok(())) => {}
-                    }
-                }
-
-                state.info.advance_doc_values_gen();
-                written_field_infos.insert(fd.field.clone(), field_info_mut);
-
-                // `fieldFiles.put(fieldInfo.number, trackingDir.getCreatedFiles())`
-                // (`ReadersAndUpdates.java:459`).
-                debug_assert!(!new_dv_files.contains_key(field_number));
-                new_dv_files.insert(field_number, field_tracking.get_created_files_ordered());
-            }
+            let HandledDvUpdates {
+                field_files,
+                new_overlays,
+                mut written_field_infos,
+            } = self.handle_dv_updates(
+                state,
+                &field_infos,
+                dir,
+                codec.doc_values_format(),
+                &reader,
+                max_del_gen,
+                info_stream,
+            )?;
             let field_infos = if written_field_infos.is_empty() {
                 field_infos
             } else {
@@ -2394,7 +2398,7 @@ impl ReadersAndUpdates {
                 for fi in field_infos.iter() {
                     let fi = match written_field_infos.remove(&fi.name) {
                         Some(written) => written,
-                        None => Self::clone_field_info(fi, fi.get_field_number()),
+                        None => fi.clone(),
                     };
                     updated.push(fi);
                 }
@@ -2402,107 +2406,313 @@ impl ReadersAndUpdates {
             };
 
             // Write the FieldInfos generation file; only the files that write
-            // creates are the field-infos files (`ReadersAndUpdates.java:598-612`).
-            let fi_files = Self::write_field_infos_gen(
-                &mut *state,
-                &field_infos,
-                dir,
-                codec.field_infos_format(),
-            )?;
-            state.info.set_field_infos_files(fi_files);
-
-            // Merge with existing DV updates files.
-            debug_assert!(!new_dv_files.is_empty());
-            let existing: Vec<(i32, JavaHashSet)> = state
-                .info
-                .get_doc_values_updates_files()
-                .iter()
-                .map(|(k, v)| (k, v.clone()))
-                .collect();
-            for (k, v) in existing {
-                if !new_dv_files.contains_key(k) {
-                    new_dv_files.insert(k, v);
-                }
-            }
-            state.info.set_doc_values_updates_files(
-                new_dv_files
-                    .iter()
-                    .map(|(k, v)| (k, v.iter().cloned().collect::<Vec<_>>()))
-                    .collect::<Vec<_>>(),
-            );
-
-            // Prune the now-written DV updates.  We take each Vec out of the map
-            // to avoid simultaneous immutable/mutable borrows of the same Vec.
-            let mut bytes_freed = 0i64;
-            let mut fields_to_remove = Vec::new();
-            for (field_name, updates) in state.pending_dv_updates.iter_mut() {
-                let original = std::mem::take(updates);
-                let mut kept = Vec::new();
-                for update in original {
-                    if update.del_gen > max_del_gen {
-                        // The update itself stays pending, as Java's list keeps
-                        // the same object (`ReadersAndUpdates.java:715-736`), so
-                        // the RAM it was charged is the RAM later freed.
-                        kept.push(update);
-                    } else {
-                        bytes_freed += update.ram_bytes_used();
-                    }
-                }
-                if kept.is_empty() {
-                    fields_to_remove.push(field_name.clone());
-                } else {
-                    *updates = kept;
-                }
-            }
-            for f in fields_to_remove {
-                state.pending_dv_updates.remove(&f);
-            }
-            let new_ram = self
-                .ram_bytes_used
-                .fetch_sub(bytes_freed, Ordering::Relaxed)
-                - bytes_freed;
-            // `assert bytes >= 0` (`ReadersAndUpdates.java:739`): evaluated only
-            // in builds with `debug_assertions`, this port's `-ea`, where it fails
-            // as Java's `AssertionError` (no message), which the writer's `catch
-            // (Error)` sites turn into a tragedy.
-            if cfg!(debug_assertions) && new_ram < 0 {
-                return Err(LuceneError::from(LuceneErrorKind::AssertionError(
-                    String::new(),
-                )));
-            }
-
-            Ok(())
-        })();
+            // creates are the field-infos files.
+            let field_infos_files =
+                Self::write_field_infos_gen(state, &field_infos, dir, codec.field_infos_format())?;
+            Ok(WrittenFieldUpdates {
+                field_infos_files,
+                new_dv_files: field_files,
+                new_overlays,
+            })
+        });
         // `finally { if (reader != this.reader) { reader.close(); } }`
-        let closed = if opened_here {
-            crate::index::IndexReader::close(&*reader_arc)
-        } else {
-            Ok(())
-        };
-        written?;
-        closed?;
-
-        // Reopen the reader if one is open.
-        if state.reader.is_some() {
-            self.swap_new_reader_with_latest_live_docs(state)?;
+        if opened_here {
+            crate::index::IndexReader::close(&*reader)?;
         }
+        written.map_err(Thrown::rethrow)
+    }
 
-        Ok(true)
+    /// Writes a new generation of doc values for every field with an update to
+    /// apply.
+    ///
+    /// Set-only updates become a sparse delta generation overlaid at read time
+    /// while
+    /// [`max_doc_values_overlays`](LiveIndexWriterConfig::max_doc_values_overlays)
+    /// allows it; a removal, and overlays being off, rewrite the whole column.
+    ///
+    /// Equivalent to the private `ReadersAndUpdates.handleDVUpdates`. Java sets
+    /// `fieldInfo.setDocValuesGen(nextDocValuesGen)` on the very `FieldInfo`
+    /// the segment's new `FieldInfos` holds, and hands that same object to the
+    /// doc-values consumer, so the field-infos generation written afterwards
+    /// records each updated field's doc-values generation *and* the attributes
+    /// the consumer put — `PerFieldDocValuesFormat` records its format and
+    /// suffix there. The port's `FieldInfos` is immutable once built, so each
+    /// field's info is returned as the consumer left it, for the caller to swap
+    /// in before it writes the field infos.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever reading the prior generations or writing the new one
+    /// raises.
+    #[allow(clippy::too_many_arguments)]
+    fn handle_dv_updates(
+        &self,
+        state: &mut RauState,
+        infos: &FieldInfos,
+        dir: &Arc<dyn Directory>,
+        dv_format: &dyn DocValuesFormat,
+        reader: &Arc<SegmentReader>,
+        max_del_gen: i64,
+        info_stream: &dyn InfoStream,
+    ) -> Result<HandledDvUpdates> {
+        let mut handled = HandledDvUpdates {
+            field_files: JavaIntHashMap::new(),
+            new_overlays: JavaIntHashMap::new(),
+            written_field_infos: HashMap::new(),
+        };
+        for (field, updates) in state.pending_dv_updates.iter() {
+            let dv_type = updates[0].dv_type;
+            debug_assert!(
+                matches!(
+                    dv_type,
+                    DocValuesType::NUMERIC | DocValuesType::BINARY | DocValuesType::SORTED_NUMERIC
+                ),
+                "unsupported type: {dv_type:?}"
+            );
+            // The updates that are safe to apply.
+            let updates_to_apply: Arc<[Arc<DocValuesFieldUpdates>]> = updates
+                .iter()
+                .filter(|update| update.del_gen <= max_del_gen)
+                .cloned()
+                .collect();
+            if updates_to_apply.is_empty() {
+                // nothing to apply yet
+                continue;
+            }
+            let bytes: i64 = updates_to_apply.iter().map(|u| u.ram_bytes_used()).sum();
+            if info_stream.is_enabled("BD") {
+                info_stream.message(
+                    "BD",
+                    &format!(
+                        "now write {} pending numeric DV updates for field={}, seg={}, bytes={:.3} MB",
+                        updates_to_apply.len(),
+                        field,
+                        state.info,
+                        bytes as f64 / 1024. / 1024.
+                    ),
+                );
+            }
+            let next_doc_values_gen = state.info.get_next_doc_values_gen();
+            let segment_suffix = radix36(next_doc_values_gen as u64);
+            let max_doc = state.info.info.max_doc()?;
+            let updates_context = flush_io_context(FlushInfo::new(max_doc, bytes));
+            let field_info = infos.field_info(field);
+            debug_assert!(field_info.is_some());
+            // Without assertions Java dereferences the null `fieldInfo`.
+            let mut field_info = field_info.ok_or_else(LuceneError::null_pointer)?.clone();
+            let field_number = field_info.get_field_number();
+            // The field's current overlay `{baseGen, deltas...}`, if any.
+            // `base_gen` is the recorded base once the field has deltas,
+            // otherwise the field's current column (-1 = core, or an earlier
+            // dense generation).
+            let existing_overlay = state.info.get_doc_values_overlay(field_number);
+            let (base_gen, prior_gens): (i64, &[i64]) = match existing_overlay.as_deref() {
+                Some(overlay) => (overlay[0], &overlay[1..]),
+                None => (field_info.get_doc_values_gen(), &[]),
+            };
+            let any_removal = updates_to_apply.iter().any(|update| update.any_reset());
+            // Set-only updates become a sparse delta generation overlaid at read
+            // time; a removal falls back to the dense rewrite. (Skip-indexed
+            // fields can't reach here: IndexWriter rejects doc-values updates on
+            // them.) A single-valued sorted-numeric update writes a single-valued
+            // delta; the base column may be single- or multi-valued and is
+            // preserved per-doc by the sorted-numeric merge/overlay.
+            let sparse_delta = self.config.max_doc_values_overlays() > 0 && !any_removal;
+            // Past maxDocValuesOverlays, fold the prior deltas into this write as
+            // one sparse generation (base untouched) instead of appending another.
+            let compact = sparse_delta
+                && prior_gens.len() as i64 >= i64::from(self.config.max_doc_values_overlays());
+            let mut delta_producers: Vec<Arc<dyn DocValuesProducer>> = Vec::new();
+            // The sum of the delta generations' docs-with-value counts (>= distinct).
+            let mut delta_coverage = 0i64;
+            // Open the prior deltas to measure their coverage; a sparse fold keeps
+            // the base separate (the core column or an earlier dense generation)
+            // and merges only the deltas.
+            if compact {
+                let opened = IOUtils::try_block(|| {
+                    for &gen in prior_gens {
+                        let gen_infos = FieldInfos::new(vec![SegmentDocValuesProducer::with_gen(
+                            &field_info,
+                            gen,
+                        )?])?;
+                        let read_state = SegmentReadState::with_suffix(
+                            state.info.info.directory.clone(),
+                            &state.info.info,
+                            &gen_infos,
+                            &*DEFAULT_IO_CONTEXT,
+                            radix36(gen as u64),
+                        );
+                        let producer: Arc<dyn DocValuesProducer> =
+                            Arc::from(dv_format.fields_producer(&read_state)?);
+                        delta_producers.push(Arc::clone(&producer));
+                        // Count docs-with-value by iteration: cost() is only an
+                        // estimate (SimpleText reports maxDoc for sparse columns)
+                        // and deltas are small by construction.
+                        delta_coverage += match dv_type {
+                            DocValuesType::BINARY => Self::docs_with_value_count(&mut *non_null(
+                                producer.get_binary(&field_info)?,
+                                &field_info,
+                            )?)?,
+                            DocValuesType::SORTED_NUMERIC => {
+                                Self::docs_with_value_count(&mut *non_null(
+                                    producer.get_sorted_numeric(&field_info)?,
+                                    &field_info,
+                                )?)?
+                            }
+                            _ => Self::docs_with_value_count(&mut *non_null(
+                                producer.get_numeric(&field_info)?,
+                                &field_info,
+                            )?)?,
+                        };
+                    }
+                    Ok(())
+                });
+                if let Err(error) = opened {
+                    // The `finally` below owns the normal close; close here if
+                    // opening a delta fails first.
+                    IOUtils::close_while_handling_exception(
+                        delta_producers.iter().map(|p| Some(|| p.close())),
+                    )?;
+                    return Err(error.rethrow());
+                }
+            }
+            // Fold into one dense column (reclaiming the base) once the deltas
+            // cover at least FOLD_TO_DENSE_COVERAGE_RATIO of the segment.
+            let fold_to_dense = compact
+                && delta_coverage as f64 >= f64::from(max_doc) * FOLD_TO_DENSE_COVERAGE_RATIO;
+            field_info.set_doc_values_gen(next_doc_values_gen);
+            // Separately also track which files were created for this gen: only
+            // the files this field's consumer creates belong to its generation.
+            let tracking_dir = Arc::new(TrackingDirectoryWrapper::new(Box::new(SharedDirectory(
+                Arc::clone(dir),
+            ))));
+            // Java's try-with-resources over the consumer, whose `finally` closes
+            // the delta producers: a failure there replaces the one in flight.
+            let written = IOUtils::try_block(|| {
+                let field_infos = FieldInfos::new(vec![field_info.clone()])?;
+                let empty_updates = crate::codecs::stub::BufferedUpdates::default();
+                let write_state = SegmentWriteState::with_suffix(
+                    &NoOutputInfoStream,
+                    Arc::clone(&tracking_dir) as Arc<dyn Directory>,
+                    &state.info.info,
+                    &field_infos,
+                    &empty_updates,
+                    &*updates_context,
+                    segment_suffix,
+                );
+                let mut fields_consumer = dv_format.fields_consumer(&write_state)?;
+                // The consumer is closed on every exit; a failed write keeps its
+                // own error, with the close's failure suppressed into it.
+                IOUtils::try_with_resource(
+                    &mut fields_consumer,
+                    |fields_consumer| {
+                        state.pending_deletes.on_doc_values_update(
+                            &field_info,
+                            &mut update_supplier(&updates_to_apply),
+                        )?;
+                        let source = if sparse_delta && !compact {
+                            // Write only the updated docs; unchanged docs come from the
+                            // base at read time.
+                            MergeSource::UpdatesOnly
+                        } else if compact && !fold_to_dense {
+                            // A sparse fold merges the prior deltas (stays sparse).
+                            MergeSource::Deltas(delta_producers.clone().into())
+                        } else {
+                            // A dense rewrite (removal or fold-to-dense) merges the
+                            // base column.
+                            MergeSource::Column(Arc::clone(reader))
+                        };
+                        let producer = UpdatedDvProducer {
+                            field_info: field_info.clone(),
+                            dv_type,
+                            source,
+                            updates: Arc::clone(&updates_to_apply),
+                        };
+                        match dv_type {
+                            DocValuesType::BINARY => {
+                                fields_consumer.add_binary_field(&field_info, &producer)
+                            }
+                            // write the numeric updates to a new gen'd docvalues file
+                            DocValuesType::NUMERIC => {
+                                fields_consumer.add_numeric_field(&field_info, &producer)
+                            }
+                            _ => {
+                                debug_assert_eq!(
+                                    dv_type,
+                                    DocValuesType::SORTED_NUMERIC,
+                                    "unsupported type: {dv_type:?}"
+                                );
+                                // The update is single-valued but the base column may be
+                                // multi-valued, so merge/overlay natively as
+                                // sorted-numeric (the update wins per doc, other docs
+                                // keep their whole set).
+                                fields_consumer.add_sorted_numeric_field(&field_info, &producer)
+                            }
+                        }
+                    },
+                    |fields_consumer| fields_consumer.close(),
+                )
+            });
+            IOUtils::close(delta_producers.iter().map(|p| Some(|| p.close())))?;
+            written.map_err(Thrown::rethrow)?;
+
+            // Stage the field's overlay generations; `write_field_updates` commits
+            // them to the commit info only if the whole batch succeeds, so a later
+            // field's failure (whose rollback deletes these gen files) never leaves
+            // info referencing them. Packed as `{baseGen, deltas...}`.
+            let packed = if compact && !fold_to_dense {
+                // The single folded generation replaces the prior deltas (base kept).
+                vec![base_gen, next_doc_values_gen]
+            } else if sparse_delta && !compact {
+                // Prepend this generation to the field's overlay list (base
+                // unchanged; -1 = the core column).
+                let mut packed = Vec::with_capacity(prior_gens.len() + 2);
+                packed.extend([base_gen, next_doc_values_gen]);
+                packed.extend_from_slice(prior_gens);
+                packed
+            } else {
+                // A dense rewrite (removal or fold-to-dense) is a single column
+                // again: clear the overlay.
+                vec![-1]
+            };
+            handled.new_overlays.insert(field_number, packed);
+            state.info.advance_doc_values_gen();
+            debug_assert!(!handled.field_files.contains_key(field_number));
+            handled
+                .field_files
+                .insert(field_number, tracking_dir.get_created_files_ordered());
+            handled
+                .written_field_infos
+                .insert(field.clone(), field_info);
+        }
+        Ok(handled)
+    }
+
+    /// The exact number of docs with a value; the iterator is consumed.
+    ///
+    /// Equivalent to the private static
+    /// `ReadersAndUpdates.docsWithValueCount(DocIdSetIterator)`.
+    fn docs_with_value_count<I: DocIdSetIterator + ?Sized>(it: &mut I) -> Result<i64> {
+        let mut count = 0;
+        while it.next_doc()? != NO_MORE_DOCS {
+            count += 1;
+        }
+        Ok(count)
     }
 
     /// Refuses a second doc-values update packet carrying a generation the
     /// segment has already buffered.
     ///
     /// Equivalent to the private `org.apache.lucene.index.ReadersAndUpdates#assertNoDupGen`
-    /// (`ReadersAndUpdates.java:130-139`), reached only from an assertion
-    /// (`assert assertNoDupGen(...)`, `ReadersAndUpdates.java:152`).
+    /// (`ReadersAndUpdates.java:150-159`), reached only from an assertion
+    /// (`assert assertNoDupGen(...)`, `ReadersAndUpdates.java:172`).
     ///
     /// # Panics
     ///
     /// Panics with Java's `AssertionError` message when `update`'s generation
     /// is already present in `field_updates`.
     fn assert_no_dup_gen(
-        field_updates: &[DocValuesFieldUpdates],
+        field_updates: &[Arc<DocValuesFieldUpdates>],
         update: &DocValuesFieldUpdates,
         info: &SegmentCommitInfo,
     ) -> bool {
@@ -2524,6 +2734,11 @@ impl ReadersAndUpdates {
     fn clone_field_info(fi: &FieldInfo, field_number: i32) -> FieldInfo {
         let mut cloned = fi.clone();
         cloned.number = field_number;
+        // `new HashMap<>(fi.attributes())`: attributes read from a file are
+        // sorted by key, and the copy, which is what the new generation of
+        // field infos is written from, is in hash order.
+        let attributes = JavaStringMap::Hash(cloned.attributes_shared().to_java_hash_map());
+        cloned.set_attributes(attributes);
         cloned
     }
 
@@ -2570,16 +2785,19 @@ impl ReadersAndUpdates {
         let new_reader =
             SegmentReader::new_shared(snapshot, reader, live_docs, hard_live_docs, num_docs, true)?;
         let new_reader = Arc::new(new_reader);
-        // Java's `success2` guard: the old reader is released only once
-        // `onNewReader` has succeeded, and the new one is released otherwise.
-        match Self::init_pending_deletes_parts(info, pending_deletes, &new_reader) {
-            Ok(()) => {
-                reader.dec_ref()?;
-                Ok(new_reader)
-            }
-            Err(err) => {
+        // `boolean success2 = false; try { pendingDeletes.onNewReader(newReader,
+        // info); reader.decRef(); success2 = true; } finally { if (success2 ==
+        // false) newReader.decRef(); }`: a failure of the last call replaces
+        // the first one.
+        let released = IOUtils::try_block(|| {
+            Self::init_pending_deletes_parts(info, pending_deletes, &new_reader)?;
+            reader.dec_ref()
+        });
+        match released {
+            Ok(()) => Ok(new_reader),
+            Err(thrown) => {
                 new_reader.dec_ref()?;
-                Err(err)
+                Err(thrown.rethrow())
             }
         }
     }
@@ -2664,7 +2882,7 @@ impl ReadersAndUpdates {
     /// The pending deletes are a parameter of their own because
     /// `PendingDeletes.numDeletesToMerge` hands this supplier to the merge
     /// policy while the supplier re-enters that very `PendingDeletes`
-    /// (`ReadersAndUpdates.java:238-252`); see
+    /// (`ReadersAndUpdates.java:272-286`); see
     /// [`PendingDeletes::num_deletes_to_merge`].
     fn get_latest_reader_parts<P>(
         reader: &mut Option<Arc<SegmentReader>>,
@@ -2677,7 +2895,7 @@ impl ReadersAndUpdates {
     {
         if reader.is_none() {
             // Get a reader and dec the ref right away; we just make sure we
-            // have a reader (`ReadersAndUpdates.java:243-246`).
+            // have a reader (`ReadersAndUpdates.java:277-280`).
             Self::get_reader_parts(
                 reader,
                 info,
@@ -2699,7 +2917,7 @@ impl ReadersAndUpdates {
     /// Returns how many deletions a merge of this segment would reclaim.
     ///
     /// Equivalent to `ReadersAndUpdates.numDeletesToMerge(MergePolicy)`
-    /// (`ReadersAndUpdates.java:238-240`):
+    /// (`ReadersAndUpdates.java:272-274`):
     /// `pendingDeletes.numDeletesToMerge(policy, this::getLatestReader)`, which
     /// dispatches to [`PendingSoftDeletes::num_deletes_to_merge`] or
     /// [`PendingDeletes::num_deletes_to_merge`]. The supplier is
@@ -2769,27 +2987,22 @@ impl ReadersAndUpdates {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // We must carry over any still-pending DV updates because they were not
-        // successfully written.
-        let pending: Vec<(String, Vec<DocValuesFieldUpdates>)> = state
-            .pending_dv_updates
-            .iter()
-            .map(|(field, updates)| {
-                (
-                    field.clone(),
-                    updates.iter().map(|u| u.clone_for_merge()).collect(),
-                )
-            })
-            .collect();
-        // `mergingDVUpdates.get` then `put` (`ReadersAndUpdates.java:846-852`).
-        for (field, updates) in pending {
-            if state.merging_dv_updates.get(&field).is_none() {
-                state.merging_dv_updates.insert(field.clone(), Vec::new());
+        // successfully written, e.g. because there was a hole in the delGens, or
+        // they arrived after we wrote all DVs for merge but before we set
+        // isMerging here. With overlays enabled the carry-over reads pending
+        // updates from disk at merge commit instead, so we skip seeding the
+        // in-heap buffer.
+        if self.config.max_doc_values_overlays() == 0 {
+            let RauState {
+                pending_dv_updates,
+                merging_dv_updates,
+                ..
+            } = &mut *state;
+            for (field, updates) in pending_dv_updates.iter() {
+                merging_dv_updates
+                    .compute_if_absent(field, Vec::new)
+                    .extend(updates.iter().cloned());
             }
-            state
-                .merging_dv_updates
-                .get_mut(&field)
-                .expect("INVARIANT: the field was just mapped")
-                .extend(updates);
         }
 
         // `getReader(context)`, under the state lock already held.
@@ -2841,68 +3054,112 @@ impl ReadersAndUpdates {
 }
 
 // ---------------------------------------------------------------------------
-// MergedDvProducer — merges on-disk DV with in-memory updates
+// UpdatedDvProducer — the column a field's updates are written from
 // ---------------------------------------------------------------------------
 
-/// A `DocValuesProducer` that merges on-disk doc values with in-memory updates
-/// for a single field, giving updates precedence.
-///
-/// Equivalent to the two anonymous `EmptyDocValuesProducer` subclasses of
-/// `ReadersAndUpdates.handleDVUpdates` (`ReadersAndUpdates.java:350-470`): the
-/// binary one overrides only `getBinary`, the numeric one only `getNumeric`,
-/// and both ignore the `FieldInfo` they are asked with, serving the field being
-/// updated. Every other member is `EmptyDocValuesProducer`'s and throws
-/// `UnsupportedOperationException`; `getMergeInstance` is
-/// `DocValuesProducer`'s, which returns `this`.
-#[derive(Clone)]
-struct MergedDvProducer {
-    reader: Arc<SegmentReader>,
-    /// Which of the two Java producers this is: `BINARY` or `NUMERIC`.
-    dv_type: DocValuesType,
-    field: String,
-    numeric_updates: HashMap<i32, Option<i64>>,
-    binary_updates: HashMap<i32, Option<BytesRef>>,
+/// `updateSupplier.apply(fieldInfo)`: a fresh merge over the updates. For a
+/// document several packets updated, the one with the highest delGen wins,
+/// whatever order the packets sit in the list — the updates a merge carried
+/// over arrive in hash order.
+fn update_supplier(updates: &[Arc<DocValuesFieldUpdates>]) -> MergedIterator<'static> {
+    merged_iterator(updates.iter().map(|u| u.shared_iterator()).collect())
 }
 
-impl std::fmt::Debug for MergedDvProducer {
+/// What the updates are merged into.
+#[derive(Clone)]
+enum MergeSource {
+    /// Nothing: only the updated documents are written (a sparse delta).
+    UpdatesOnly,
+    /// The prior sparse deltas, newest first (a sparse fold).
+    Deltas(Arc<[Arc<dyn DocValuesProducer>]>),
+    /// The field's whole column (a dense rewrite).
+    Column(Arc<SegmentReader>),
+}
+
+/// The `DocValuesProducer` one field's updates are written from.
+///
+/// Equivalent to the three anonymous `EmptyDocValuesProducer` subclasses of
+/// `ReadersAndUpdates.handleDVUpdates`: the binary one overrides only
+/// `getBinary`, the numeric one only `getNumeric`, the sorted-numeric one only
+/// `getSortedNumeric`, and all ignore the `FieldInfo` they are asked with,
+/// serving the field being updated. Every other member is
+/// `EmptyDocValuesProducer`'s and throws `UnsupportedOperationException`;
+/// `getMergeInstance` is `DocValuesProducer`'s, which returns `this`.
+#[derive(Clone)]
+struct UpdatedDvProducer {
+    field_info: FieldInfo,
+    /// Which of the three classes this is.
+    dv_type: DocValuesType,
+    source: MergeSource,
+    /// `updatesToApply`, which every getter merges anew.
+    updates: Arc<[Arc<DocValuesFieldUpdates>]>,
+}
+
+impl std::fmt::Debug for UpdatedDvProducer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MergedDvProducer")
-            .field("field", &self.field)
+        f.debug_struct("UpdatedDvProducer")
+            .field("field", &self.field_info.name)
             .finish_non_exhaustive()
     }
 }
 
-impl MergedDvProducer {
-    /// The `UnsupportedOperationException` `EmptyDocValuesProducer` throws.
-    fn unsupported(_method: &str) -> LuceneError {
-        LuceneError::unsupported_operation(String::new())
-    }
+/// The `UnsupportedOperationException` `EmptyDocValuesProducer` throws.
+fn unsupported<T>() -> Result<T> {
+    Err(LuceneError::unsupported_operation(String::new()))
 }
 
-impl DocValuesProducer for MergedDvProducer {
-    /// The numeric producer's `getNumeric` (`ReadersAndUpdates.java:399-441`):
-    /// `reader.getNumericDocValues(field)` merged with the updates.
+impl DocValuesProducer for UpdatedDvProducer {
     fn get_numeric(&self, _field: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
         if self.dv_type != DocValuesType::NUMERIC {
-            return Err(Self::unsupported("getNumeric"));
+            return unsupported();
         }
-        let on_disk = self.reader.get_numeric_doc_values(&self.field)?;
+        let iterator = update_supplier(&self.updates);
+        let on_disk = match &self.source {
+            MergeSource::UpdatesOnly => {
+                return Ok(Some(Box::new(as_numeric_doc_values(iterator))));
+            }
+            MergeSource::Deltas(producers) => {
+                // `overlayNumeric(deltaProducers, fieldInfo)`.
+                let mut layers = Vec::with_capacity(producers.len());
+                for producer in producers.iter() {
+                    layers.push(non_null(
+                        producer.get_numeric(&self.field_info)?,
+                        &self.field_info,
+                    )?);
+                }
+                Some(Box::new(OverlayNumericDocValues::new(layers)) as Box<dyn NumericDocValues>)
+            }
+            MergeSource::Column(reader) => reader.get_numeric_doc_values(&self.field_info.name)?,
+        };
         Ok(Some(Box::new(MergedNumericDocValues::new(
-            on_disk,
-            &self.numeric_updates,
+            on_disk, iterator,
         ))))
     }
 
-    /// The binary producer's `getBinary` (`ReadersAndUpdates.java:352-395`):
-    /// `reader.getBinaryDocValues(field)` merged with the updates.
     fn get_binary(&self, _field: &FieldInfo) -> Result<Option<Box<dyn BinaryDocValues>>> {
         if self.dv_type != DocValuesType::BINARY {
-            return Err(Self::unsupported("getBinary"));
+            return unsupported();
         }
-        let on_disk = self.reader.get_binary_doc_values(&self.field)?;
+        let iterator = update_supplier(&self.updates);
+        let on_disk = match &self.source {
+            MergeSource::UpdatesOnly => {
+                return Ok(Some(Box::new(as_binary_doc_values(iterator))));
+            }
+            MergeSource::Deltas(producers) => {
+                // `overlayBinary(deltaProducers, fieldInfo)`.
+                let mut layers = Vec::with_capacity(producers.len());
+                for producer in producers.iter() {
+                    layers.push(non_null(
+                        producer.get_binary(&self.field_info)?,
+                        &self.field_info,
+                    )?);
+                }
+                Some(Box::new(OverlayBinaryDocValues::new(layers)) as Box<dyn BinaryDocValues>)
+            }
+            MergeSource::Column(reader) => reader.get_binary_doc_values(&self.field_info.name)?,
+        };
         Ok(Some(Box::new(MergedBinaryDocValues::new(
-            on_disk,
-            &self.binary_updates,
+            on_disk, iterator,
         ))))
     }
 
@@ -2910,294 +3167,333 @@ impl DocValuesProducer for MergedDvProducer {
         &self,
         _field: &FieldInfo,
     ) -> Result<Option<Box<dyn crate::index::SortedDocValues>>> {
-        Err(Self::unsupported("getSorted"))
+        unsupported()
     }
 
     fn get_sorted_numeric(
         &self,
         _field: &FieldInfo,
-    ) -> Result<Option<Box<dyn crate::index::SortedNumericDocValues>>> {
-        Err(Self::unsupported("getSortedNumeric"))
+    ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
+        if self.dv_type != DocValuesType::SORTED_NUMERIC {
+            return unsupported();
+        }
+        let iterator = update_supplier(&self.updates);
+        let on_disk = match &self.source {
+            MergeSource::UpdatesOnly => {
+                // Single-valued, as a singleton column.
+                return Ok(Some(Box::new(DocValues::singleton_numeric(Box::new(
+                    as_numeric_doc_values(iterator),
+                ))?)));
+            }
+            // `overlaySortedNumeric(deltaProducers, fieldInfo)`.
+            MergeSource::Deltas(producers) => Some(OverlaySortedNumericDocValues::from(
+                &self.field_info,
+                producers,
+            )?),
+            MergeSource::Column(reader) => {
+                reader.get_sorted_numeric_doc_values(&self.field_info.name)?
+            }
+        };
+        match on_disk {
+            Some(on_disk) if DocValues::is_singleton(on_disk.as_ref()) => {
+                let singleton_on_disk = DocValues::unwrap_singleton_numeric(on_disk)?;
+                Ok(Some(Box::new(DocValues::singleton_numeric(Box::new(
+                    MergedNumericDocValues::new(singleton_on_disk, iterator),
+                ))?)))
+            }
+            // Multi-valued, or no column: `unwrapSingleton(null)` is `null`.
+            on_disk => Ok(Some(Box::new(MergedSortedNumericDocValues::new(
+                on_disk, iterator,
+            )))),
+        }
     }
 
     fn get_sorted_set(
         &self,
         _field: &FieldInfo,
     ) -> Result<Option<Box<dyn crate::index::SortedSetDocValues>>> {
-        Err(Self::unsupported("getSortedSet"))
+        unsupported()
     }
 
     fn get_skipper(
         &self,
         _field: &FieldInfo,
     ) -> Result<Option<Box<dyn crate::index::DocValuesSkipper>>> {
-        Err(Self::unsupported("getSkipper"))
+        unsupported()
     }
 
     fn check_integrity(&self) -> Result<()> {
-        Err(Self::unsupported("checkIntegrity"))
+        unsupported()
     }
 
     /// Inherited from `DocValuesProducer.getMergeInstance()`, which returns
-    /// `this`; the clone shares the reader and holds the same updates.
+    /// `this`; the clone shares the source and the updates.
     fn get_merge_instance(&self) -> Result<Box<dyn DocValuesProducer>> {
         Ok(Box::new(self.clone()))
     }
 
     fn close(&self) -> Result<()> {
-        Err(Self::unsupported("close"))
+        unsupported()
     }
 }
 
-/// Merged numeric doc values: on-disk values overlaid with in-memory updates.
-///
-/// `next_doc` is the merge sort of `ReadersAndUpdates.MergedDocValues.nextDoc()`
-/// (`ReadersAndUpdates.java:512-540`): the next document is the smaller of the
-/// on-disk cursor and the update cursor; an update wins on a tie, and a
-/// document whose update clears the value is skipped — so a document that only
-/// an update gives a value to is visited, and a reset document is not.
-struct MergedNumericDocValues {
-    on_disk: Option<Box<dyn NumericDocValues>>,
-    updates: HashMap<i32, Option<i64>>,
-    doc_id: i32,
-    current_long: i64,
-    /// The on-disk cursor's document, `docIDOnDisk`.
-    doc_on_disk: i32,
-    /// The updated documents, in increasing order, and the update cursor.
-    update_docs: Vec<i32>,
-    update_pos: usize,
-    /// The update cursor's document, `updateDocID`.
-    update_doc: i32,
+/// Which of the two inputs supplies the current value:
+/// `MergedDocValues.currentValuesSupplier`.
+#[derive(Clone, Copy)]
+enum ValuesSupplier {
+    /// `null`: before the first document.
+    None,
+    OnDisk,
+    Updates,
 }
 
-impl MergedNumericDocValues {
-    fn new(
-        on_disk: Option<Box<dyn NumericDocValues>>,
-        updates: &HashMap<i32, Option<i64>>,
-    ) -> Self {
-        let mut update_docs: Vec<i32> = updates.keys().copied().collect();
-        update_docs.sort_unstable();
+/// Merges the current on-disk doc values with the updates, giving the updates
+/// precedence: the value of an update always wins over the on-disk one, and a
+/// document whose update removes the value is skipped.
+///
+/// Equivalent to `ReadersAndUpdates.MergedDocValues` and the anonymous
+/// doc-values views over it.
+struct MergedDocValues<D: MergedView + ?Sized> {
+    on_disk: Option<Box<D>>,
+    /// `updateIterator`, which `updateDocValues` reads its values from.
+    updates: MergedIterator<'static>,
+    /// The merged document, `docIDOut`.
+    doc_id_out: i32,
+    /// The document of the original doc values.
+    doc_id_on_disk: i32,
+    /// The document of the updates.
+    update_doc_id: i32,
+    supplier: ValuesSupplier,
+    /// The scratch bit set of `intoBitSet`.
+    scratch: Option<FixedBitSet>,
+}
+
+/// A kind of doc values an update is merged into, with the anonymous class of
+/// Java's view over the `MergedDocValues` of that kind.
+trait MergedView: DocValuesIterator {
+    const JAVA_VIEW_CLASS: &'static str;
+}
+
+impl MergedView for dyn NumericDocValues {
+    const JAVA_VIEW_CLASS: &'static str = "org.apache.lucene.index.ReadersAndUpdates$4";
+}
+
+impl MergedView for dyn BinaryDocValues {
+    const JAVA_VIEW_CLASS: &'static str = "org.apache.lucene.index.ReadersAndUpdates$1$1";
+}
+
+impl MergedView for dyn SortedNumericDocValues {
+    const JAVA_VIEW_CLASS: &'static str = "org.apache.lucene.index.ReadersAndUpdates$3$1";
+}
+
+/// Merged numeric doc values: `handleMergedNumericDocValues`.
+type MergedNumericDocValues = MergedDocValues<dyn NumericDocValues>;
+/// Merged binary doc values.
+type MergedBinaryDocValues = MergedDocValues<dyn BinaryDocValues>;
+/// Merged sorted-numeric doc values over a column that may be multi-valued.
+type MergedSortedNumericDocValues = MergedDocValues<dyn SortedNumericDocValues>;
+
+impl<D: MergedView + ?Sized> MergedDocValues<D> {
+    fn new(on_disk: Option<Box<D>>, updates: MergedIterator<'static>) -> Self {
         Self {
             on_disk,
-            updates: updates.clone(),
-            doc_id: -1,
-            current_long: 0,
-            doc_on_disk: -1,
-            update_docs,
-            update_pos: 0,
-            update_doc: -1,
+            updates,
+            doc_id_out: -1,
+            doc_id_on_disk: -1,
+            update_doc_id: -1,
+            supplier: ValuesSupplier::None,
+            scratch: None,
         }
+    }
+
+    /// The on-disk values, which supply the current one.
+    fn on_disk(&self) -> Result<&D> {
+        self.on_disk
+            .as_deref()
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 
-impl DocIdSetIterator for MergedNumericDocValues {
-    /// `ReadersAndUpdates$2$1` declares no `toString()`, so `java.lang.Object.toString()` applies
+impl<D: MergedView + ?Sized> DocIdSetIterator for MergedDocValues<D> {
+    /// The anonymous views over `MergedDocValues` declare no `toString()`, so
+    /// `java.lang.Object.toString()` applies
     /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
     fn java_to_string(&self) -> String {
-        crate::index::index_reader::java_object_to_string_stand_in(
-            "org.apache.lucene.index.ReadersAndUpdates$2$1",
-        )
+        crate::index::index_reader::java_object_to_string_stand_in(D::JAVA_VIEW_CLASS)
     }
+
     fn doc_id(&self) -> i32 {
-        self.doc_id
+        self.doc_id_out
     }
 
     fn next_doc(&mut self) -> Result<i32> {
         loop {
-            if self.doc_on_disk == self.doc_id {
-                self.doc_on_disk = match self.on_disk.as_mut() {
+            if self.doc_id_on_disk == self.doc_id_out {
+                self.doc_id_on_disk = match self.on_disk.as_mut() {
                     Some(on_disk) => on_disk.next_doc()?,
                     None => NO_MORE_DOCS,
                 };
             }
-            if self.update_doc == self.doc_id {
-                self.update_doc = match self.update_docs.get(self.update_pos) {
-                    Some(&doc) => {
-                        self.update_pos += 1;
-                        doc
-                    }
-                    None => NO_MORE_DOCS,
-                };
+            if self.update_doc_id == self.doc_id_out {
+                self.update_doc_id = self.updates.next_doc()?;
             }
-            let has_value = if self.doc_on_disk < self.update_doc {
-                // No update to this document: the on-disk value stands.
-                self.doc_id = self.doc_on_disk;
-                self.current_long = self
-                    .on_disk
-                    .as_ref()
-                    .expect("INVARIANT: an on-disk document has an on-disk iterator")
-                    .long_value()?;
-                true
-            } else {
-                self.doc_id = self.update_doc;
-                if self.doc_id == NO_MORE_DOCS {
-                    true
-                } else {
-                    match self.updates.get(&self.doc_id).copied().flatten() {
-                        Some(value) => {
-                            self.current_long = value;
-                            true
-                        }
-                        None => false,
-                    }
-                }
-            };
-            if has_value {
-                return Ok(self.doc_id);
+            if self.doc_id_on_disk < self.update_doc_id {
+                // No update to this doc: we use the on-disk values.
+                self.doc_id_out = self.doc_id_on_disk;
+                self.supplier = ValuesSupplier::OnDisk;
+                return Ok(self.doc_id_out);
+            }
+            self.doc_id_out = self.update_doc_id;
+            if self.doc_id_out == NO_MORE_DOCS {
+                return Ok(NO_MORE_DOCS);
+            }
+            self.supplier = ValuesSupplier::Updates;
+            if self.updates.has_value() {
+                return Ok(self.doc_id_out);
             }
         }
     }
 
-    /// `MergedDocValues.advance(int)` throws `UnsupportedOperationException`
-    /// (`ReadersAndUpdates.java:497-500`): the doc-values consumer only walks
-    /// the merged view with `nextDoc`.
+    /// `throw new UnsupportedOperationException()`: the doc-values consumer
+    /// only walks the merged view with `nextDoc`.
     fn advance(&mut self, _target: i32) -> Result<i32> {
-        Err(LuceneError::unsupported_operation(String::new()))
+        unsupported()
     }
 
+    /// `onDiskDocValues.cost()`.
+    ///
+    /// # Panics
+    ///
+    /// With Java's `NullPointerException` when the field has no on-disk values:
+    /// `cost` returns no `Result`.
     fn cost(&self) -> i64 {
-        self.on_disk.as_ref().map(|d| d.cost()).unwrap_or(0)
+        match self.on_disk.as_ref() {
+            Some(on_disk) => on_disk.cost(),
+            None => std::panic::panic_any(LuceneError::null_pointer()),
+        }
+    }
+
+    /// Reads the documents of the on-disk values in bulk into a scratch bit
+    /// set, applies the updates to it, and ORs it into `bit_set`, whose own bits
+    /// must not be cleared.
+    ///
+    /// Equivalent to `MergedDocValues.intoBitSet(int, FixedBitSet, int)`, to
+    /// which the anonymous views forward.
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        if self.on_disk.is_none() {
+            return default_into_bit_set(self, up_to, bit_set, offset);
+        }
+        // we need a scratch bitset because the param bitset doesn't allow bits to be cleared.
+        let mut scratch = match self.scratch.take() {
+            None => FixedBitSet::new(bit_set.length()),
+            Some(mut scratch) => match bit_set.length().checked_sub(1) {
+                Some(last) => FixedBitSet::ensure_capacity_and_clear(scratch, last),
+                // `ensureCapacityAndClear(scratch, -1)` only clears.
+                None => {
+                    scratch.clear_all();
+                    scratch
+                }
+            },
+        };
+        let on_disk = self
+            .on_disk
+            .as_mut()
+            .expect("INVARIANT: the values were just tested");
+        let updates = &mut self.updates;
+
+        on_disk.into_bit_set(up_to, &mut scratch, offset)?;
+        self.doc_id_on_disk = on_disk.doc_id();
+
+        let mut doc = updates.doc_id();
+        while doc < up_to {
+            if updates.has_value() {
+                scratch.set((doc - offset) as usize);
+            } else {
+                scratch.clear((doc - offset) as usize);
+            }
+            doc = updates.next_doc()?;
+        }
+
+        FixedBitSet::or_range(&scratch, 0, bit_set, 0, bit_set.length());
+        self.scratch = Some(scratch);
+
+        // Iterate to find out current doc.
+        loop {
+            while updates.doc_id() < self.doc_id_on_disk && !updates.has_value() {
+                updates.next_doc()?;
+            }
+            if self.doc_id_on_disk != NO_MORE_DOCS
+                && updates.doc_id() == self.doc_id_on_disk
+                && !updates.has_value()
+            {
+                // The value of `doc_id_on_disk` is removed.
+                self.doc_id_on_disk = on_disk.next_doc()?;
+            } else {
+                break;
+            }
+        }
+
+        // Update `doc_id_out` and the supplier of the current value.
+        self.update_doc_id = updates.doc_id();
+        if self.doc_id_on_disk < self.update_doc_id {
+            self.doc_id_out = self.doc_id_on_disk;
+            self.supplier = ValuesSupplier::OnDisk;
+        } else {
+            self.doc_id_out = self.update_doc_id;
+            self.supplier = ValuesSupplier::Updates;
+        }
+        Ok(())
     }
 }
 
-impl DocValuesIterator for MergedNumericDocValues {
-    /// `MergedDocValues.advanceExact(int)` throws
-    /// `UnsupportedOperationException` (`ReadersAndUpdates.java:502-505`).
+impl<D: MergedView + ?Sized> DocValuesIterator for MergedDocValues<D> {
+    /// `throw new UnsupportedOperationException()`.
     fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        Err(LuceneError::unsupported_operation(String::new()))
+        unsupported()
     }
 }
 
 impl NumericDocValues for MergedNumericDocValues {
-    /// `mergedDocValues.currentValuesSupplier.longValue()`
-    /// (`ReadersAndUpdates.java:418-420`), with no assertion: the value of the
-    /// cursor `next_doc` last took it from, which an exhausted update cursor
-    /// keeps (`NumericDocValuesFieldUpdates.java:51-53, 61-63`).
     fn long_value(&self) -> Result<i64> {
-        Ok(self.current_long)
-    }
-}
-
-/// Merged binary doc values: on-disk values overlaid with in-memory updates.
-///
-/// `next_doc` is the same merge sort as [`MergedNumericDocValues`]'s.
-struct MergedBinaryDocValues {
-    on_disk: Option<Box<dyn BinaryDocValues>>,
-    updates: HashMap<i32, Option<BytesRef>>,
-    doc_id: i32,
-    current_binary: BytesRef,
-    doc_on_disk: i32,
-    update_docs: Vec<i32>,
-    update_pos: usize,
-    update_doc: i32,
-}
-
-impl MergedBinaryDocValues {
-    fn new(
-        on_disk: Option<Box<dyn BinaryDocValues>>,
-        updates: &HashMap<i32, Option<BytesRef>>,
-    ) -> Self {
-        let mut update_docs: Vec<i32> = updates.keys().copied().collect();
-        update_docs.sort_unstable();
-        Self {
-            on_disk,
-            updates: updates.clone(),
-            doc_id: -1,
-            current_binary: BytesRef::default(),
-            doc_on_disk: -1,
-            update_docs,
-            update_pos: 0,
-            update_doc: -1,
+        match self.supplier {
+            ValuesSupplier::None => Err(LuceneError::null_pointer()),
+            ValuesSupplier::OnDisk => self.on_disk()?.long_value(),
+            ValuesSupplier::Updates => Ok(self.updates.long_value()),
         }
-    }
-}
-
-impl DocIdSetIterator for MergedBinaryDocValues {
-    /// `ReadersAndUpdates$1$1` declares no `toString()`, so `java.lang.Object.toString()` applies
-    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
-    fn java_to_string(&self) -> String {
-        crate::index::index_reader::java_object_to_string_stand_in(
-            "org.apache.lucene.index.ReadersAndUpdates$1$1",
-        )
-    }
-    fn doc_id(&self) -> i32 {
-        self.doc_id
-    }
-
-    /// The merge sort of `ReadersAndUpdates.MergedDocValues.nextDoc()`; see
-    /// [`MergedNumericDocValues`].
-    fn next_doc(&mut self) -> Result<i32> {
-        loop {
-            if self.doc_on_disk == self.doc_id {
-                self.doc_on_disk = match self.on_disk.as_mut() {
-                    Some(on_disk) => on_disk.next_doc()?,
-                    None => NO_MORE_DOCS,
-                };
-            }
-            if self.update_doc == self.doc_id {
-                self.update_doc = match self.update_docs.get(self.update_pos) {
-                    Some(&doc) => {
-                        self.update_pos += 1;
-                        doc
-                    }
-                    None => NO_MORE_DOCS,
-                };
-            }
-            let has_value = if self.doc_on_disk < self.update_doc {
-                self.doc_id = self.doc_on_disk;
-                self.current_binary = self
-                    .on_disk
-                    .as_ref()
-                    .expect("INVARIANT: an on-disk document has an on-disk iterator")
-                    .binary_value()?;
-                true
-            } else {
-                self.doc_id = self.update_doc;
-                if self.doc_id == NO_MORE_DOCS {
-                    true
-                } else {
-                    match self.updates.get(&self.doc_id).cloned().flatten() {
-                        Some(value) => {
-                            self.current_binary = value;
-                            true
-                        }
-                        None => false,
-                    }
-                }
-            };
-            if has_value {
-                return Ok(self.doc_id);
-            }
-        }
-    }
-
-    /// `MergedDocValues.advance(int)` throws `UnsupportedOperationException`
-    /// (`ReadersAndUpdates.java:497-500`): the doc-values consumer only walks
-    /// the merged view with `nextDoc`.
-    fn advance(&mut self, _target: i32) -> Result<i32> {
-        Err(LuceneError::unsupported_operation(String::new()))
-    }
-
-    fn cost(&self) -> i64 {
-        self.on_disk.as_ref().map(|d| d.cost()).unwrap_or(0)
-    }
-}
-
-impl DocValuesIterator for MergedBinaryDocValues {
-    /// `MergedDocValues.advanceExact(int)` throws
-    /// `UnsupportedOperationException` (`ReadersAndUpdates.java:502-505`).
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        Err(LuceneError::unsupported_operation(String::new()))
     }
 }
 
 impl BinaryDocValues for MergedBinaryDocValues {
-    /// `mergedDocValues.currentValuesSupplier.binaryValue()`
-    /// (`ReadersAndUpdates.java:365-367`), with no assertion: the value of the
-    /// cursor `next_doc` last took it from, which an exhausted update cursor
-    /// keeps (`BinaryDocValuesFieldUpdates.java:55-65`).
     fn binary_value(&self) -> Result<BytesRef> {
-        Ok(self.current_binary.clone())
+        match self.supplier {
+            ValuesSupplier::None => Err(LuceneError::null_pointer()),
+            ValuesSupplier::OnDisk => self.on_disk()?.binary_value(),
+            ValuesSupplier::Updates => Ok(self.updates.binary_value()),
+        }
+    }
+}
+
+impl SortedNumericDocValues for MergedSortedNumericDocValues {
+    fn next_value(&mut self) -> Result<i64> {
+        match self.supplier {
+            ValuesSupplier::None => Err(LuceneError::null_pointer()),
+            ValuesSupplier::OnDisk => self
+                .on_disk
+                .as_mut()
+                .ok_or_else(LuceneError::null_pointer)?
+                .next_value(),
+            // `DocValues.singleton(asNumericDocValues(iterator)).nextValue()`.
+            ValuesSupplier::Updates => Ok(self.updates.long_value()),
+        }
+    }
+
+    fn doc_value_count(&self) -> Result<i32> {
+        match self.supplier {
+            ValuesSupplier::None => Err(LuceneError::null_pointer()),
+            ValuesSupplier::OnDisk => self.on_disk()?.doc_value_count(),
+            // A singleton view always has one value.
+            ValuesSupplier::Updates => Ok(1),
+        }
     }
 }
 
@@ -3212,19 +3508,21 @@ impl BinaryDocValues for MergedBinaryDocValues {
 pub struct ReaderPool {
     reader_map: Mutex<HashMap<String, Arc<ReadersAndUpdates>>>,
     /// The directory live docs and field updates are written to: the writer's
-    /// lock-validating directory (`ReaderPool.java:48, 80`).
+    /// lock-validating directory (`ReaderPool.java:48, 82`).
     directory: Arc<dyn Directory>,
     /// The directory the writer was opened on, which every pooled segment
-    /// belongs to (`ReaderPool.java:49, 81, 393-394`).
+    /// belongs to (`ReaderPool.java:49, 83, 397-398`).
     original_directory: Arc<dyn Directory>,
     field_numbers: Arc<FieldNumbers>,
     /// `completedDelGenSupplier`: the largest packet generation every packet
     /// up to which has been resolved. Field updates are written only up to it
-    /// (`ReaderPool.java:214, 251, 268, 354`), so an update a still-running
+    /// (`ReaderPool.java:218, 255, 272, 358`), so an update a still-running
     /// packet resolved is not written ahead of an older one.
     completed_del_gen_supplier: Arc<dyn Fn() -> i64 + Send + Sync>,
     info_stream: Arc<dyn InfoStream>,
     soft_deletes_field: Option<String>,
+    /// The writer's live configuration, which every pooled segment reads.
+    config: Arc<LiveIndexWriterConfig>,
     pool_readers: AtomicBool,
     closed: AtomicBool,
 }
@@ -3248,17 +3546,17 @@ impl ReaderPool {
     ///
     /// Equivalent to `ReaderPool(Directory, Directory, SegmentInfos,
     /// FieldInfos.FieldNumbers, LongSupplier, InfoStream, String,
-    /// StandardDirectoryReader)` (`ReaderPool.java:70-112`).
+    /// StandardDirectoryReader, LiveIndexWriterConfig)`.
     /// `completed_del_gen_supplier` is Java's `completedDelGenSupplier`, which
     /// `IndexWriter` binds to `bufferedUpdatesStream::getCompletedDelGen`.
     ///
     /// When `reader` is given — the writer opens on that reader's commit —
     /// every one of its segment readers is enrolled up front, so the in-memory
     /// NRT live docs carry over and NRT readers pulled from the writer share
-    /// the same segment readers (`ReaderPool.java:87-111`). `segment_infos` is
+    /// the same segment readers (`ReaderPool.java:90-115`). `segment_infos` is
     /// the writer's, whose `i`-th segment the reader's `i`-th leaf stands for.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java keeps `segmentInfos` as a field,
+    /// **Divergence from Lucene 10.6.1.** Java keeps `segmentInfos` as a field,
     /// read again for its created version major on every `get`; this port's
     /// [`get`](Self::get) takes that version as an argument, so the pool reads
     /// `segment_infos` here only.
@@ -3276,6 +3574,7 @@ impl ReaderPool {
         info_stream: Arc<dyn InfoStream>,
         soft_deletes_field: Option<String>,
         reader: Option<&StandardDirectoryReader>,
+        config: Arc<LiveIndexWriterConfig>,
     ) -> Result<Self> {
         let pool = Self {
             reader_map: Mutex::new(HashMap::new()),
@@ -3285,6 +3584,7 @@ impl ReaderPool {
             completed_del_gen_supplier,
             info_stream,
             soft_deletes_field,
+            config,
             pool_readers: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         };
@@ -3294,7 +3594,7 @@ impl ReaderPool {
             // over, and so NRT readers pulled from this IW share the same
             // segment reader.
             //
-            // `reader.leaves()` (`ReaderPool.java:91`) goes through
+            // `reader.leaves()` (`ReaderPool.java:94`) goes through
             // `CompositeReader.getContext()`, which calls `ensureOpen()`
             // first (`CompositeReader.java:93-94`): a closed reader fails with `AlreadyClosedException("this
             // IndexReader is closed")` (`IndexReader.java:270-272`).
@@ -3323,6 +3623,7 @@ impl ReaderPool {
                     segment_infos.index_created_version_major(),
                     Arc::new(new_reader),
                     pending_deletes,
+                    Arc::clone(&pool.config),
                 )?;
                 map.insert(name, Arc::new(rld));
             }
@@ -3350,7 +3651,7 @@ impl ReaderPool {
         create: bool,
         index_created_version_major: i32,
     ) -> Result<Option<Arc<ReadersAndUpdates>>> {
-        // `assert info.info.dir == originalDirectory` (`ReaderPool.java:393-394`).
+        // `assert info.info.dir == originalDirectory` (`ReaderPool.java:397-398`).
         debug_assert!(
             Arc::ptr_eq(&info.info.directory, &self.original_directory),
             "info.dir={} vs {}",
@@ -3359,7 +3660,11 @@ impl ReaderPool {
         );
         debug_assert!(
             !self.closed.load(Ordering::Relaxed)
-                || self.reader_map.lock().map_or(true, |map| map.is_empty()),
+                || self
+                    .reader_map
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty(),
             "Reader map is not empty"
         );
         self.ensure_open()?;
@@ -3388,6 +3693,7 @@ impl ReaderPool {
             index_created_version_major,
             info.clone(),
             self.new_pending_deletes(info),
+            Arc::clone(&self.config),
         ));
         // Steal initial reference: the pool holds the one the constructor set.
         map.insert(info.info.name.clone(), Arc::clone(&rld));
@@ -3401,7 +3707,7 @@ impl ReaderPool {
     /// file was written.
     ///
     /// Equivalent to `ReaderPool.release(ReadersAndUpdates, boolean)`
-    /// (`ReaderPool.java:183-230`). This should only be called after
+    /// (`ReaderPool.java:187-234`). This should only be called after
     /// [`get`](Self::get) with `create` set. When readers are not pooled and the
     /// caller held the last reference besides the pool's own, the segment's
     /// live docs and doc-values updates are written and the entry leaves the
@@ -3483,7 +3789,7 @@ impl ReaderPool {
     /// still holds.
     ///
     /// Equivalent to the private `org.apache.lucene.index.ReaderPool#assertInfoIsLive`
-    /// (`ReaderPool.java:115-121`), which finds `rld.info` in the writer's
+    /// (`ReaderPool.java:119-125`), which finds `rld.info` in the writer's
     /// `SegmentInfos` and asserts that the instance found is the very one the
     /// entry carries. Java's identity check becomes two here: the segment must
     /// be in `live_infos` — found by name, the identity `SegmentInfos` uses in
@@ -3504,7 +3810,7 @@ impl ReaderPool {
         live_infos: &SegmentInfos,
     ) -> bool {
         let info = rld.info();
-        // `ReaderPool.java:117-119`.
+        // `ReaderPool.java:121-123`.
         debug_assert!(
             live_infos.index_of(&info).is_some(),
             "info={} isn't live",
@@ -3534,7 +3840,7 @@ impl ReaderPool {
     fn no_dups(map: &HashMap<String, Arc<ReadersAndUpdates>>) -> bool {
         let mut seen: HashSet<&str> = HashSet::new();
         for name in map.keys() {
-            // `ReaderPool.java:449`.
+            // `ReaderPool.java:453`.
             debug_assert!(!seen.contains(name.as_str()), "seen twice: {name}");
             seen.insert(name.as_str());
         }
@@ -3596,7 +3902,7 @@ impl ReaderPool {
     /// Builds the pending deletes of a segment enrolled from an open reader.
     ///
     /// Equivalent to `ReaderPool.newPendingDeletes(SegmentReader,
-    /// SegmentCommitInfo)` (`ReaderPool.java:438-442`).
+    /// SegmentCommitInfo)` (`ReaderPool.java:442-446`).
     fn new_pending_deletes_from_reader(
         &self,
         reader: &SegmentReader,
@@ -3616,7 +3922,7 @@ impl ReaderPool {
     pub fn commit(&self, infos: &[SegmentCommitInfo]) -> Result<bool> {
         // Java walks the pooled readers, writes each one's live docs and field
         // updates, and returns whether any of them changed
-        // (`ReaderPool.java:345-370`). Reporting that boolean — rather than
+        // (`ReaderPool.java:349-374`). Reporting that boolean — rather than
         // merely "the call succeeded" — is what makes
         // `IndexWriter.writeReaderPool` checkpoint when, and only when,
         // something was written, so that the new `.liv` and doc-values
@@ -3652,7 +3958,7 @@ impl ReaderPool {
 
     /// Returns the pooled reader for `segment_name`, without creating one and
     /// without taking a reference for the caller: the lookup half of
-    /// `ReaderPool.get(info, false)` (`ReaderPool.java:390-412`).
+    /// `ReaderPool.get(info, false)` (`ReaderPool.java:394-416`).
     pub fn peek(&self, segment_name: &str) -> Option<Arc<ReadersAndUpdates>> {
         let map = self
             .reader_map
@@ -3663,7 +3969,7 @@ impl ReaderPool {
 
     /// Drops all entries from the pool, dropping each entry's readers.
     ///
-    /// Equivalent to `ReaderPool.dropAll()` (`ReaderPool.java:311-338`):
+    /// Equivalent to `ReaderPool.dropAll()` (`ReaderPool.java:315-342`):
     /// every entry is removed as it is visited, then `rld.dropReaders()` runs
     /// on it; the first failure is rethrown once all ran, the later ones
     /// suppressed. The decRefs need not close the readers: a near-real-time
@@ -3682,7 +3988,7 @@ impl ReaderPool {
     ///
     /// Equivalent to `ReaderPool.writeAllDocValuesUpdates()`.
     ///
-    /// Returns whether any file was written (`ReaderPool.java:240-254`), which
+    /// Returns whether any file was written (`ReaderPool.java:244-258`), which
     /// is what tells `IndexWriter.writeReaderPool` to checkpoint.
     pub fn write_all_doc_values_updates(&self) -> Result<bool> {
         let map = self
@@ -3705,7 +4011,7 @@ impl ReaderPool {
     /// and returns whether any file was written.
     ///
     /// Equivalent to `ReaderPool.writeDocValuesUpdatesForMerge(List<SegmentCommitInfo>)`
-    /// (`ReaderPool.java:261-273`): each pooled segment writes its pending
+    /// (`ReaderPool.java:265-277`): each pooled segment writes its pending
     /// updates, then starts recording the updates resolved while it merges
     /// (`setIsMerging`), which `IndexWriter` carries over to the merged segment
     /// and drops when the merge readers close.
@@ -3734,9 +4040,9 @@ impl ReaderPool {
 
     /// Returns readers sorted by RAM usage (descending).
     ///
-    /// Equivalent to `ReaderPool.getReadersByRam()` (`ReaderPool.java:280-306`).
+    /// Equivalent to `ReaderPool.getReadersByRam()` (`ReaderPool.java:284-310`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Readers of equal RAM keep the order
+    /// **Divergence from Lucene 10.6.1.** Readers of equal RAM keep the order
     /// in which the pool's map yields them, in both implementations. Java's
     /// `readerMap` is a `HashMap` keyed by `SegmentCommitInfo`, whose
     /// `hashCode` is the JVM identity hash (`ReaderPool.java:47`), and it sorts
@@ -3775,7 +4081,7 @@ impl ReaderPool {
     /// Drops the reader for `info` if it is pooled, and returns whether it was.
     ///
     /// Equivalent to `ReaderPool.drop(SegmentCommitInfo)`
-    /// (`ReaderPool.java:128-138`), which removes the entry and drops its
+    /// (`ReaderPool.java:132-142`), which removes the entry and drops its
     /// readers.
     ///
     /// # Errors
@@ -3807,7 +4113,7 @@ impl ReaderPool {
 
     /// Closes the pool and drops all readers.
     ///
-    /// Equivalent to `ReaderPool.close()` (`ReaderPool.java:229-233`): the
+    /// Equivalent to `ReaderPool.close()` (`ReaderPool.java:233-237`): the
     /// first close runs [`drop_all`](Self::drop_all).
     pub fn close(&self) -> Result<()> {
         if !self.closed.swap(true, Ordering::Relaxed) {
@@ -3915,7 +4221,7 @@ mod reader_pool_accounting_tests {
     use crate::util::{Accountable, NoOutputInfoStream};
 
     /// An empty pool over `dir`, the directory its segments belong to
-    /// (`ReaderPool.get` asserts it, `ReaderPool.java:393-394`).
+    /// (`ReaderPool.get` asserts it, `ReaderPool.java:397-398`).
     fn empty_pool(dir: &Arc<dyn Directory>) -> ReaderPool {
         ReaderPool::new(
             Arc::clone(dir),
@@ -3926,6 +4232,7 @@ mod reader_pool_accounting_tests {
             Arc::new(NoOutputInfoStream),
             None,
             None,
+            super::tests::live_config(),
         )
         .unwrap()
     }
@@ -3968,7 +4275,7 @@ mod reader_pool_accounting_tests {
 
     /// `ReaderPool.commit`, `writeAllDocValuesUpdates` and
     /// `writeDocValuesUpdatesForMerge` write field updates only up to
-    /// `completedDelGenSupplier.getAsLong()` (`ReaderPool.java:251, 268, 354`):
+    /// `completedDelGenSupplier.getAsLong()` (`ReaderPool.java:255, 272, 358`):
     /// an update resolved by a packet newer than the last completed one stays
     /// buffered, so it is never written ahead of an older packet still being
     /// resolved.
@@ -3989,6 +4296,7 @@ mod reader_pool_accounting_tests {
             Arc::new(NoOutputInfoStream),
             None,
             None,
+            super::tests::live_config(),
         )
         .unwrap();
         let a = make_sci_in(&dir, "_a", 8);
@@ -4039,6 +4347,42 @@ mod tests {
         make_sci_in(&dir, name, max_doc)
     }
 
+    /// A live configuration with its defaults: doc-values overlays are off.
+    pub(super) fn live_config() -> Arc<LiveIndexWriterConfig> {
+        Arc::new(LiveIndexWriterConfig::new(None))
+    }
+
+    /// The merged iterator over one packet of `updates`; `None` resets.
+    fn updates_of<V>(
+        dv_type: DocValuesType,
+        updates: &HashMap<i32, Option<V>>,
+        add: impl Fn(&mut DocValuesFieldUpdates, i32, &V) -> Result<()>,
+    ) -> MergedIterator<'static> {
+        let mut packet = DocValuesFieldUpdates::new(100, 1, "f", dv_type);
+        for (doc, value) in updates {
+            match value {
+                Some(value) => add(&mut packet, *doc, value).unwrap(),
+                None => packet.reset(*doc).unwrap(),
+            }
+        }
+        packet.finish().unwrap();
+        update_supplier(&[Arc::new(packet)])
+    }
+
+    /// [`updates_of`] long values.
+    fn numeric_updates_of(updates: &HashMap<i32, Option<i64>>) -> MergedIterator<'static> {
+        updates_of(DocValuesType::NUMERIC, updates, |packet, doc, value| {
+            packet.add_long(doc, *value)
+        })
+    }
+
+    /// [`updates_of`] binary values.
+    fn binary_updates_of(updates: &HashMap<i32, Option<BytesRef>>) -> MergedIterator<'static> {
+        updates_of(DocValuesType::BINARY, updates, |packet, doc, value| {
+            packet.add_binary(doc, value)
+        })
+    }
+
     /// [`make_sci`] for a segment of `dir`.
     pub(super) fn make_sci_in(
         dir: &Arc<dyn Directory>,
@@ -4048,8 +4392,8 @@ mod tests {
         let codec: Arc<dyn crate::codecs::Codec> = Arc::new(Lucene104Codec::new());
         let info = crate::index::SegmentInfo::new(
             Arc::clone(dir),
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             name.to_string(),
             max_doc,
             false,
@@ -4066,10 +4410,10 @@ mod tests {
     }
 
     /// `getMergingDVUpdates` hands the merging updates back without clearing
-    /// them; only `dropMergingUpdates` does (`ReadersAndUpdates.java:870-883`).
+    /// them; only `dropMergingUpdates` does (`ReadersAndUpdates.java:1186-1199`).
     #[test]
     fn merging_dv_updates_survive_until_dropped() {
-        let rld = ReadersAndUpdates::new(10, make_sci("_0", 4), None);
+        let rld = ReadersAndUpdates::new(10, make_sci("_0", 4), None, live_config());
         rld.set_is_merging();
         let mut update =
             DocValuesFieldUpdates::new(4, 1, "f", crate::index::DocValuesType::NUMERIC);
@@ -4080,6 +4424,106 @@ mod tests {
         assert_eq!(rld.get_merging_dv_updates().get("f").map(Vec::len), Some(1));
         rld.drop_merging_updates();
         assert!(rld.get_merging_dv_updates().is_empty());
+    }
+
+    /// One finished numeric packet of generation `del_gen`: document 1 of
+    /// `field` becomes `value`.
+    fn numeric_packet(field: &str, del_gen: i64, value: i64) -> DocValuesFieldUpdates {
+        let mut update = DocValuesFieldUpdates::new(4, del_gen, field, DocValuesType::NUMERIC);
+        update.add_long(1, value).unwrap();
+        update.finish().unwrap();
+        update
+    }
+
+    /// With overlays on, `addDVUpdate` keeps no in-heap copy for the running
+    /// merge, which carries the updates over from the on-disk columns; with
+    /// overlays off it still does (`ReadersAndUpdates.addDVUpdate`, 10.6.1).
+    #[test]
+    fn overlays_keep_no_in_heap_copy_of_the_merging_updates() {
+        for (overlays, copies) in [(0, 1), (1, 0), (16, 0)] {
+            let config = crate::index::index_writer_config::IndexWriterConfig::new();
+            config.set_max_doc_values_overlays(overlays).unwrap();
+            let live = config.live().clone();
+            let rld = ReadersAndUpdates::new(10, make_sci("_0", 4), None, live);
+            rld.set_is_merging();
+            rld.add_dv_update(numeric_packet("f", 1, 9)).unwrap();
+            assert_eq!(rld.get_num_dv_updates(), 1);
+            let merging = rld.get_merging_dv_updates();
+            assert_eq!(
+                merging.get("f").map_or(0, Vec::len),
+                copies,
+                "overlays {overlays}"
+            );
+        }
+    }
+
+    /// #699: a pending field none of whose updates applies in this generation
+    /// is not registered in the field infos `writeFieldUpdates` writes: it
+    /// would be a doc-values field without doc values. Its update stays
+    /// pending, and the call that covers it registers the field.
+    #[test]
+    fn write_field_updates_skips_a_field_without_an_applicable_update() {
+        use crate::document::{Document, NumericDocValuesField, Store, StringField};
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::index_writer_config::IndexWriterConfig;
+
+        for overlays in [0, 4] {
+            let _ = crate::codecs::register_codec("Lucene104", Lucene104Codec::new());
+            let dir: Arc<dyn Directory> = Arc::new(crate::store::ByteBuffersDirectory::default());
+            let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+            for i in 0..4 {
+                let mut doc = Document::new();
+                doc.add(StringField::new("id", format!("d{i}"), Store::NO).unwrap());
+                doc.add(NumericDocValuesField::new("n", i));
+                writer.add_document(&doc).unwrap();
+            }
+            writer.close().unwrap();
+
+            let infos = crate::index::SegmentInfos::read_latest_commit(Arc::clone(&dir)).unwrap();
+            let sci = infos.info(0).clone();
+            let field_numbers = FieldNumbers::new(None, None).unwrap();
+            let config = IndexWriterConfig::new();
+            config.set_max_doc_values_overlays(overlays).unwrap();
+            let rld = ReadersAndUpdates::new(10, sci.clone(), None, config.live().clone());
+            let reader = SegmentReader::new(sci, 10, &*crate::store::DEFAULT_IO_CONTEXT)
+                .expect("the segment opens");
+            for info in reader.get_field_infos().iter() {
+                field_numbers.add_or_get(info).unwrap();
+            }
+            crate::index::IndexReader::close(&reader).unwrap();
+            field_numbers
+                .verify_or_create_dv_only_field("late", DocValuesType::NUMERIC, false)
+                .unwrap();
+            rld.add_dv_update(numeric_packet("n", 1, 70)).unwrap();
+            rld.add_dv_update(numeric_packet("late", 5, 7)).unwrap();
+
+            let field_names = || -> Vec<String> {
+                let reader = rld
+                    .get_read_only_clone(&*crate::store::DEFAULT_IO_CONTEXT)
+                    .unwrap();
+                let mut names: Vec<String> = reader
+                    .get_field_infos()
+                    .iter()
+                    .map(|info| info.name.clone())
+                    .collect();
+                names.sort();
+                crate::index::IndexReader::close(&*reader).unwrap();
+                names
+            };
+            let stream = crate::util::NoOutputInfoStream;
+            assert!(rld
+                .write_field_updates(&dir, &field_numbers, 1, &stream)
+                .unwrap());
+            assert_eq!(field_names(), ["id", "n"], "overlays {overlays}");
+            assert_eq!(rld.get_num_dv_updates(), 1, "the late update is kept");
+
+            assert!(rld
+                .write_field_updates(&dir, &field_numbers, 5, &stream)
+                .unwrap());
+            assert_eq!(field_names(), ["id", "late", "n"], "overlays {overlays}");
+            assert_eq!(rld.get_num_dv_updates(), 0);
+            rld.drop_readers().unwrap();
+        }
     }
 
     // -----------------------------------------------------------------
@@ -4445,8 +4889,8 @@ mod tests {
             let codec: Arc<dyn crate::codecs::Codec> = Arc::new(Lucene104Codec::new());
             let si = crate::index::SegmentInfo::new(
                 dir2,
-                Version::LUCENE_10_5_0,
-                Some(Version::LUCENE_10_5_0),
+                Version::LATEST,
+                Some(Version::LATEST),
                 "_0".to_string(),
                 100,
                 false,
@@ -4619,7 +5063,8 @@ mod tests {
         updates.insert(3, None);
         updates.insert(6, Some(7_i64));
 
-        let mut m = MergedNumericDocValues::new(Some(Box::new(on_disk)), &updates);
+        let mut m =
+            MergedNumericDocValues::new(Some(Box::new(on_disk)), numeric_updates_of(&updates));
 
         // Doc 0: no update → on-disk value 10.
         assert_eq!(m.next_doc().unwrap(), 0);
@@ -4634,7 +5079,7 @@ mod tests {
         assert_eq!(m.long_value().unwrap(), 30);
 
         // Doc 3 is cleared by its update, so `MergedDocValues.nextDoc()`
-        // (`ReadersAndUpdates.java:512-540`) skips it: doc 4 is next, with its
+        // (`ReadersAndUpdates.java:734-762`) skips it: doc 4 is next, with its
         // on-disk value 50.
         assert_eq!(m.next_doc().unwrap(), 4);
         assert_eq!(m.long_value().unwrap(), 50);
@@ -4658,7 +5103,8 @@ mod tests {
         updates.insert(1, Some(BytesRef::new(b"updated".to_vec())));
         updates.insert(2, None);
 
-        let mut m = MergedBinaryDocValues::new(Some(Box::new(on_disk)), &updates);
+        let mut m =
+            MergedBinaryDocValues::new(Some(Box::new(on_disk)), binary_updates_of(&updates));
 
         // Doc 0: no update → "alpha".
         assert_eq!(m.next_doc().unwrap(), 0);
@@ -4671,7 +5117,7 @@ mod tests {
         assert_eq!(&val.bytes[val.offset..val.offset + val.length], b"updated");
 
         // Doc 2 is cleared by its update, so it is skipped
-        // (`ReadersAndUpdates.java:512-540`), and no document is left.
+        // (`ReadersAndUpdates.java:734-762`), and no document is left.
         assert_eq!(m.next_doc().unwrap(), NO_MORE_DOCS);
     }
 
@@ -4689,36 +5135,16 @@ mod tests {
         assert_eq!(radix36(100), "2s");
     }
 
-    #[test]
-    fn doc_values_field_updates_clone_for_merge() {
-        let mut updates = DocValuesFieldUpdates::new(100, 42, "field1", DocValuesType::NUMERIC);
-        updates.add_long(5, 123).unwrap();
-        updates.add_long(10, 456).unwrap();
-        updates.finish().unwrap();
-
-        let clone = updates.clone_for_merge();
-        assert_eq!(clone.field, "field1");
-        assert_eq!(clone.del_gen, 42);
-        assert_eq!(clone.size(), 2);
-        assert!(clone.get_finished());
-
-        let mut orig_it = updates.iterator();
-        let mut clone_it = clone.iterator();
-        assert_eq!(orig_it.next_doc().unwrap(), clone_it.next_doc().unwrap());
-        assert_eq!(orig_it.long_value(), clone_it.long_value());
-        assert_eq!(orig_it.next_doc().unwrap(), clone_it.next_doc().unwrap());
-        assert_eq!(orig_it.long_value(), clone_it.long_value());
-    }
-
     /// `MergedDocValues.advance` and `advanceExact` throw
-    /// `UnsupportedOperationException` (`ReadersAndUpdates.java:497-505`): the
+    /// `UnsupportedOperationException` (`ReadersAndUpdates.java:719-727`): the
     /// doc-values consumer walks the merged view with `nextDoc` only.
     #[test]
     fn merged_doc_values_refuse_advance() {
         let on_disk = MockNumericDv::new(&[(0, 10), (2, 30)]);
         let mut updates = HashMap::new();
         updates.insert(1, Some(5_i64));
-        let mut numeric = MergedNumericDocValues::new(Some(Box::new(on_disk)), &updates);
+        let mut numeric =
+            MergedNumericDocValues::new(Some(Box::new(on_disk)), numeric_updates_of(&updates));
         assert!(
             matches!(numeric.advance(1), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
@@ -4729,7 +5155,8 @@ mod tests {
         let on_disk = MockBinaryDv::new(&[(0, b"alpha")]);
         let mut updates = HashMap::new();
         updates.insert(1, Some(BytesRef::new(b"beta".to_vec())));
-        let mut binary = MergedBinaryDocValues::new(Some(Box::new(on_disk)), &updates);
+        let mut binary =
+            MergedBinaryDocValues::new(Some(Box::new(on_disk)), binary_updates_of(&updates));
         assert!(
             matches!(binary.advance(0), Err(ref __lerr) if matches!(&__lerr.kind, LuceneErrorKind::UnsupportedOperation { .. }))
         );
@@ -4741,21 +5168,21 @@ mod tests {
     #[test]
     fn merged_numeric_doc_values_no_on_disk() {
         let updates = HashMap::new();
-        let mut m = MergedNumericDocValues::new(None, &updates);
+        let mut m = MergedNumericDocValues::new(None, numeric_updates_of(&updates));
         assert_eq!(m.next_doc().unwrap(), NO_MORE_DOCS);
     }
 
     #[test]
     fn merged_binary_doc_values_no_on_disk() {
         let updates = HashMap::new();
-        let mut m = MergedBinaryDocValues::new(None, &updates);
+        let mut m = MergedBinaryDocValues::new(None, binary_updates_of(&updates));
         assert_eq!(m.next_doc().unwrap(), NO_MORE_DOCS);
     }
 
     /// The merged view's `longValue()` and `binaryValue()` delegate to the
     /// cursor `nextDoc` last took a value from, without an assertion
-    /// (`ReadersAndUpdates.java:365-367, 418-420`); an update cursor keeps
-    /// its last value once exhausted (`DocValuesFieldUpdates.java:436-456`,
+    /// (`ReadersAndUpdates.java:479-481, 831-833`); an update cursor keeps
+    /// its last value once exhausted (`DocValuesFieldUpdates.java:446-466`,
     /// `NumericDocValuesFieldUpdates.java:51-53, 61-63`,
     /// `BinaryDocValuesFieldUpdates.java:55-65`), so the view still answers
     /// it after `NO_MORE_DOCS`. Measured against `lucene-core-10.5.0.jar`
@@ -4765,7 +5192,7 @@ mod tests {
     fn the_merged_doc_values_answer_the_last_value_once_exhausted() {
         let mut numeric_updates = HashMap::new();
         numeric_updates.insert(0, Some(7i64));
-        let mut numeric = MergedNumericDocValues::new(None, &numeric_updates);
+        let mut numeric = MergedNumericDocValues::new(None, numeric_updates_of(&numeric_updates));
         assert_eq!(numeric.next_doc().unwrap(), 0);
         assert_eq!(numeric.long_value().unwrap(), 7);
         assert_eq!(numeric.next_doc().unwrap(), NO_MORE_DOCS);
@@ -4773,7 +5200,7 @@ mod tests {
 
         let mut binary_updates = HashMap::new();
         binary_updates.insert(0, Some(BytesRef::new(b"x".to_vec())));
-        let mut binary = MergedBinaryDocValues::new(None, &binary_updates);
+        let mut binary = MergedBinaryDocValues::new(None, binary_updates_of(&binary_updates));
         assert_eq!(binary.next_doc().unwrap(), 0);
         assert_eq!(binary.next_doc().unwrap(), NO_MORE_DOCS);
         let value = binary.binary_value().unwrap();
@@ -4827,17 +5254,17 @@ mod tests {
 
     /// `incRef` asserts the incremented count is above one and `decRef` that
     /// the decremented one is not negative, both with the message
-    /// `"seg=" + info` (`ReadersAndUpdates.java:110-118`). Measured with `-ea`
+    /// `"seg=" + info` (`ReadersAndUpdates.java:130-138`). Measured with `-ea`
     /// against `lucene-core-10.5.0.jar` (`oracle6/Probe13.java`, cases D1 and
     /// D2): `seg=_2(10.5.0):C3` for both.
     #[cfg(debug_assertions)]
     #[test]
     fn readers_and_updates_ref_count_assertions_name_the_segment() {
-        let rld = ReadersAndUpdates::new(10, make_sci("_2", 3), None);
+        let rld = ReadersAndUpdates::new(10, make_sci("_2", 3), None, live_config());
         rld.dec_ref();
-        assert_eq!(panic_message(|| rld.inc_ref()), "seg=_2(10.5.0):C3");
+        assert_eq!(panic_message(|| rld.inc_ref()), "seg=_2(10.6.1):C3");
         rld.dec_ref();
-        assert_eq!(panic_message(|| rld.dec_ref()), "seg=_2(10.5.0):C3");
+        assert_eq!(panic_message(|| rld.dec_ref()), "seg=_2(10.6.1):C3");
     }
 
     /// `PendingSoftDeletes.delete` fetches its mutable bits before it asks
@@ -4893,7 +5320,7 @@ mod needs_refresh_tests {
     }
 
     /// `delete(docID)` initializes soft pending deletes with
-    /// `getReader(IOContext.DEFAULT).decRef()` (`ReadersAndUpdates.java:194-199`):
+    /// `getReader(IOContext.DEFAULT).decRef()` (`ReadersAndUpdates.java:228-233`):
     /// the reader `getReader` stores keeps the reference it was created with,
     /// so the `ReadersAndUpdates` owns an open reader afterwards — not a
     /// closed one, which a `decRef` without the caller's `incRef` leaves.
@@ -4938,6 +5365,7 @@ mod needs_refresh_tests {
             infos.index_created_version_major(),
             info.clone(),
             Some("soft"),
+            super::tests::live_config(),
         );
         assert!(rau.delete(1).unwrap());
         {
@@ -4953,7 +5381,7 @@ mod needs_refresh_tests {
     }
 
     /// `getReader` stores a new reader before `pendingDeletes.onNewReader`
-    /// runs (`ReadersAndUpdates.java:178-182`), so the reader is owned — and
+    /// runs (`ReadersAndUpdates.java:212-216`), so the reader is owned — and
     /// later released by `dropReaders` — however `onNewReader` ends.
     #[test]
     fn get_reader_stores_the_reader_before_on_new_reader() {
@@ -4963,6 +5391,7 @@ mod needs_refresh_tests {
             crate::util::Version::LATEST.major as i32,
             info.clone(),
             None,
+            super::tests::live_config(),
         );
         let mut state = rau.state.lock().unwrap();
         // A tracker whose `onNewReader` fails, standing for one that hits an
@@ -5009,6 +5438,53 @@ mod needs_refresh_tests {
         assert_eq!(crate::index::IndexReader::get_ref_count(owned.as_ref()), 1);
         let owned = state.reader.take().unwrap();
         owned.dec_ref().unwrap();
+    }
+
+    /// `createNewReaderWithLatestLiveDocs` releases the new reader when
+    /// `onNewReader` throws an unchecked exception too, and keeps the old one
+    /// (`ReadersAndUpdates.java:1121-1132`).
+    #[test]
+    fn a_panic_of_on_new_reader_releases_the_new_reader_only() {
+        struct Panicking;
+        impl LatestReaderDeletes for Panicking {
+            fn notify_new_reader(
+                &mut self,
+                _reader: &SegmentReader,
+                _info: &SegmentCommitInfo,
+            ) -> Result<()> {
+                panic!("onNewReader failed")
+            }
+            fn needs_refresh_for(&mut self, _reader: &SegmentReader) -> bool {
+                false
+            }
+            fn live_docs(&mut self) -> Option<Box<dyn Bits>> {
+                None
+            }
+            fn hard_live_docs(&mut self) -> Option<Box<dyn Bits>> {
+                None
+            }
+            fn live_num_docs(&self) -> i32 {
+                3
+            }
+        }
+        let (info, reader) = segment();
+        let reader = Arc::new(reader);
+        let core = reader.core_readers().ref_count();
+        let thrown = IOUtils::try_block(|| {
+            ReadersAndUpdates::create_new_reader_with_latest_live_docs_parts(
+                &info,
+                &mut Panicking,
+                &reader,
+            )
+        });
+        assert!(thrown.is_err());
+        assert_eq!(crate::index::IndexReader::get_ref_count(reader.as_ref()), 1);
+        assert_eq!(
+            reader.core_readers().ref_count(),
+            core,
+            "the new reader gave its reference to the shared core back"
+        );
+        reader.dec_ref().unwrap();
     }
 
     /// `PendingDeletes.needsRefresh` compares the reader's live docs by
@@ -5186,6 +5662,7 @@ mod needs_refresh_tests {
                 crate::util::Version::LATEST.major as i32,
                 info.clone(),
                 soft_deletes_field,
+                super::tests::live_config(),
             );
             let policy = InfoRecorder::default();
             assert_eq!(rau.num_deletes_to_merge(&policy).unwrap(), 0);

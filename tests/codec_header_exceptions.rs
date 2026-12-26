@@ -7,7 +7,7 @@
 //! the input, `Objects.toString(in)`, as its resource
 //! (`CodecUtil.java:201-218`). Rucene writes a header and an index header to
 //! a directory; `CodecHeaderFixture` (`tests/fixtures/java-codec-harness`, run
-//! with `java -cp lucene-core-10.5.0.jar CodecHeaderFixture.java`) reads them
+//! with `java -cp lucene-core-10.6.1.jar CodecHeaderFixture.java`) reads them
 //! through an `NIOFSDirectory`, with a plain and a checksum input, and prints
 //! every exception; Rucene, reading them the same way, must print the same.
 //!
@@ -444,13 +444,7 @@ fn read_extra(out: &mut String, dir: &dyn Directory) {
 }
 
 fn java_report(path: &Path) -> String {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          CodecHeaderFixture.java",
@@ -564,13 +558,7 @@ fn rucene_fnm_outcome(base: &Path, count: i32) -> Vec<String> {
 /// Runs `HugeFnmCountFixture` on a 512 MB heap: it writes every crafted
 /// `.fnm` under `base` and prints Lucene's outcome for each.
 fn java_fnm_outcomes(base: &Path) -> String {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          HugeFnmCountFixture.java",
@@ -594,7 +582,7 @@ fn java_fnm_outcomes(base: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// #601: a `.fnm` with a huge positive field count fails as Lucene 10.5.0
+/// #601: a `.fnm` with a huge positive field count fails as Lucene 10.6.1
 /// does on JDK 25, never aborting. Above `Integer.MAX_VALUE - 2` and for a
 /// count whose array fits, Rucene's outcome equals Lucene's line for line.
 /// For the three heap-dependent counts Lucene's outcome depends on the heap

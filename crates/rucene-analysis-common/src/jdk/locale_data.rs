@@ -766,3 +766,86 @@ impl LocaleData {
             .unwrap_or_else(|| panic!("no JDK 25 zone data for the class of {locale}: {key}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// Every locale the JDK data names has a class and a zone class in it, and
+    /// so has each language with the other scripts, regions and variants the
+    /// data names for it, with an unseen script, region and variant, and with
+    /// a Unicode extension: `class_of` and `zone_class_of` panic on a key the
+    /// generator does not hold, so a `class_key` that rendered a locale
+    /// otherwise than the generator does would fail here.
+    #[test]
+    fn every_locale_has_the_class_its_key_names() {
+        let data = data();
+        let mut tags: BTreeSet<String> = BTreeSet::new();
+        tags.extend(data.langtags.iter().cloned());
+        tags.extend(data.fallback_tags.iter().cloned());
+        tags.extend(data.fallback_zone_tags.iter().cloned());
+        tags.extend(
+            data.aliases
+                .iter()
+                .flat_map(|(a, b)| [a.clone(), b.clone()]),
+        );
+        for (parent, children) in &data.parents {
+            tags.insert(parent.clone());
+            tags.extend(children.iter().cloned());
+        }
+
+        // The subtags seen with each language; "" is a missing one.
+        let mut subtags: HashMap<String, [BTreeSet<String>; 3]> = HashMap::new();
+        let mut locales = 0;
+        for tag in &tags {
+            let Ok(locale) = Locale::builder_from_language_tag(tag) else {
+                continue; // not a tag `Locale.Builder` accepts
+            };
+            data.class_of(&locale);
+            data.zone_class_of(&locale);
+            locales += 1;
+            let of_language = subtags
+                .entry(locale.get_language().to_string())
+                .or_default();
+            of_language[0].insert(locale.get_script().to_string());
+            of_language[1].insert(locale.get_country().to_string());
+            of_language[2].insert(locale.get_variant().to_string());
+        }
+        assert!(locales > 1000, "{locales} locales in the data");
+
+        for (language, [scripts, regions, variants]) in &mut subtags {
+            if language.is_empty() {
+                continue; // the root language is among the tags above
+            }
+            for (set, unseen) in [
+                (&mut *scripts, "Qaaa"),
+                (&mut *regions, "AA"),
+                (&mut *variants, "QQQQQ"),
+            ] {
+                set.insert(String::new());
+                set.insert(unseen.to_string());
+            }
+            for script in scripts.iter() {
+                for region in regions.iter() {
+                    for variant in variants.iter() {
+                        let mut tag = language.clone();
+                        for subtag in [script, region, variant] {
+                            if !subtag.is_empty() {
+                                tag.push('-');
+                                tag.push_str(subtag);
+                            }
+                        }
+                        for tag in [tag.clone(), format!("{tag}-u-va-qqqq")] {
+                            // A variant such as `JP` is no subtag of a tag.
+                            if let Ok(locale) = Locale::builder_from_language_tag(&tag) {
+                                data.class_of(&locale);
+                                data.zone_class_of(&locale);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -51,7 +51,7 @@ import static org.apache.lucene.codecs.perfield.PerFieldDocValuesFormat.PER_FIEL
 
 /**
  * Reads the doc values of a segment that Rucene wrote, using the real Apache
- * Lucene Core 10.5.0 doc-values reader.
+ * Lucene Core 10.6.1 doc-values reader.
  *
  * <p>Rucene's indexing chain writes only the files of the consumers it drives,
  * so a {@link org.apache.lucene.index.DirectoryReader} cannot open such a

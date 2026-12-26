@@ -30,18 +30,21 @@ use crate::index::stored_fields_consumer::StoredFieldsConsumer;
 use crate::index::term_vectors_consumer::TermVectorsConsumer;
 use crate::index::{FieldInfo, FieldInfos, Fields};
 use crate::search::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::store::{Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT};
-use crate::util::BytesRef;
+use crate::store::{
+    Directory, IOContext, IndexInput, IndexOutput, Lock, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+};
+use crate::util::{BytesRef, IOUtils, Thrown};
 
 /// A directory that turns every output it is asked to create into a temporary
 /// output of the wrapped directory, and remembers the temporary name each
 /// requested name was given.
 ///
 /// Equivalent to `org.apache.lucene.index.TrackingTmpOutputDirectoryWrapper`
-/// (`TrackingTmpOutputDirectoryWrapper.java:29-53`), a `FilterDirectory`:
-/// `createOutput(name)` is `createTempOutput(name, "", context)`, and
+/// (`TrackingTmpOutputDirectoryWrapper.java`), a `FilterDirectory`:
+/// `createOutput(name)` is `createTempOutput(name, "", context)`,
 /// `openInput(name)` opens the temporary file `name` was mapped to, or `name`
-/// itself when it was not. Every other call is passed through. Java wraps the
+/// itself when it was not, and a failed `copyFrom` removes the temporary file
+/// and its mapping. Every other call is passed through. Java wraps the
 /// `Directory` the consumer holds; this port's consumers share theirs through
 /// an `Arc`, so the wrapper delegates to it directly rather than through
 /// [`FilterDirectory`](crate::store::FilterDirectory), which owns a `Box`.
@@ -72,15 +75,12 @@ impl TrackingTmpOutputDirectoryWrapper {
             .collect()
     }
 
-    /// Deletes every temporary file, stopping at the first failure.
+    /// Deletes every temporary file, then throws the first failure.
     ///
     /// Equivalent to `IOUtils.deleteFiles(tmpDirectory,
     /// tmpDirectory.getTemporaryFiles().values())`.
     fn delete_temporary_files(&self) -> Result<()> {
-        for name in self.temporary_files() {
-            self.delete_file(&name)?;
-        }
-        Ok(())
+        IOUtils::delete_files_in(self, self.temporary_files().into_iter().map(Some))
     }
 
     /// Deletes every temporary file, ignoring failures.
@@ -88,9 +88,7 @@ impl TrackingTmpOutputDirectoryWrapper {
     /// Equivalent to `IOUtils.deleteFilesIgnoringExceptions(tmpDirectory,
     /// tmpDirectory.getTemporaryFiles().values())`.
     fn delete_temporary_files_ignoring_errors(&self) {
-        for name in self.temporary_files() {
-            let _ = self.delete_file(&name);
-        }
+        IOUtils::delete_files_ignoring_exceptions_in(self, self.temporary_files());
     }
 }
 
@@ -160,6 +158,53 @@ impl Directory for TrackingTmpOutputDirectoryWrapper {
             .open_input(temporary.as_deref().unwrap_or(name), context)
     }
 
+    /// Equivalent to `TrackingTmpOutputDirectoryWrapper.copyFrom(Directory,
+    /// String, String, IOContext)`: the inherited failure clean-up would
+    /// delete `dest`, but [`create_output`](Self::create_output) redirects
+    /// `dest` to a temporary file. On any failure, closing the two streams
+    /// included, the mapping is removed and the temporary file deleted
+    /// instead, ignoring further failures; the first error is returned.
+    fn copy_from(
+        &self,
+        from: &dyn Directory,
+        src: &str,
+        dest: &str,
+        context: &dyn IOContext,
+    ) -> Result<()> {
+        IOUtils::try_catch(
+            &mut (),
+            |()| {
+                let mut is = from.open_input(src, &*READONCE_IO_CONTEXT)?;
+                IOUtils::try_with_resource(
+                    &mut is,
+                    |is| {
+                        let mut os = self.create_output(dest, context)?;
+                        IOUtils::try_with_resource(
+                            &mut os,
+                            |os| {
+                                let len = is.length();
+                                os.copy_bytes(is.as_mut(), len)
+                            },
+                            |os| os.close(),
+                        )
+                    },
+                    |is| is.close(),
+                )
+            },
+            |()| {
+                let temporary = self
+                    .file_names
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(dest);
+                if let Some(temporary) = temporary {
+                    IOUtils::delete_files_ignoring_exceptions_in(self.inner.as_ref(), [temporary]);
+                }
+                Ok(())
+            },
+        )
+    }
+
     fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
         self.inner.obtain_lock(name)
     }
@@ -189,7 +234,7 @@ impl Directory for TrackingTmpOutputDirectoryWrapper {
         )
     }
 
-    /// A `FilterDirectory` subclass (`TrackingTmpOutputDirectoryWrapper.java:29`),
+    /// A `FilterDirectory` subclass (`TrackingTmpOutputDirectoryWrapper.java:30`),
     /// over its `in`.
     fn as_filter_directory(&self) -> Option<&dyn Directory> {
         Some(self.inner.as_ref())
@@ -240,7 +285,7 @@ fn temp_term_vectors_format() -> Result<Lucene90CompressingTermVectorsFormat> {
 /// Equivalent to `org.apache.lucene.index.SortingStoredFieldsConsumer`
 /// (`SortingStoredFieldsConsumer.java:40-203`), which
 /// `IndexingChain` picks over `StoredFieldsConsumer` when the segment has an
-/// index sort (`IndexingChain.java:136-156`). Java's subclass overrides
+/// index sort (`IndexingChain.java:137-156`). Java's subclass overrides
 /// `initStoredFieldsWriter` to write through the temporary format into a
 /// `TrackingTmpOutputDirectoryWrapper` over the segment's directory
 /// (`SortingStoredFieldsConsumer.java:95-100`); this port gives the wrapped
@@ -349,8 +394,10 @@ impl SortingStoredFieldsConsumer {
     /// back, and every document — `sortMap.newToOld(docID)`, or `docID` when
     /// the segment needed no reordering — is copied into the codec's writer,
     /// opened with the flush `context`. An empty document is still started
-    /// and finished, so the numbering is kept. The reader and the writer are
-    /// closed and the temporary files deleted whatever happened.
+    /// and finished, so the numbering is kept. Once both are open, the reader
+    /// and the writer are closed and the temporary files deleted whatever
+    /// happens; when one fails to open, the temporary files stay until
+    /// [`abort`](Self::abort).
     ///
     /// # Errors
     ///
@@ -365,33 +412,26 @@ impl SortingStoredFieldsConsumer {
     ) -> Result<()> {
         self.inner.flush(segment_info)?;
         let max_doc = segment_info.max_doc()?;
-        let opened = (|| -> Result<_> {
-            let reader = temp_stored_fields_format()?.fields_reader(
-                self.tmp_directory.as_ref(),
-                segment_info,
-                field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )?;
-            // Don't pull a merge instance, since merge instances optimize for
-            // sequential access while stored fields are consumed in random
-            // order here.
-            let sort_writer = self.codec.stored_fields_format().fields_writer(
-                &self.directory,
-                segment_info,
-                context,
-            )?;
-            Ok((reader, sort_writer))
-        })();
-        let (mut reader, mut sort_writer) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                let _ = self.tmp_directory.delete_temporary_files();
-                return Err(error);
-            }
-        };
+        // Outside the `try`, as in Java (`SortingStoredFieldsConsumer.java:111-118`):
+        // when either fails to open, the temporary files stay until `abort`.
+        let tmp_directory: Arc<dyn Directory> = self.tmp_directory.clone();
+        let mut reader = temp_stored_fields_format()?.fields_reader(
+            &tmp_directory,
+            segment_info,
+            field_infos,
+            &*DEFAULT_IO_CONTEXT,
+        )?;
+        // Don't pull a merge instance, since merge instances optimize for
+        // sequential access while stored fields are consumed in random
+        // order here.
+        let mut sort_writer = self.codec.stored_fields_format().fields_writer(
+            &self.directory,
+            segment_info,
+            context,
+        )?;
         // Java does not run `reader.checkIntegrity()` here, so as not to read
         // the temporary files twice.
-        let copied = (|| -> Result<()> {
+        let copied = IOUtils::try_block(|| {
             for doc_id in 0..max_doc {
                 sort_writer.start_document()?;
                 // Skip per-document stored-field reads when no stored field
@@ -407,7 +447,7 @@ impl SortingStoredFieldsConsumer {
                 sort_writer.finish_document()?;
             }
             sort_writer.finish(max_doc)
-        })();
+        });
         // `finally { IOUtils.close(reader, sortWriter);
         // IOUtils.deleteFiles(tmpDirectory, ...); }`
         // (`SortingStoredFieldsConsumer.java:135-138`): a failure of either
@@ -418,7 +458,7 @@ impl SortingStoredFieldsConsumer {
             crate::util::IOUtils::closeable(|| sort_writer.close()),
         ])?;
         self.tmp_directory.delete_temporary_files()?;
-        copied
+        copied.map_err(Thrown::rethrow)
     }
 
     /// Discards everything buffered.
@@ -433,9 +473,15 @@ impl SortingStoredFieldsConsumer {
     /// Returns the error the plain consumer's abort raised, after the
     /// temporary files are deleted.
     pub fn abort(&mut self) -> Result<()> {
-        let aborted = self.inner.abort();
-        self.tmp_directory.delete_temporary_files_ignoring_errors();
-        aborted
+        let tmp_directory = &self.tmp_directory;
+        IOUtils::try_finally(
+            &mut self.inner,
+            |inner| inner.abort(),
+            |_| {
+                tmp_directory.delete_temporary_files_ignoring_errors();
+                Ok(())
+            },
+        )
     }
 }
 
@@ -521,8 +567,10 @@ impl SortingTermVectorsConsumer {
     /// read back, checked, and every document's vectors —
     /// `sortMap.newToOld(docID)` — are copied into the codec's writer, opened
     /// with the flush `context`, through
-    /// [`write_term_vectors`](Self::write_term_vectors). The reader and the
-    /// writer are closed and the temporary files deleted whatever happened.
+    /// [`write_term_vectors`](Self::write_term_vectors). Once both are open, the
+    /// reader and the writer are closed and the temporary files deleted
+    /// whatever happens; when one fails to open, the temporary files stay
+    /// until [`abort`](Self::abort).
     ///
     /// # Errors
     ///
@@ -541,31 +589,23 @@ impl SortingTermVectorsConsumer {
         if !had_vectors {
             return Ok(());
         }
-        let opened = (|| -> Result<_> {
-            let reader = temp_term_vectors_format()?.vectors_reader(
-                self.tmp_directory.as_ref(),
-                segment_info,
-                field_infos,
-                &*DEFAULT_IO_CONTEXT,
-            )?;
-            // Don't pull a merge instance, since merge instances optimize for
-            // sequential access while term vectors will likely be accessed in
-            // random order here.
-            let writer = self.codec.term_vectors_format().vectors_writer(
-                &self.directory,
-                segment_info,
-                context,
-            )?;
-            Ok((reader, writer))
-        })();
-        let (mut reader, mut writer) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                let _ = self.tmp_directory.delete_temporary_files();
-                return Err(error);
-            }
-        };
-        let copied = (|| -> Result<()> {
+        // Outside the `try`, as in Java (`SortingTermVectorsConsumer.java:61-71`):
+        // when either fails to open, the temporary files stay until `abort`.
+        let mut reader = temp_term_vectors_format()?.vectors_reader(
+            self.tmp_directory.as_ref(),
+            segment_info,
+            field_infos,
+            &*DEFAULT_IO_CONTEXT,
+        )?;
+        // Don't pull a merge instance, since merge instances optimize for
+        // sequential access while term vectors will likely be accessed in
+        // random order here.
+        let mut writer = self.codec.term_vectors_format().vectors_writer(
+            &self.directory,
+            segment_info,
+            context,
+        )?;
+        let copied = IOUtils::try_block(|| {
             reader.check_integrity()?;
             for doc_id in 0..max_doc {
                 let old_doc_id = sort_map.map_or(doc_id, |map| map.new_to_old(doc_id));
@@ -573,7 +613,7 @@ impl SortingTermVectorsConsumer {
                 Self::write_term_vectors(writer.as_mut(), vectors.as_deref(), field_infos)?;
             }
             writer.finish(max_doc)
-        })();
+        });
         // `finally { IOUtils.close(reader, writer);
         // IOUtils.deleteFiles(tmpDirectory, ...); }`
         // (`SortingTermVectorsConsumer.java:79-82`): a failure of either
@@ -584,7 +624,7 @@ impl SortingTermVectorsConsumer {
             crate::util::IOUtils::closeable(|| writer.close()),
         ])?;
         self.tmp_directory.delete_temporary_files()?;
-        copied
+        copied.map_err(Thrown::rethrow)
     }
 
     /// Discards everything buffered.
@@ -599,9 +639,15 @@ impl SortingTermVectorsConsumer {
     /// Returns the error the plain consumer's abort raised, after the
     /// temporary files are deleted.
     pub fn abort(&mut self) -> Result<()> {
-        let aborted = self.inner.abort();
-        self.tmp_directory.delete_temporary_files_ignoring_errors();
-        aborted
+        let tmp_directory = &self.tmp_directory;
+        IOUtils::try_finally(
+            &mut self.inner,
+            |inner| inner.abort(),
+            |_| {
+                tmp_directory.delete_temporary_files_ignoring_errors();
+                Ok(())
+            },
+        )
     }
 
     /// Copies every vector field of one document from `vectors` into `writer`.
@@ -616,7 +662,7 @@ impl SortingTermVectorsConsumer {
     /// Equivalent to the private static
     /// `SortingTermVectorsConsumer.writeTermVectors(TermVectorsWriter, Fields, FieldInfos)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java asserts that the field names
+    /// **Divergence from Lucene 10.6.1.** Java asserts that the field names
     /// arrive in increasing order, that a field with payloads also has
     /// positions, that the postings enum is positioned on a document whose
     /// frequency matches, that a position is non-negative, and that the term and
@@ -803,5 +849,168 @@ mod sorted_flush_close_tests {
                 "the temporary .{extension} input is closed: {closed:?}"
             );
         }
+    }
+}
+
+/// Port of `org.apache.lucene.index.TestTrackingTmpOutputDirectoryWrapper` of
+/// Lucene 10.6.1, whose class under test is package-private.
+#[cfg(test)]
+mod tracking_directory_tests {
+    use super::*;
+    use crate::error::LuceneErrorKind;
+    use crate::store::{ByteBuffersDirectory, DataInput, DEFAULT_IO_CONTEXT};
+
+    fn source() -> ByteBuffersDirectory {
+        let source = ByteBuffersDirectory::new();
+        let mut out = source.create_output("src", &*DEFAULT_IO_CONTEXT).unwrap();
+        out.write_bytes(&[1, 2, 3], 0, 3).unwrap();
+        out.close().unwrap();
+        source
+    }
+
+    /// `testCopyFromTracksLogicalNameInTemporaryFiles`.
+    #[test]
+    fn copy_from_tracks_logical_name_in_temporary_files() {
+        let source = source();
+        let backing: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let wrapper = TrackingTmpOutputDirectoryWrapper::new(backing);
+        wrapper
+            .copy_from(&source, "src", "dest", &*DEFAULT_IO_CONTEXT)
+            .unwrap();
+        let tmp_name = wrapper
+            .file_names
+            .lock()
+            .unwrap()
+            .get("dest")
+            .cloned()
+            .expect("copyFrom must register dest in getTemporaryFiles() via createOutput()");
+        assert_ne!(tmp_name, "dest", "temp file name must differ");
+        let mut input = wrapper.open_input("dest", &*DEFAULT_IO_CONTEXT).unwrap();
+        assert_eq!(input.length(), 3);
+        input.close().unwrap();
+    }
+
+    /// An input whose reads always throw, so `copyBytes` fails after
+    /// `createOutput` succeeded.
+    struct Failing(Box<dyn IndexInput>);
+
+    impl DataInput for Failing {
+        fn read_byte(&mut self) -> Result<u8> {
+            self.0.read_byte()
+        }
+        fn to_java_string(&self) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::Borrowed("failing:src")
+        }
+        fn read_bytes(&mut self, _b: Option<&mut [u8]>, _offset: usize, _len: usize) -> Result<()> {
+            Err(LuceneError::from(LuceneErrorKind::Io(
+                std::io::Error::other("simulated read failure"),
+            )))
+        }
+        fn skip_bytes(&mut self, num_bytes: i64) -> Result<()> {
+            self.0.skip_bytes(num_bytes)
+        }
+    }
+
+    impl IndexInput for Failing {
+        fn close(&mut self) -> Result<()> {
+            self.0.close()
+        }
+        fn file_pointer(&self) -> Result<i64> {
+            self.0.file_pointer()
+        }
+        fn length(&self) -> i64 {
+            self.0.length()
+        }
+        fn seek(&mut self, pos: i64) -> Result<()> {
+            self.0.seek(pos)
+        }
+        fn slice(&self, d: &str, offset: i64, length: i64) -> Result<Box<dyn IndexInput>> {
+            self.0.slice(d, offset, length)
+        }
+        fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
+            self.0.clone_input()
+        }
+        fn resource_description(&self) -> &str {
+            "failing:src"
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingSource(ByteBuffersDirectory);
+
+    impl Directory for FailingSource {
+        fn list_all(&self) -> Result<Vec<String>> {
+            self.0.list_all()
+        }
+        fn delete_file(&self, name: &str) -> Result<()> {
+            self.0.delete_file(name)
+        }
+        fn file_length(&self, name: &str) -> Result<i64> {
+            self.0.file_length(name)
+        }
+        fn create_output(
+            &self,
+            name: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.0.create_output(name, context)
+        }
+        fn create_temp_output(
+            &self,
+            prefix: &str,
+            suffix: &str,
+            context: &dyn IOContext,
+        ) -> Result<Box<dyn IndexOutput>> {
+            self.0.create_temp_output(prefix, suffix, context)
+        }
+        fn sync(&self, names: &[&str]) -> Result<()> {
+            self.0.sync(names)
+        }
+        fn sync_metadata(&self) -> Result<()> {
+            self.0.sync_metadata()
+        }
+        fn rename(&self, source: &str, dest: &str) -> Result<()> {
+            self.0.rename(source, dest)
+        }
+        fn open_input(&self, name: &str, context: &dyn IOContext) -> Result<Box<dyn IndexInput>> {
+            Ok(Box::new(Failing(self.0.open_input(name, context)?)))
+        }
+        fn obtain_lock(&self, name: &str) -> Result<Box<dyn Lock>> {
+            self.0.obtain_lock(name)
+        }
+        fn close(&self) -> Result<()> {
+            self.0.close()
+        }
+        fn get_pending_deletions(&self) -> Result<HashSet<String>> {
+            self.0.get_pending_deletions()
+        }
+    }
+
+    /// `testCopyFromCleansUpOnFailure`.
+    #[test]
+    fn copy_from_cleans_up_on_failure() {
+        let backing: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let wrapper = TrackingTmpOutputDirectoryWrapper::new(Arc::clone(&backing));
+        let error = wrapper
+            .copy_from(
+                &FailingSource(source()),
+                "src",
+                "dest",
+                &*DEFAULT_IO_CONTEXT,
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("simulated read failure"),
+            "{error}"
+        );
+        assert!(
+            wrapper.temporary_files().is_empty(),
+            "dest must not remain in getTemporaryFiles() after failed copyFrom"
+        );
+        assert_eq!(
+            backing.list_all().unwrap(),
+            Vec::<String>::new(),
+            "temp file must be deleted from backing dir after failed copyFrom"
+        );
     }
 }

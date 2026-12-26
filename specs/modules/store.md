@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`, and provide the concrete implementations required for Lucene 10.5.0 index-file compatibility.
+Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`, and provide the concrete implementations required for Lucene 10.6.1 index-file compatibility.
 
 ## 2. Key classes / concepts to port
 
@@ -25,8 +25,8 @@ Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`
 
 ## 3. Design notes
 
-- Public API is async; implementations may use synchronous OS calls internally.
-- Use async locking primitives (`tokio::sync`) because the API surface is async.
+- Public API is synchronous, as Lucene's.
+- Shared state is protected by the locks and atomics of `std::sync`.
 - `mmap` is gated behind the `mmap` Cargo feature and only enabled for trusted indexes.
 - All directory types are first-class Rust implementations from the start.
 
@@ -34,4 +34,4 @@ Abstract all index file I/O through `Directory`, `IndexInput`, and `IndexOutput`
 
 - All directory types compile and pass unit tests.
 - A RAMDirectory round-trip test writes and reads bytes correctly.
-- Checksum behavior matches Lucene 10.5.0 for the same payload.
+- Checksum behavior matches Lucene 10.6.1 for the same payload.

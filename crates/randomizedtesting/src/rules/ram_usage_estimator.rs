@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules.RamUsageEstimator`
-//! (randomizedtesting 2.8.1, `rules/RamUsageEstimator.java`), with the
+//! (randomizedtesting 2.9.2, `rules/RamUsageEstimator.java`), with the
 //! package-private `IdentityHashSet`, `MurmurHash3` and `Constants` it
 //! declares.
 //!

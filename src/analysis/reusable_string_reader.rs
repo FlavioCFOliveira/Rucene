@@ -49,7 +49,7 @@ const NON_ASCII_MASK: u64 = 0x8080_8080_8080_8080;
 /// Replaces the contents of `out` with the UTF-16 code units of `value`: the
 /// units `str::encode_utf16` yields, in the same order.
 ///
-/// **Internal deviation from Lucene 10.5.0, no observable difference.** Java's
+/// **Internal deviation from Lucene 10.6.1, no observable difference.** Java's
 /// `ReusableStringReader` reads a `String`, which is already UTF-16; the port
 /// holds Rust's UTF-8 `str` and must transcode it, which Lucene never does.
 ///

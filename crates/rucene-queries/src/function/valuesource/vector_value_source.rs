@@ -18,6 +18,10 @@
 //! Port of `VectorValueSource.java`, of the Java package
 //! `org.apache.lucene.queries.function.valuesource`.
 
+// The file defines the deprecated `VectorValueSource` and implements the
+// deprecated `MultiValueSource`.
+#![allow(deprecated)]
+
 use std::sync::Arc;
 
 use rucene::error::{LuceneError, Result};
@@ -49,6 +53,14 @@ fn set_at<T>(vals: &mut [T], i: usize, value: T) -> Result<()> {
 /// Converts individual value sources to a multi-valued representation.
 ///
 /// Equivalent to `org.apache.lucene.queries.function.valuesource.VectorValueSource`.
+///
+/// Deprecated: unused and will be removed.
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// use rucene_queries::function::valuesource::vector_value_source::VectorValueSource;
+/// ```
+#[deprecated(note = "unused and will be removed")]
 #[derive(Debug, Clone)]
 pub struct VectorValueSource {
     /// The protected `sources` field.

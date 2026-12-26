@@ -20,7 +20,7 @@
 //! lengths count units, and a comparison compares units.
 
 use rucene::error::{LuceneError, Result};
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 
 use super::break_iterator;
 use super::character::{
@@ -279,7 +279,7 @@ pub fn to_lower_case(s: &[u16], locale: &Locale) -> Vec<u16> {
             has_surr = true;
             break;
         }
-        if cp != case_folding::to_lower_case(cp) {
+        if cp != case_expansion::to_lower_case(cp) {
             break;
         }
         first += 1;
@@ -306,7 +306,7 @@ pub fn to_lower_case(s: &[u16], locale: &Locale) -> Vec<u16> {
             // LATIN CAPITAL LETTER I WITH DOT ABOVE
             return to_lower_case_ex(s, result, i, locale, true);
         }
-        let cp = case_folding::to_lower_case(cp);
+        let cp = case_expansion::to_lower_case(cp);
         if !(0..=0xFFFF).contains(&cp) {
             return to_lower_case_ex(s, result, i, locale, false);
         }
@@ -343,7 +343,7 @@ fn to_lower_case_ex(
             // LATIN CAPITAL LETTER I WITH DOT ABOVE
             conditional_to_lower_case_ex(s, i, locale)
         } else {
-            case_folding::to_lower_case(src_char)
+            case_expansion::to_lower_case(src_char)
         };
         if (0..=0xFFFF).contains(&lower_char) {
             // Character.ERROR is not a bmp
@@ -383,7 +383,7 @@ fn conditional_to_lower_case_ex(s: &[u16], index: usize, locale: &Locale) -> i32
             }
         }
         // default to Character class' one
-        None => case_folding::to_lower_case(code_point_at(s, index, s.len())),
+        None => case_expansion::to_lower_case(code_point_at(s, index, s.len())),
     }
 }
 

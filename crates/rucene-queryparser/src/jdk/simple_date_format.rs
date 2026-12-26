@@ -30,27 +30,15 @@
 //! [`DecimalFormat`](super::decimal_format) of the format's locale. It
 //! extends the copy of the `rucene-analysis-common` parsing emulation
 //! (`crates/rucene-analysis-common/src/jdk/simple_date_format.rs`), which this
-//! crate cannot depend on. What is not reproduced, each stated at its point:
-//!
-//! * formatting the `z` (time-zone name) field, which the JDK takes from
-//!   `TimeZone.getDisplayName` (no date pattern of `getDateInstance` holds
-//!   it): it raises `UnsupportedOperationException`;
-//! * the week-year fields (`Y` parsed into a week date, `Y` formatted for a
-//!   year up to the Gregorian cutover), which need `Calendar` computations
-//!   the emulation does not carry (see [`calendar`](super::calendar));
-//! * the order of a Java `HashMap` among names of equal length that all match
-//!   the text (a `Buddhist` calendar's month names): the first in name order
-//!   is taken;
-//! * a parsed time-zone name's daylight saving amount, taken from the zone's
-//!   last rule (`ZoneInfo.getDSTSavings()` is not in the rule data);
-//! * `DateFormat.setNumberFormat`, `setCalendar`, `set2DigitYearStart`.
+//! crate cannot depend on.
 //!
 //! The JDK's `NullPointerException` carries a helpful message; the one raised
 //! here carries none (see `LuceneError::null_pointer`).
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 
 use super::calendar::{
     Calendar, CalendarKind, AM_PM as C_AM_PM, DATE, DAY_OF_WEEK, DAY_OF_WEEK_IN_MONTH, DAY_OF_YEAR,
@@ -63,8 +51,8 @@ use super::decimal_format::{DecimalFormat, DecimalFormatSymbols, DigitList};
 use super::format::{parse_exception, FieldDelegate, FieldPosition, FormatField, ParsePosition};
 use super::locale::Locale;
 use super::locale_data::{
-    data, from_symbols, region_override, LocaleData, AM_PM, DAY_OF_WEEK as D_DAY_OF_WEEK, ERA,
-    LONG_FORMAT, LONG_STANDALONE, MONTH, SHORT_FORMAT, SHORT_STANDALONE, YEAR,
+    data, from_symbols, region_override, LocaleData, NameSet, AM_PM, DAY_OF_WEEK as D_DAY_OF_WEEK,
+    ERA, LONG_FORMAT, LONG_STANDALONE, MONTH, SHORT_FORMAT, SHORT_STANDALONE, YEAR,
 };
 use super::time_zone::TimeZone;
 
@@ -164,12 +152,12 @@ enum Element {
 
 /// `Character.toUpperCase(int)`, the simple mapping.
 fn upper(c: i32) -> i32 {
-    rucene::util::automaton::case_folding::to_upper_case(c)
+    rucene::util::automaton::case_expansion::to_upper_case(c)
 }
 
 /// `Character.toLowerCase(int)`, the simple mapping.
 fn lower(c: i32) -> i32 {
-    rucene::util::automaton::case_folding::to_lower_case(c)
+    rucene::util::automaton::case_expansion::to_lower_case(c)
 }
 
 /// Whether a Java string holding `units` has the `LATIN1` coder (compact
@@ -413,8 +401,7 @@ impl CalendarBuilder {
     ///
     /// # Errors
     ///
-    /// `UnsupportedOperationException` for a week date (see the module
-    /// documentation).
+    /// The `IllegalArgumentException` of [`Calendar::set_week_date`].
     fn establish(&mut self, cal: &mut Calendar) -> Result<()> {
         let mut week_date = self.is_set(WEEK_YEAR) && self.field[WEEK_YEAR] > self.field[C_YEAR];
         if week_date && !cal.is_week_date_supported() {
@@ -435,9 +422,31 @@ impl CalendarBuilder {
             }
         }
         if week_date {
-            return Err(LuceneError::unsupported_operation(
-                "Calendar.setWeekDate is not emulated".to_string(),
-            ));
+            let mut week_of_year = if self.is_set(WEEK_OF_YEAR) {
+                self.field[MAX_FIELD + WEEK_OF_YEAR]
+            } else {
+                1
+            };
+            let mut day_of_week = if self.is_set(DAY_OF_WEEK) {
+                self.field[MAX_FIELD + DAY_OF_WEEK]
+            } else {
+                cal.get_first_day_of_week()
+            };
+            if !(1..=7).contains(&day_of_week) && cal.is_lenient() {
+                if day_of_week >= 8 {
+                    day_of_week -= 1;
+                    week_of_year = week_of_year.wrapping_add(day_of_week / 7);
+                    day_of_week = day_of_week % 7 + 1;
+                } else {
+                    // Weeks of seven days back until the day is positive.
+                    let weeks = (-i64::from(day_of_week)) / 7 + 1;
+                    day_of_week = (i64::from(day_of_week) + weeks * 7) as i32;
+                    week_of_year = week_of_year.wrapping_sub(weeks as i32);
+                }
+                day_of_week = to_calendar_day_of_week(day_of_week);
+            }
+            let week_year = self.field[MAX_FIELD + WEEK_YEAR];
+            cal.set_week_date(week_year, week_of_year, day_of_week)?;
         }
         Ok(())
     }
@@ -473,35 +482,188 @@ struct ZoneNames {
     names: [Vec<u16>; 4],
 }
 
+/// A name of a display-names map as a parse compares it: its UTF-16 units,
+/// whether they are `LATIN1`-coded (Java's `String.coder`), and its value.
+#[derive(Debug, Clone)]
+struct NameEntry {
+    name: Vec<u16>,
+    latin1: bool,
+    value: i32,
+}
+
 /// A display-names map of `Calendar.getDisplayNames`, as a parse matches
-/// against it: its entries in iteration order, and whether it is a
-/// `SortedMap` (the calendar-name provider's `TreeMap` ordered longest name
-/// first) rather than a `HashMap` (`DateFormatSymbols`).
+/// against it.
 #[derive(Debug, Clone)]
 struct NamesMap {
-    entries: Vec<(Vec<u16>, i32)>,
-    sorted: bool,
+    /// The entries in the map's iteration order.
+    entries: Vec<NameEntry>,
+    /// The `HashMap` a map of `DateFormatSymbols` names is, `None` for the
+    /// calendar-name provider's `TreeMap` (a `SortedMap`).
+    hash_map: Option<JavaHashMap<i32>>,
 }
 
 impl NamesMap {
-    /// `map.putAll(m)`: a key already present takes the new value.
-    fn put_all(&mut self, m: &[(Vec<u16>, i32)]) {
-        for (name, value) in m {
-            match self.entries.iter_mut().find(|(n, _)| n == name) {
-                Some(entry) => entry.1 = *value,
-                None => self.entries.push((name.clone(), *value)),
+    /// The map `Calendar.getDisplayNames` answers with the names of `set`:
+    /// from `DateFormatSymbols` a `HashMap` filled in the order of the array
+    /// (that is, of the values), else a `TreeMap` ordered by
+    /// `LengthBasedComparator`.
+    fn new(set: &[(Vec<u16>, i32)], from_symbols: bool) -> Self {
+        let mut map = Self {
+            entries: Vec::new(),
+            hash_map: from_symbols.then(JavaHashMap::new),
+        };
+        let mut names: Vec<&(Vec<u16>, i32)> = set.iter().collect();
+        names.sort_by_key(|(_, value)| *value);
+        match &mut map.hash_map {
+            Some(hash_map) => {
+                for (name, value) in names {
+                    hash_map.insert(java_string(name), *value);
+                }
+                map.fill_entries();
+            }
+            None => {
+                map.entries = names
+                    .into_iter()
+                    .map(|(name, value)| NameEntry {
+                        name: name.clone(),
+                        latin1: is_latin1(name),
+                        value: *value,
+                    })
+                    .collect();
+                map.sort();
             }
         }
-        if self.sorted {
-            self.sort();
+        map
+    }
+
+    /// `putAll(m)`: a key already present takes the new value.
+    fn put_all(&mut self, m: &NamesMap) {
+        if let Some(hash_map) = &mut self.hash_map {
+            hash_map.put_all(m.entries.iter().map(|e| (java_string(&e.name), e.value)));
+            self.fill_entries();
+            return;
+        }
+        for entry in &m.entries {
+            match self.entries.iter_mut().find(|e| e.name == entry.name) {
+                Some(e) => e.value = entry.value,
+                None => self.entries.push(entry.clone()),
+            }
+        }
+        self.sort();
+    }
+
+    /// Takes the entries from the `HashMap`, in its iteration order.
+    fn fill_entries(&mut self) {
+        if let Some(hash_map) = &self.hash_map {
+            self.entries = hash_map
+                .iter()
+                .map(|(name, value)| {
+                    let name: Vec<u16> = name.encode_utf16().collect();
+                    NameEntry {
+                        latin1: is_latin1(&name),
+                        name,
+                        value: *value,
+                    }
+                })
+                .collect();
         }
     }
 
     /// The `LengthBasedComparator` order: longer names first, then
     /// `String.compareTo`.
     fn sort(&mut self) {
-        self.entries
-            .sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.entries.sort_by(|a, b| {
+            b.name
+                .len()
+                .cmp(&a.name.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
+}
+
+/// The name as the `String` key of a [`JavaHashMap`]; the JDK's names hold no
+/// unpaired surrogate.
+fn java_string(units: &[u16]) -> String {
+    String::from_utf16(units).expect("INVARIANT: the names are UTF-8 in the data")
+}
+
+/// The display-names maps a format asks its calendar for, each built when a
+/// parse first needs it: they depend only on the locale and on the
+/// calendar's type.
+#[derive(Debug)]
+struct Names {
+    /// Per `LocaleData::combos` entry, `Calendar.getDisplayNames`; `None` for
+    /// `null`.
+    maps: Vec<OnceLock<Option<NamesMap>>>,
+    /// The name set and the kind of map of each of `maps`.
+    sources: Vec<(&'static NameSet, bool)>,
+    /// `getDisplayNamesMap` of the era, the month and the AM/PM field.
+    all_styles: [OnceLock<Merged>; 3],
+    /// `getDisplayContextNamesMap` of the month field.
+    context_months: OnceLock<Merged>,
+}
+
+/// A map merged with `putAll`, `None` for `null`, or `Err` where merging into
+/// a `null` map throws `NullPointerException`.
+type Merged = std::result::Result<Option<NamesMap>, NullMap>;
+
+/// The merge that throws `NullPointerException`.
+#[derive(Debug, Clone, Copy)]
+struct NullMap;
+
+impl Names {
+    /// The names of a calendar of type `calendar_type` for `locale`, whose
+    /// region override is `symbols_locale`.
+    fn new(
+        data: &'static LocaleData,
+        locale: &Locale,
+        symbols_locale: &Locale,
+        calendar_type: usize,
+    ) -> Self {
+        let provider = &data.name_records[data.class_of(locale).names[calendar_type]];
+        let symbol_maps = &data.name_records[data.class_of(symbols_locale).symbols];
+        let sources: Vec<_> = data
+            .combos
+            .iter()
+            .enumerate()
+            .map(|(i, &(field, style))| {
+                let dfs = from_symbols(calendar_type, field, style);
+                let set = if dfs { symbol_maps[i] } else { provider[i] };
+                (&data.sets[set], dfs)
+            })
+            .collect();
+        Self {
+            maps: sources.iter().map(|_| OnceLock::new()).collect(),
+            sources,
+            all_styles: Default::default(),
+            context_months: OnceLock::new(),
+        }
+    }
+
+    /// `Calendar.getDisplayNames(field, style, locale)`.
+    fn get(&self, field: i32, style: i32) -> Option<&NamesMap> {
+        let index = data()
+            .combos
+            .iter()
+            .position(|&c| c == (field, style))
+            .expect("INVARIANT: the data holds every map parsing asks for");
+        self.maps[index]
+            .get_or_init(|| {
+                let (set, from_symbols) = self.sources[index];
+                set.as_ref().map(|set| NamesMap::new(set, from_symbols))
+            })
+            .as_ref()
+    }
+
+    /// The map of `first` with those of `rest` put into it.
+    fn merge(&self, field: i32, first: i32, rest: &[i32]) -> Merged {
+        let mut map = self.get(field, first).cloned();
+        for &style in rest {
+            if let Some(m) = self.get(field, style) {
+                map.as_mut().ok_or(NullMap)?.put_all(m);
+            }
+        }
+        Ok(map)
     }
 }
 
@@ -550,23 +712,13 @@ pub struct SimpleDateFormat {
     force_standalone_form: bool,
     /// The format's `locale`.
     locale: Locale,
-    /// The calendar's type, an index into
-    /// [`CAL_TYPES`](super::locale_data::CAL_TYPES).
-    calendar_type: usize,
-    /// The `DateFormatSymbols` arrays: eras, months, short months, weekdays,
-    /// short weekdays, AM/PM strings.
-    symbols: [Vec<Option<String>>; 6],
-    /// `symbols` as the UTF-16 strings `matchString` compares (`None` as the
-    /// empty string), encoded once here rather than per parse, each with
-    /// its coder (`is_latin1`).
-    symbols_utf16: [Vec<(Vec<u16>, bool)>; 6],
-    /// The display-names maps per `LocaleData::combos` entry (`None` for
-    /// `null`), as `Calendar.getDisplayNames` answers them.
-    names: Vec<Option<NamesMap>>,
+    /// The display-names maps of the locale and the calendar's type.
+    names: Names,
     /// The integer `NumberFormat`, grouping off.
     number_format: DecimalFormat,
-    /// `zeroDigit`.
-    zero_digit: u16,
+    /// `zeroDigit`, read from the number format when a number is first
+    /// formatted.
+    zero_digit: OnceLock<u16>,
     /// `hasFollowingMinusSign` and `minusSign`.
     has_following_minus_sign: bool,
     minus_sign: u16,
@@ -666,29 +818,7 @@ impl SimpleDateFormat {
     ) -> Result<Self> {
         let symbols_locale = region_override(locale)?;
         let calendar_type = calendar.calendar_type_index();
-        let symbols_arrays = data.format_symbols(locale)?;
-        let symbols: [Vec<Option<String>>; 6] = std::array::from_fn(|i| symbols_arrays[i].to_vec());
-        let provider = &data.name_records[data.class_of(locale).names[calendar_type]];
-        let symbol_maps = &data.name_records[data.class_of(&symbols_locale).symbols];
-        let names = data
-            .combos
-            .iter()
-            .enumerate()
-            .map(|(i, &(field, style))| {
-                let dfs = from_symbols(calendar_type, field, style);
-                let set = if dfs { symbol_maps[i] } else { provider[i] };
-                data.sets[set].as_ref().map(|entries| {
-                    let mut m = NamesMap {
-                        entries: entries.clone(),
-                        sorted: !dfs,
-                    };
-                    if m.sorted {
-                        m.sort();
-                    }
-                    m
-                })
-            })
-            .collect();
+        let names = Names::new(data, locale, &symbols_locale, calendar_type);
         // `NumberFormat.getIntegerInstance(locale)` with grouping off
         let record = data.number_record(locale)?;
         let mut number_format =
@@ -698,25 +828,8 @@ impl SimpleDateFormat {
         number_format.set_parse_integer_only(true);
         number_format.set_grouping_used(false);
         // `checkNegativeNumberExpression` (see `has_following_minus_sign`)
-        let (has_following_minus_sign, minus_sign) = {
-            let p: Vec<char> = record.pattern.chars().collect();
-            match p.iter().position(|&c| c == ';') {
-                Some(separator_index) => {
-                    let minus_index = p[separator_index..]
-                        .iter()
-                        .position(|&c| c == '-')
-                        .map(|i| i + separator_index);
-                    let last0 = p.iter().rposition(|&c| c == '0');
-                    let last_hash = p.iter().rposition(|&c| c == '#');
-                    let follows = match minus_index {
-                        Some(m) => last0.is_none_or(|l| m > l) && last_hash.is_none_or(|l| m > l),
-                        None => false,
-                    };
-                    (follows, record.minus_sign)
-                }
-                None => (false, record.minus_sign),
-            }
-        };
+        let has_following_minus_sign = has_following_minus_sign(&record.pattern);
+        let minus_sign = record.minus_sign;
         let has_zone_field = compiled.iter().any(|e| {
             matches!(e, Element::Field(tag, _) if *tag == PATTERN_ZONE_NAME || *tag == PATTERN_ZONE_VALUE)
         });
@@ -758,21 +871,8 @@ impl SimpleDateFormat {
             compiled,
             force_standalone_form,
             locale: locale.clone(),
-            calendar_type,
-            symbols_utf16: std::array::from_fn(|i| {
-                symbols[i]
-                    .iter()
-                    .map(|name| {
-                        let units: Vec<u16> =
-                            name.as_deref().unwrap_or("").encode_utf16().collect();
-                        let latin1 = is_latin1(&units);
-                        (units, latin1)
-                    })
-                    .collect()
-            }),
-            symbols,
             names,
-            zero_digit: record.zero_digit,
+            zero_digit: OnceLock::new(),
             number_format,
             has_following_minus_sign,
             minus_sign,
@@ -816,9 +916,52 @@ impl SimpleDateFormat {
         self.state().calendar.set_lenient(lenient);
     }
 
-    /// `useDateFormatSymbols()`: the calendar is Gregorian (`"gregory"`).
-    fn use_date_format_symbols(&self) -> bool {
-        self.calendar_type == 0
+    /// `setCalendar(Calendar)`.
+    ///
+    /// # Errors
+    ///
+    /// The `IllformedLocaleException` of the region override of the format's
+    /// locale.
+    pub fn set_calendar(&mut self, new_calendar: Calendar) -> Result<()> {
+        self.names = Names::new(
+            data(),
+            &self.locale,
+            &region_override(&self.locale)?,
+            new_calendar.calendar_type_index(),
+        );
+        self.state().calendar = new_calendar;
+        Ok(())
+    }
+
+    /// `setNumberFormat(NumberFormat)` with a `DecimalFormat`.
+    pub fn set_number_format(&mut self, new_number_format: DecimalFormat) {
+        // `checkNegativeNumberExpression()`
+        self.has_following_minus_sign = has_following_minus_sign(&new_number_format.to_pattern());
+        self.minus_sign = new_number_format
+            .get_decimal_format_symbols()
+            .get_minus_sign();
+        self.number_format = new_number_format;
+    }
+
+    /// `set2DigitYearStart(Date)`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the calendar.
+    pub fn set_2_digit_year_start(&mut self, start_date: Date) -> Result<()> {
+        let year = {
+            let mut state = self.state();
+            state.calendar.set_time(start_date);
+            state.calendar.get(C_YEAR)?
+        };
+        self.default_century_start = start_date;
+        self.default_century_start_year = year;
+        Ok(())
+    }
+
+    /// `get2DigitYearStart()`.
+    pub fn get_2_digit_year_start(&self) -> Date {
+        self.default_century_start
     }
 
     // ------------------------------------------------------------ format
@@ -839,8 +982,7 @@ impl SimpleDateFormat {
     ///
     /// # Errors
     ///
-    /// `UnsupportedOperationException` for the fields the module
-    /// documentation lists, and the errors of the calendar.
+    /// The errors of the calendar.
     pub fn format_to(
         &self,
         date: Date,
@@ -853,26 +995,21 @@ impl SimpleDateFormat {
         let mut state = self.state();
         let calendar = &mut state.calendar;
         calendar.set_time(date);
-        let use_date_format_symbols = self.use_date_format_symbols();
         for element in &self.compiled {
             match element {
                 Element::QuoteAsciiChar(c) => to_append_to.push(*c),
                 Element::QuoteChars(chars) => to_append_to.extend_from_slice(chars),
-                Element::Field(tag, count) => self.sub_format(
-                    calendar,
-                    *tag,
-                    *count,
-                    &mut delegate,
-                    to_append_to,
-                    use_date_format_symbols,
-                )?,
+                Element::Field(tag, count) => {
+                    self.sub_format(calendar, *tag, *count, &mut delegate, to_append_to)?
+                }
             }
         }
         Ok(())
     }
 
     /// `subFormat(patternCharIndex, count, delegate, buffer,
-    /// useDateFormatSymbols)`.
+    /// useDateFormatSymbols)`, the last `false`: only a format built from
+    /// `DateFormatSymbols` reads the names from them.
     fn sub_format(
         &self,
         calendar: &mut Calendar,
@@ -880,7 +1017,6 @@ impl SimpleDateFormat {
         count: usize,
         delegate: &mut FieldDelegate<'_>,
         buffer: &mut Vec<u16>,
-        use_date_format_symbols: bool,
     ) -> Result<()> {
         let max_int_count = i32::MAX;
         let mut current: Option<String> = None;
@@ -903,24 +1039,11 @@ impl SimpleDateFormat {
         }
         let count_i = count as i32;
         let style = if count >= 4 { LONG } else { SHORT };
-        if !use_date_format_symbols
-            && field < ZONE_OFFSET
-            && pattern_char_index != PATTERN_MONTH_STANDALONE
-        {
+        if field < ZONE_OFFSET && pattern_char_index != PATTERN_MONTH_STANDALONE {
             current = calendar.get_display_name(field, style, &self.locale)?;
         }
-        let symbol = |array: usize, index: i32| -> Option<String> {
-            usize::try_from(index)
-                .ok()
-                .and_then(|i| self.symbols[array].get(i))
-                .cloned()
-                .flatten()
-        };
         match pattern_char_index {
             PATTERN_ERA => {
-                if use_date_format_symbols && (value as usize) < self.symbols[0].len() {
-                    current = symbol(0, value);
-                }
                 if current.is_none() {
                     current = Some(String::new());
                 }
@@ -942,13 +1065,7 @@ impl SimpleDateFormat {
                 }
             }
             PATTERN_MONTH => {
-                if use_date_format_symbols {
-                    if count >= 4 {
-                        current = symbol(1, value);
-                    } else if count == 3 {
-                        current = symbol(2, value);
-                    }
-                } else if count < 3 {
+                if count < 3 {
                     current = None;
                 } else if self.force_standalone_form {
                     current = calendar.get_display_name(field, style | 0x8000, &self.locale)?;
@@ -982,20 +1099,8 @@ impl SimpleDateFormat {
                     }
                 }
             }
-            PATTERN_DAY_OF_WEEK => {
-                if use_date_format_symbols {
-                    if count >= 4 {
-                        current = symbol(3, value);
-                    } else {
-                        current = symbol(4, value);
-                    }
-                }
-            }
-            PATTERN_AM_PM => {
-                if use_date_format_symbols {
-                    current = symbol(5, value);
-                }
-            }
+            // The names `getDisplayName` answered.
+            PATTERN_DAY_OF_WEEK | PATTERN_AM_PM => {}
             PATTERN_HOUR1 => {
                 if current.is_none() {
                     if value == 0 {
@@ -1012,10 +1117,8 @@ impl SimpleDateFormat {
             }
             PATTERN_ZONE_NAME => {
                 if current.is_none() {
-                    return Err(LuceneError::unsupported_operation(
-                        "SimpleDateFormat: formatting the time-zone name field 'z' is not emulated"
-                            .to_string(),
-                    ));
+                    let daylight = calendar.get(DST_OFFSET)? != 0;
+                    self.append_zone_name(calendar.get_time_zone(), daylight, count >= 4, buffer);
                 }
             }
             PATTERN_ZONE_VALUE => {
@@ -1075,6 +1178,53 @@ impl SimpleDateFormat {
         Ok(())
     }
 
+    /// `TimeZone.getDisplayName(daylight, style, locale)`: the name of the
+    /// zone's row of `getZoneStrings()`. The few available IDs a locale may
+    /// have no row for take the name another row holds: the GMT aliases that
+    /// of `Greenwich`, the `SystemV` zones with daylight saving time that of
+    /// their modern zone, and those without it the short standard name of a
+    /// zone of their offset, whatever the style (checked for every ID, style
+    /// and available locale of JDK 25).
+    fn append_zone_name(&self, zone: &TimeZone, daylight: bool, long: bool, buffer: &mut Vec<u16>) {
+        let zones = self
+            .zones
+            .as_ref()
+            .expect("INVARIANT: built for a pattern with a zone field");
+        let id = zone.get_id();
+        let column = usize::from(daylight) * 2 + usize::from(!long);
+        let name = |id: &str, column: usize| {
+            zones
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.names[column].as_slice())
+        };
+        const SHORT_STANDARD: usize = 1;
+        let found = name(id, column).or_else(|| match id {
+            "GMT" | "GMT0" | "Etc/GMT" | "Etc/GMT0" | "Etc/GMT+0" | "Etc/GMT-0" => {
+                name("Greenwich", column)
+            }
+            "SystemV/AST4ADT" => name("PRT", column),
+            "SystemV/CST6CDT" => name("CST6CDT", column),
+            "SystemV/EST5EDT" => name("EST5EDT", column),
+            "SystemV/MST7MDT" => name("MST7MDT", column),
+            "SystemV/PST8PDT" => name("PST8PDT", column),
+            "SystemV/YST9YDT" => name("AST", column),
+            "SystemV/AST4" => name("America/Anguilla", SHORT_STANDARD),
+            "SystemV/CST6" => name("America/Costa_Rica", SHORT_STANDARD),
+            "SystemV/EST5" => name("America/Cancun", SHORT_STANDARD),
+            "SystemV/HST10" => name("Pacific/Honolulu", SHORT_STANDARD),
+            "SystemV/MST7" => name("America/Phoenix", SHORT_STANDARD),
+            "SystemV/PST8" => name("Pacific/Pitcairn", SHORT_STANDARD),
+            "SystemV/YST9" => name("Pacific/Gambier", SHORT_STANDARD),
+            _ => None,
+        });
+        match found {
+            Some(name) => buffer.extend_from_slice(name),
+            // A custom ID, `GMT` with a signed offset, names itself.
+            None => buffer.extend(id.encode_utf16()),
+        }
+    }
+
     /// `zeroPaddingNumber(value, minDigits, maxDigits, buffer)`.
     fn zero_padding_number(
         &self,
@@ -1083,7 +1233,11 @@ impl SimpleDateFormat {
         max_digits: i32,
         buffer: &mut Vec<u16>,
     ) -> Result<()> {
-        let zero = self.zero_digit;
+        let zero = *self.zero_digit.get_or_init(|| {
+            self.number_format
+                .get_decimal_format_symbols()
+                .get_zero_digit()
+        });
         let digit = |v: i32| (i32::from(zero) + v) as u16;
         if value >= 0 {
             if value < 100 && (1..=2).contains(&min_digits) {
@@ -1147,8 +1301,7 @@ impl SimpleDateFormat {
     /// # Errors
     ///
     /// The `NullPointerException` of a display-names map the JDK cannot
-    /// merge, and `UnsupportedOperationException` for a week date (see the
-    /// module documentation).
+    /// merge.
     pub fn parse_position(&self, text: &str, pos: &mut ParsePosition) -> Result<Option<Date>> {
         let mut state = self.state();
         let State {
@@ -1247,84 +1400,39 @@ impl SimpleDateFormat {
         }
     }
 
-    /// The display names of `(field, style)` (`Calendar.getDisplayNames`).
-    fn display_names(&self, field: i32, style: i32) -> Option<&NamesMap> {
-        let index = data()
-            .combos
-            .iter()
-            .position(|&c| c == (field, style))
-            .expect("INVARIANT: the data holds every map parsing asks for");
-        self.names[index].as_ref()
-    }
-
     /// `getDisplayNamesMap(field, locale)`: the short-format map with the
     /// other short and long styles put into it.
     ///
     /// # Errors
     ///
     /// The `NullPointerException` of `putAll` into a `null` short-format map.
-    fn display_names_map(&self, field: i32) -> Result<Option<NamesMap>> {
-        let mut map = self.display_names(field, SHORT_FORMAT).cloned();
-        for style in REST_OF_STYLES {
-            if let Some(m) = self.display_names(field, style) {
-                map.as_mut()
-                    .ok_or_else(LuceneError::null_pointer)?
-                    .put_all(&m.entries);
-            }
-        }
-        Ok(map)
+    fn display_names_map(&self, field: i32) -> Result<Option<&NamesMap>> {
+        let index = match field {
+            ERA => 0,
+            MONTH => 1,
+            AM_PM => 2,
+            _ => unreachable!("INVARIANT: parsing merges the names of these fields only"),
+        };
+        merged(
+            self.names.all_styles[index]
+                .get_or_init(|| self.names.merge(field, SHORT_FORMAT, &REST_OF_STYLES)),
+        )
     }
 
-    /// `getDisplayContextNamesMap(field, locale)`.
+    /// `getDisplayContextNamesMap(field, locale)` of the month field.
     ///
     /// # Errors
     ///
     /// The `NullPointerException` of `putAll` into a `null` short map.
-    fn display_context_names_map(&self, field: i32) -> Result<Option<NamesMap>> {
-        let (short, long) = if self.force_standalone_form {
-            (SHORT_STANDALONE, LONG_STANDALONE)
-        } else {
-            (SHORT_FORMAT, LONG_FORMAT)
-        };
-        let mut map = self.display_names(field, short).cloned();
-        if let Some(m) = self.display_names(field, long) {
-            map.as_mut()
-                .ok_or_else(LuceneError::null_pointer)?
-                .put_all(&m.entries);
-        }
-        Ok(map)
-    }
-
-    /// `matchString(text, start, field, String[] data, calb)`.
-    fn match_string_array(
-        &self,
-        text: &[u16],
-        start: usize,
-        field: usize,
-        array: usize,
-        calb: &mut CalendarBuilder,
-    ) -> i64 {
-        // PERF: the names were encoded to UTF-16 once, at construction.
-        let data = &self.symbols_utf16[array];
-        let first = if field == DAY_OF_WEEK { 1 } else { 0 };
-        let mut best_match_length = 0;
-        let mut best_match: Option<usize> = None;
-        for (i, (name, name_latin1)) in data.iter().enumerate().skip(first) {
-            let length = name.len();
-            if length > best_match_length
-                && region_matches_ci_coders(text, calb.text_latin1, start, name, *name_latin1)
-            {
-                best_match = Some(i);
-                best_match_length = length;
+    fn display_context_months(&self) -> Result<Option<&NamesMap>> {
+        merged(self.names.context_months.get_or_init(|| {
+            if self.force_standalone_form {
+                self.names
+                    .merge(MONTH, SHORT_STANDALONE, &[LONG_STANDALONE])
+            } else {
+                self.names.merge(MONTH, SHORT_FORMAT, &[LONG_FORMAT])
             }
-        }
-        match best_match {
-            Some(i) => {
-                calb.set(field, i as i32);
-                (start + best_match_length) as i64
-            }
-            None => -(start as i64),
-        }
+        }))
     }
 
     /// `matchString(text, start, field, Map data, calb)`.
@@ -1338,28 +1446,25 @@ impl SimpleDateFormat {
         let Some(data) = data else {
             return -(start as i64);
         };
-        if data.sorted {
-            for (name, value) in &data.entries {
-                if region_matches_ci_coded(text, calb.text_latin1, start, name) {
-                    calb.set(field, *value);
-                    return (start + name.len()) as i64;
+        let matches = |entry: &NameEntry| {
+            region_matches_ci_coders(text, calb.text_latin1, start, &entry.name, entry.latin1)
+        };
+        let best = if data.hash_map.is_none() {
+            data.entries.iter().find(|entry| matches(entry))
+        } else {
+            let mut best: Option<&NameEntry> = None;
+            for entry in &data.entries {
+                if best.is_none_or(|b| entry.name.len() > b.name.len()) && matches(entry) {
+                    best = Some(entry);
                 }
             }
-            return -(start as i64);
-        }
-        let mut best: Option<&(Vec<u16>, i32)> = None;
-        for entry in &data.entries {
-            let length = entry.0.len();
-            if best.is_none_or(|b| length > b.0.len())
-                && region_matches_ci_coded(text, calb.text_latin1, start, &entry.0)
-            {
-                best = Some(entry);
-            }
-        }
+            best
+        };
         match best {
-            Some((name, value)) => {
-                calb.set(field, *value);
-                (start + name.len()) as i64
+            Some(entry) => {
+                let length = entry.name.len();
+                calb.set(field, entry.value);
+                (start + length) as i64
             }
             None => -(start as i64),
         }
@@ -1451,26 +1556,13 @@ impl SimpleDateFormat {
                     }
                 }
             }
-            let use_date_format_symbols = self.use_date_format_symbols();
             match pattern_char_index {
                 PATTERN_ERA => {
-                    if use_date_format_symbols {
-                        if let Some(index) =
-                            matched(self.match_string_array(text, start, C_ERA, 0, calb))
-                        {
-                            return Ok(Some(index));
-                        }
-                    } else {
-                        let map = self.display_names_map(ERA)?;
-                        if let Some(index) = matched(Self::match_string_map(
-                            text,
-                            start,
-                            field,
-                            map.as_ref(),
-                            calb,
-                        )) {
-                            return Ok(Some(index));
-                        }
+                    let map = self.display_names_map(ERA)?;
+                    if let Some(index) =
+                        matched(Self::match_string_map(text, start, field, map, calb))
+                    {
+                        return Ok(Some(index));
                     }
                     break 'parsing;
                 }
@@ -1481,7 +1573,7 @@ impl SimpleDateFormat {
                         } else {
                             SHORT_FORMAT
                         };
-                        if let Some(map) = self.display_names(YEAR, style) {
+                        if let Some(map) = self.names.get(YEAR, style) {
                             if let Some(index) =
                                 matched(Self::match_string_map(text, start, field, Some(map), calb))
                             {
@@ -1513,28 +1605,11 @@ impl SimpleDateFormat {
                         calb.set(C_MONTH, value.wrapping_sub(1));
                         return Ok(Some(pos.index));
                     }
-                    if use_date_format_symbols {
-                        if let Some(index) =
-                            matched(self.match_string_array(text, start, C_MONTH, 1, calb))
-                        {
-                            return Ok(Some(index));
-                        }
-                        if let Some(index) =
-                            matched(self.match_string_array(text, start, C_MONTH, 2, calb))
-                        {
-                            return Ok(Some(index));
-                        }
-                    } else {
-                        let map = self.display_context_names_map(MONTH)?;
-                        if let Some(index) = matched(Self::match_string_map(
-                            text,
-                            start,
-                            field,
-                            map.as_ref(),
-                            calb,
-                        )) {
-                            return Ok(Some(index));
-                        }
+                    let map = self.display_context_months()?;
+                    if let Some(index) =
+                        matched(Self::match_string_map(text, start, field, map, calb))
+                    {
+                        return Ok(Some(index));
                     }
                     break 'parsing;
                 }
@@ -1544,13 +1619,9 @@ impl SimpleDateFormat {
                         return Ok(Some(pos.index));
                     }
                     let map = self.display_names_map(MONTH)?;
-                    if let Some(index) = matched(Self::match_string_map(
-                        text,
-                        start,
-                        field,
-                        map.as_ref(),
-                        calb,
-                    )) {
+                    if let Some(index) =
+                        matched(Self::match_string_map(text, start, field, map, calb))
+                    {
                         return Ok(Some(index));
                     }
                     break 'parsing;
@@ -1566,47 +1637,22 @@ impl SimpleDateFormat {
                     return Ok(Some(pos.index));
                 }
                 PATTERN_DAY_OF_WEEK => {
-                    if use_date_format_symbols {
+                    for style in [LONG_FORMAT, SHORT_FORMAT] {
+                        let map = self.names.get(D_DAY_OF_WEEK, style);
                         if let Some(index) =
-                            matched(self.match_string_array(text, start, DAY_OF_WEEK, 3, calb))
+                            matched(Self::match_string_map(text, start, field, map, calb))
                         {
                             return Ok(Some(index));
-                        }
-                        if let Some(index) =
-                            matched(self.match_string_array(text, start, DAY_OF_WEEK, 4, calb))
-                        {
-                            return Ok(Some(index));
-                        }
-                    } else {
-                        for style in [LONG_FORMAT, SHORT_FORMAT] {
-                            let map = self.display_names(D_DAY_OF_WEEK, style);
-                            if let Some(index) =
-                                matched(Self::match_string_map(text, start, field, map, calb))
-                            {
-                                return Ok(Some(index));
-                            }
                         }
                     }
                     break 'parsing;
                 }
                 PATTERN_AM_PM => {
-                    if use_date_format_symbols {
-                        if let Some(index) =
-                            matched(self.match_string_array(text, start, C_AM_PM, 5, calb))
-                        {
-                            return Ok(Some(index));
-                        }
-                    } else {
-                        let map = self.display_names_map(AM_PM)?;
-                        if let Some(index) = matched(Self::match_string_map(
-                            text,
-                            start,
-                            field,
-                            map.as_ref(),
-                            calb,
-                        )) {
-                            return Ok(Some(index));
-                        }
+                    let map = self.display_names_map(AM_PM)?;
+                    if let Some(index) =
+                        matched(Self::match_string_map(text, start, field, map, calb))
+                    {
+                        return Ok(Some(index));
                     }
                     break 'parsing;
                 }
@@ -1811,6 +1857,30 @@ impl SimpleDateFormat {
         }
         Ok(start + zones[i].names[name_index - 1].len())
     }
+}
+
+/// The merged map, or the `NullPointerException` of the merge.
+fn merged(map: &Merged) -> Result<Option<&NamesMap>> {
+    match map {
+        Ok(map) => Ok(map.as_ref()),
+        Err(NullMap) => Err(LuceneError::null_pointer()),
+    }
+}
+
+/// `SimpleDateFormat.checkNegativeNumberExpression`'s `hasFollowingMinusSign`:
+/// the negative subpattern of `pattern` ends with its minus sign.
+fn has_following_minus_sign(pattern: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let Some(separator_index) = p.iter().position(|&c| c == ';') else {
+        return false;
+    };
+    let minus_index = p[separator_index..]
+        .iter()
+        .position(|&c| c == '-')
+        .map(|i| i + separator_index);
+    let last0 = p.iter().rposition(|&c| c == '0');
+    let last_hash = p.iter().rposition(|&c| c == '#');
+    minus_index.is_some_and(|m| last0.is_none_or(|l| m > l) && last_hash.is_none_or(|l| m > l))
 }
 
 /// `CalendarUtils.sprintf0d(sb, value, width)`.

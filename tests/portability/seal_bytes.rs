@@ -1,11 +1,11 @@
 //! Byte-parity tests for the three files that seal a flushed segment.
 //!
 //! `IndexingChain.flush` writes the `.fnm` last
-//! (`IndexingChain.java:377-387`), and
+//! (`IndexingChain.java:379-387`), and
 //! `DocumentsWriterPerThread.sealFlushedSegment` writes the compound file and
 //! then the `.si` (`DocumentsWriterPerThread.java:625-712`). Until Rucene wrote
 //! those files, no index it produced could be reopened by anybody; these tests
-//! prove that what it now writes is what Lucene 10.5.0 writes, byte for byte.
+//! prove that what it now writes is what Lucene 10.6.1 writes, byte for byte.
 //!
 //! Each case drives the codec writers directly on both sides, with every input
 //! pinned — segment name, segment id, versions, field metadata, diagnostics,
@@ -523,7 +523,7 @@ fn write_segment_info(out_dir: &Path, multi_file: bool) {
 /// `SealBytesFixture.writeMultiDiagnosticSegmentInfo`.
 const MULTI_DIAGNOSTICS: [(&str, &str); 8] = [
     ("source", "flush"),
-    ("lucene.version", "10.5.0"),
+    ("lucene.version", "10.6.1"),
     ("os", "Linux"),
     ("os.arch", "amd64"),
     ("os.version", "6.8.0"),

@@ -1,6 +1,6 @@
 //! This crate ports, from NekoHTML 1.9.17 (`net.sourceforge.nekohtml:nekohtml:1.9.17`,
 //! Apache-2.0), the SAX HTML parser `org.cyberneko.html.parsers.SAXParser`
-//! that Apache Lucene 10.5.0 `lucene/benchmark` (`byTask.feeds.DemoHTMLParser`)
+//! that Apache Lucene 10.6.1 `lucene/benchmark` (`byTask.feeds.DemoHTMLParser`)
 //! uses, with its transitive closure over NekoHTML's main code, over Xerces-J
 //! 2.12.2 (`xerces:xercesImpl:2.12.2`, Apache-2.0) and over the SAX 2.0.2
 //! interfaces of `xml-apis` 1.4.01 (`org.xml.sax`, public domain). The rest of

@@ -18,7 +18,6 @@
 //! Factory for `SynonymFilter`, ported from
 //! `org.apache.lucene.analysis.synonym.SynonymFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{Analyzer, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::synonym_filter::new_synonym_filter;
@@ -94,7 +94,7 @@ impl SynonymFilterFactory {
     /// `IllegalArgumentException` for a missing `synonyms` argument, for an
     /// `analyzer` given with a `tokenizerFactory`, and for a leftover
     /// argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             inner: SynonymFactoryBase::new(
                 args,
@@ -152,7 +152,7 @@ impl SynonymFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

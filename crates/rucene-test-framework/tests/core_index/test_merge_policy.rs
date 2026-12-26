@@ -81,7 +81,7 @@ fn test_wait_for_one_merge() -> Result<()> {
         });
         t.start();
         // `ms.await(100, TimeUnit.HOURS)`
-        Assert::assert_true(ms.r#await(100 * 60 * 60 * 1000));
+        Assert::assert_true(ms.r#await(100 * 60 * 60 * 1000)?);
         for m in &ms.merges {
             Assert::assert_true(m.has_completed_successfully().unwrap_or_else(|| {
                 Throwable::new("java.util.NoSuchElementException", "No value present").throw()
@@ -104,7 +104,7 @@ fn test_timeout() -> Result<()> {
             close_or_assertion_error(&ms2.merges[0]);
         });
         t.start();
-        Assert::assert_false(ms.r#await(10));
+        Assert::assert_false(ms.r#await(10)?);
         Assert::assert_false(ms.merges[1].has_completed_successfully().is_some());
         let _ = t.join();
         Ok(())
@@ -142,7 +142,7 @@ fn test_timeout_large_number_of_merges() -> Result<()> {
             }
         });
         t.start();
-        Assert::assert_false(ms.r#await(10));
+        Assert::assert_false(ms.r#await(10)?);
         stop.store(true, Ordering::SeqCst);
         let _ = t.join();
         for (j, m) in ms.merges.iter().enumerate() {

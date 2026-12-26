@@ -39,11 +39,11 @@ import org.apache.lucene.tests.util.TestUtil;
  *
  * <ul>
  *   <li>{@code mdw_index.tsv}: the files (name, hex bytes) of a small index written with
- *       Lucene 10.5.0's default codec (5 documents, an indexed stored {@code StringField} and a
+ *       Lucene's default codec (5 documents, an indexed stored {@code StringField} and a
  *       {@code TextField}, no compound files, no doc values), which both sides load into a {@code
  *       ByteBuffersDirectory}.
  *   <li>{@code mdw_corpus.tsv}: the files (case, name, hex bytes) of the corpus of {@code
- *       SimpleTextOracle.writeCorpus} written with Lucene 10.5.0's default codec, without ({@code
+ *       SimpleTextOracle.writeCorpus} written with Lucene's default codec, without ({@code
  *       nocfs}) and with ({@code cfs}) compound files: every kind of data (postings with
  *       positions, offsets and payloads, stored fields, term vectors, norms, every doc-values
  *       type with updates, points, float and byte vectors, deletions), several segments.

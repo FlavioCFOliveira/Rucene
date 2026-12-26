@@ -132,6 +132,11 @@ impl Similarity for MySimProvider {
         "org.apache.lucene.index.TestCustomNorms$MySimProvider"
     }
 
+    /// `MySimProvider extends PerFieldSimilarityWrapper`.
+    fn as_per_field_similarity_wrapper(&self) -> Option<&dyn PerFieldSimilarityWrapper> {
+        Some(self)
+    }
+
     fn compute_norm(&self, state: &FieldInvertState) -> Result<i64> {
         per_field_compute_norm(self, state)
     }
@@ -173,4 +178,14 @@ impl Similarity for FloatEncodingBoostSimilarity {
     ) -> Box<dyn SimScorer + 'a> {
         Throwable::new("java.lang.UnsupportedOperationException", "").throw()
     }
+}
+
+/// `sim instanceof PerFieldSimilarityWrapper` (`IDFValueSource.java:63-72`)
+/// holds for `MySimProvider`: the cast answers the similarity itself.
+#[test]
+fn my_sim_provider_is_a_per_field_similarity_wrapper() {
+    let sim = MySimProvider::new();
+    let seen = Similarity::as_per_field_similarity_wrapper(&sim)
+        .expect("MySimProvider extends PerFieldSimilarityWrapper");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

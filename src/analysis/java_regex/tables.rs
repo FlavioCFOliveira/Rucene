@@ -1,4 +1,4 @@
-//! Character data of the JDK that runs Lucene 10.5.0, as `java.util.regex.Pattern` reads it.
+//! Character data of the JDK that runs Lucene 10.6.1, as `java.util.regex.Pattern` reads it.
 //!
 //! Generated from JDK 25.0.4 (Unicode 16.0) by the oracle `DumpData.java` of rmp task #243,
 //! which calls the public `java.lang.Character` API and reads the name maps

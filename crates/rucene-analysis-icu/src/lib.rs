@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! This crate ports Apache Lucene 10.5.0 `lucene/analysis/icu` to Rust: the
+//! This crate ports Apache Lucene 10.6.1 `lucene/analysis/icu` to Rust: the
 //! analysis integration with ICU (International Components for Unicode),
 //! over the workspace's port of ICU4J 77.1 (`icu4j`).
 //!

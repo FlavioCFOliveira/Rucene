@@ -27,5 +27,5 @@ Port the spatial-extras module, the home of the original Lucene spatial module. 
 
 ## 4. Acceptance criteria
 
-- The 26 Lucene 10.5.0 test classes of `lucene/spatial-extras/src/test` (87 test method declarations) are ported and bound (`crates/rucene-spatial-extras/tests/spatial_extras_tests.rs`, resources in `tests/test-files`) and pass.
+- The 26 Lucene 10.6.1 test classes of `lucene/spatial-extras/src/test` (87 test method declarations) are ported and bound (`crates/rucene-spatial-extras/tests/spatial_extras_tests.rs`, resources in `tests/test-files`) and pass.
 - The sprint-17 Java oracle (`SpatialExtrasOracle.java`: `terms`, `nr`, `queries`, `heatmap`, `wkt`, `decimalFormat`) gives the same dumps as Rucene: indexed prefix-tree terms of quad, geohash, packed-quad, S2, number-range and date-range trees; strategy query matches and distance values; heatmap counts; WKT round trips and `DecimalFormat` HALF_EVEN / FLOOR / CEILING output.

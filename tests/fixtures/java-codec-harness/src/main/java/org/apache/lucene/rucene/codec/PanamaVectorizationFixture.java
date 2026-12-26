@@ -34,7 +34,7 @@ public class PanamaVectorizationFixture {
   static boolean vector;
   static Object dot, cos, sqr, range;
   static Method dotBulkQ, dotBulkSeg, dotOne, cosBulkQ, cosBulkSeg, cosOne;
-  static Method sqrBulkQ, sqrBulkSeg, sqrOne, rangeInto;
+  static Method sqrBulkQ, sqrBulkSeg, sqrOne, rangeInto, sortedNumericRangeInto;
 
   public static void main(String[] args) throws Exception {
     List<String> lines = Files.readAllLines(Path.of(args[0]));
@@ -128,6 +128,23 @@ public class PanamaVectorizationFixture {
         rs.getDeclaredMethod(
             "rangeIntoBitSet", LongValues.class, I, I, L, L, FixedBitSet.class, I);
     rangeInto.setAccessible(true);
+    try {
+      sortedNumericRangeInto =
+          rs.getDeclaredMethod(
+              "sortedNumericRangeIntoBitSet",
+              LongValues.class,
+              I,
+              I,
+              I,
+              L,
+              L,
+              FixedBitSet.class,
+              I);
+      sortedNumericRangeInto.setAccessible(true);
+    } catch (NoSuchMethodException e) {
+      // Lucene 10.5.0 has no such method: a corpus with "W" operations needs 10.6.1.
+      sortedNumericRangeInto = null;
+    }
   }
 
   static String runAll(List<String[]> ops) throws Exception {
@@ -259,6 +276,26 @@ public class PanamaVectorizationFixture {
             };
         FixedBitSet bits = new FixedBitSet(numBits);
         rangeInto.invoke(range, lv, from, to, min, max, bits, offset);
+        words(bits, out);
+      }
+      case "W" -> {
+        int numBits = Integer.parseInt(t[1]);
+        int from = Integer.parseInt(t[2]);
+        int to = Integer.parseInt(t[3]);
+        int cardinality = Integer.parseInt(t[4]);
+        long min = Long.parseLong(t[5]);
+        long max = Long.parseLong(t[6]);
+        int offset = Integer.parseInt(t[7]);
+        long[] values = longs(t[8]);
+        LongValues lv =
+            new LongValues() {
+              @Override
+              public long get(long index) {
+                return values[(int) index];
+              }
+            };
+        FixedBitSet bits = new FixedBitSet(numBits);
+        sortedNumericRangeInto.invoke(range, lv, from, to, cardinality, min, max, bits, offset);
         words(bits, out);
       }
       case "O" -> {

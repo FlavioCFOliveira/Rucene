@@ -41,7 +41,7 @@ pub trait LiveFieldValuesLookup<G: ManagedReference + ?Sized, T>: Send + Sync {
 /// You must also ensure that the same id is never updated by two threads at
 /// once, because in that case you cannot in general know which thread won.
 ///
-/// **Divergence from Lucene 10.5.0.** Java detects a deleted document with
+/// **Divergence from Lucene 10.6.1.** Java detects a deleted document with
 /// `value == missingValue`, a *reference* comparison against a sentinel object.
 /// Rust values have no such identity, so the sentinel is compared by value and
 /// `T` must be [`PartialEq`]; a caller therefore has to choose a missing value

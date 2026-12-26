@@ -2,7 +2,7 @@
 //! #172 audited.
 //!
 //! Every assertion here is anchored on a value produced by **Apache Lucene Core
-//! 10.5.0 itself**, not by a transcription of it: the fixture
+//! 10.6.1 itself**, not by a transcription of it: the fixture
 //! `tests/fixtures/java-codec-harness`, class
 //! `org.apache.lucene.search.RuceneSearchDomainFixture`, constructs the real
 //! Lucene objects and prints what they compute. That fixture deliberately lives
@@ -12,7 +12,7 @@
 //!
 //! The methods covered, and where the port keeps them:
 //!
-//! | Lucene 10.5.0 | Rucene |
+//! | Lucene 10.6.1 | Rucene |
 //! |---|---|
 //! | `DisjunctionScorer.score()` and `score(DisiWrapper)` | `DisjunctionScorer::score` over each scorer's `DisjunctionScorerImpl::score_top_list` |
 //! | `DisjunctionScorer.twoPhaseIterator()` | `Scorer::two_phase_iterator` of each concrete disjunction scorer |

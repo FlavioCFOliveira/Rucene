@@ -1,6 +1,6 @@
 //! Bit-set abstractions ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BitSet`] | `BitSet` |
 //! | [`bit_set_of`] | `BitSet.of(DocIdSetIterator, int)` |
@@ -110,7 +110,7 @@ pub trait BitSet: Bits + Accountable + std::fmt::Display {
 
     /// Returns this set as a [`FixedBitSet`] when it is one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java performs this test with
+    /// **Divergence from Lucene 10.6.1.** Java performs this test with
     /// `Class.isInstance`; Rust has no such reflection, so the downcast is an
     /// explicit hook that [`FixedBitSet`] overrides. It backs
     /// [`BitSetIterator::get_fixed_bit_set_or_null`].
@@ -244,6 +244,14 @@ impl BitSet for FixedBitSet {
     fn next_set_bit(&self, index: i32) -> i32 {
         // Java skips the bound check because the result cannot go out of bounds.
         next_set_bit_in_range_words(self.get_bits(), self.length(), index, self.length() as i32)
+    }
+
+    /// Port of `FixedBitSet.or(DocIdSetIterator)`, which loads the iterator
+    /// through [`DocIdSetIterator::into_bit_set`].
+    fn or(&mut self, iter: &mut dyn DocIdSetIterator) -> Result<()> {
+        check_unpositioned(iter)?;
+        iter.next_doc()?;
+        iter.into_bit_set(NO_MORE_DOCS, self, 0)
     }
 
     /// Port of `FixedBitSet.nextSetBit(int,int)`.
@@ -385,7 +393,7 @@ fn next_clear_bit_in_range_words(
 // BitSet for SparseFixedBitSet
 // ---------------------------------------------------------------------------
 
-/// **Divergence from Lucene 10.5.0.** `SparseFixedBitSet` keeps its `indices`,
+/// **Divergence from Lucene 10.6.1.** `SparseFixedBitSet` keeps its `indices`,
 /// `bits` and `nonZeroLongCount` fields private, and this port may not widen
 /// them, so `get_and_set`, `clear_range`, `prev_set_bit` and the two
 /// clear-bit scans are expressed through the public `get`/`set`/`clear`/
@@ -412,7 +420,7 @@ impl BitSet for SparseFixedBitSet {
     }
 
     /// Equivalent to `SparseFixedBitSet.clear(int, int)`
-    /// (`SparseFixedBitSet.java:330`).
+    /// (`SparseFixedBitSet.java:331`).
     fn clear_range(&mut self, start_index: usize, end_index: usize) {
         SparseFixedBitSet::clear_range(self, start_index, end_index);
     }
@@ -426,7 +434,7 @@ impl BitSet for SparseFixedBitSet {
     }
 
     /// Equivalent to `SparseFixedBitSet.prevSetBit(int)`
-    /// (`SparseFixedBitSet.java:553`).
+    /// (`SparseFixedBitSet.java:554`).
     fn prev_set_bit(&self, index: i32) -> i32 {
         debug_assert!(index >= 0);
         SparseFixedBitSet::prev_set_bit(self, index as usize)
@@ -440,21 +448,21 @@ impl BitSet for SparseFixedBitSet {
     }
 
     /// Equivalent to `SparseFixedBitSet.nextClearBit(int)`
-    /// (`SparseFixedBitSet.java:418-421`).
+    /// (`SparseFixedBitSet.java:419-422`).
     fn next_clear_bit(&self, index: i32) -> i32 {
         SparseFixedBitSet::next_clear_bit(self, index as usize)
             .map_or(NO_MORE_DOCS, |bit| bit as i32)
     }
 
     /// Equivalent to `SparseFixedBitSet.nextClearBit(int, int)`
-    /// (`SparseFixedBitSet.java:424-427`).
+    /// (`SparseFixedBitSet.java:425-428`).
     fn next_clear_bit_in_range(&self, start: i32, upper_bound: i32) -> i32 {
         SparseFixedBitSet::next_clear_bit_up_to(self, start as usize, upper_bound as usize)
             .map_or(NO_MORE_DOCS, |bit| bit as i32)
     }
 
     /// Equivalent to `SparseFixedBitSet.or(DocIdSetIterator)`
-    /// (`SparseFixedBitSet.java:691-713`): an iterator over another
+    /// (`SparseFixedBitSet.java:692-714`): an iterator over another
     /// `SparseFixedBitSet` is unioned set to set with `or(SparseFixedBitSet)`,
     /// a sparse iterator goes through the default bit-by-bit union, and a
     /// dense one through [`or_dense`](SparseFixedBitSet::or_dense).
@@ -495,11 +503,24 @@ impl BitSet for SparseFixedBitSet {
 // BitSetIterator
 // ---------------------------------------------------------------------------
 
+/// The most bits one [`BitSetIterator::doc_id_run_end`] call scans: 16
+/// `DenseConjunctionBulkScorer` windows, so that callers using a prefix of a run
+/// do not scan it all.
+///
+/// Equivalent to the package-private `BitSetIterator.MAX_RUN_END_SCAN`.
+#[doc(hidden)]
+pub const MAX_RUN_END_SCAN: i32 = 1 << 16;
+
 /// A [`DocIdSetIterator`] over the set bits of a [`BitSet`].
 ///
 /// Port of `org.apache.lucene.util.BitSetIterator`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
+/// The bit set should not be modified while iterating, since
+/// [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end) caches the end of the
+/// current run across calls. In case of modifications, call
+/// [`set_doc_id`](Self::set_doc_id) to reset it.
+///
+/// **Divergence from Lucene 10.6.1.** Java holds a bare reference to the bit
 /// set, which the JVM keeps alive for it. This port holds an [`Arc`], the
 /// crate's idiom for a shared, immutable-after-construction structure, so that
 /// `BitDocIdSet::iterator` can hand out iterators without copying the set.
@@ -508,15 +529,19 @@ pub struct BitSetIterator {
     length: usize,
     cost: i64,
     doc: i32,
+    /// Every bit of `[run_start, run_end)` is known to be set; both are `-1`
+    /// while no run is known.
+    run_start: i32,
+    run_end: i32,
     overrides: Option<Arc<dyn BitSetIteratorOverrides>>,
 }
 
 /// The overridable members of [`BitSetIterator`]: an anonymous Java subclass
 /// of `BitSetIterator` (for example `ThrowingBitSetQuery` in
-/// `BaseKnnVectorQueryTestCase.java:1084-1090`) overrides the public
+/// `BaseKnnVectorQueryTestCase.java:1233-1239`) overrides the public
 /// `getBitSet()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses the class; Rust has no
+/// **Divergence from Lucene 10.6.1.** Java subclasses the class; Rust has no
 /// implementation inheritance, so the override is installed on the iterator
 /// with [`BitSetIterator::set_overrides`]. Without one, the iterator behaves
 /// exactly as Java's base class.
@@ -553,6 +578,8 @@ impl BitSetIterator {
             length,
             cost,
             doc: -1,
+            run_start: -1,
+            run_end: -1,
             overrides: None,
         })
     }
@@ -579,7 +606,7 @@ impl BitSetIterator {
     ///
     /// Equivalent to the static
     /// `BitSetIterator.getFixedBitSetOrNull(DocIdSetIterator)`
-    /// (`BitSetIterator.java:42-45`), through the private `getBitSet`, which
+    /// (`BitSetIterator.java:46-49`), through the private `getBitSet`, which
     /// tests `iterator instanceof BitSetIterator`
     /// ([`DocIdSetIterator::disi_as_any`]) and then the set's class
     /// ([`BitSet::as_fixed_bit_set`]).
@@ -592,7 +619,7 @@ impl BitSetIterator {
     ///
     /// Equivalent to the static
     /// `BitSetIterator.getSparseFixedBitSetOrNull(DocIdSetIterator)`
-    /// (`BitSetIterator.java:47-52`).
+    /// (`BitSetIterator.java:51-56`).
     pub fn get_sparse_fixed_bit_set_or_null(
         iterator: &dyn DocIdSetIterator,
     ) -> Option<&SparseFixedBitSet> {
@@ -606,11 +633,14 @@ impl BitSetIterator {
             .and_then(|any| any.downcast_ref::<BitSetIterator>())
     }
 
-    /// Sets the current doc id this iterator is on.
+    /// Sets the current doc id this iterator is on, and forgets the run of
+    /// set bits it knows.
     ///
     /// Equivalent to `BitSetIterator.setDocId`.
     pub fn set_doc_id(&mut self, doc_id: i32) {
         self.doc = doc_id;
+        self.run_start = -1;
+        self.run_end = -1;
     }
 }
 
@@ -643,18 +673,23 @@ impl DocIdSetIterator for BitSetIterator {
         self.cost
     }
 
+    /// The end of the run, or of a prefix of it, which the contract allows: one
+    /// call scans at most [`MAX_RUN_END_SCAN`] bits.
     fn doc_id_run_end(&mut self) -> Result<i32> {
         debug_assert!(self.doc != NO_MORE_DOCS);
-        let next = self.doc + 1;
-        if next >= self.length as i32 {
-            return Ok(self.length as i32);
+        // Called once per window by `DenseConjunctionBulkScorer`: resume from
+        // the known run end and bound the scan, otherwise a long run is
+        // rescanned on every call, which is quadratic.
+        if self.doc < self.run_start || self.doc >= self.run_end {
+            self.run_start = self.doc;
+            self.run_end = self.doc + 1;
         }
-        let end = self.bits.next_clear_bit(next);
-        Ok(if end == NO_MORE_DOCS {
-            self.length as i32
-        } else {
-            end
-        })
+        let up_to = self.doc + (self.length as i32 - self.doc).min(MAX_RUN_END_SCAN);
+        if self.run_end < up_to {
+            let end = self.bits.next_clear_bit_in_range(self.run_end, up_to);
+            self.run_end = if end == NO_MORE_DOCS { up_to } else { end };
+        }
+        Ok(self.run_end)
     }
 
     /// A `BitSetIterator` is the class Lucene's `instanceof` tests recognise.
@@ -866,7 +901,7 @@ impl Accountable for FixedBits {
 
 /// Extension of [`Bits`] providing efficient iteration over deleted documents.
 ///
-/// Port of `org.apache.lucene.util.LiveDocs`, which Lucene 10.5.0 marks
+/// Port of `org.apache.lucene.util.LiveDocs`, which Lucene 10.6.1 marks
 /// `@lucene.experimental`.
 pub trait LiveDocs: Bits {
     /// Returns an iterator over live document ids, in ascending order.
@@ -935,7 +970,7 @@ mod sparse_fixed_bit_set_trait_tests {
 
     /// The `BitSet` view of a `SparseFixedBitSet` answers with the class's own
     /// overrides: `clear(int, int)`, `prevSetBit`, `nextClearBit` and
-    /// `nextClearBit(int, int)` (`SparseFixedBitSet.java:330, 553, 418, 424`).
+    /// `nextClearBit(int, int)` (`SparseFixedBitSet.java:331, 554, 419, 425`).
     #[test]
     fn the_bit_set_view_answers_with_the_sparse_overrides() {
         let mut bits = sparse();
@@ -957,7 +992,7 @@ mod sparse_fixed_bit_set_trait_tests {
     /// `SparseFixedBitSet.set(int, int)` and `clear(int, int)` over ranges that
     /// span several words and blocks: `mask(0, to)` and `mask(from, 63)` take
     /// their shift distances modulo 64, as Java's `long` shifts do
-    /// (`SparseFixedBitSet.java:251-268, 330-376`).
+    /// (`SparseFixedBitSet.java:252-269, 331-377`).
     #[test]
     fn ranges_across_words_and_blocks_set_and_clear_every_bit() {
         let mut bits = SparseFixedBitSet::new(10_000).unwrap();
@@ -972,7 +1007,7 @@ mod sparse_fixed_bit_set_trait_tests {
     }
 
     /// `SparseFixedBitSet.or(DocIdSetIterator)` unions a dense iterator (cost at
-    /// least the block count) through `orDense` (`SparseFixedBitSet.java:707-712`)
+    /// least the block count) through `orDense` (`SparseFixedBitSet.java:708-713`)
     /// and a sparse one bit by bit; both give the union.
     #[test]
     fn or_unions_dense_iterators_through_or_dense() {
@@ -1104,7 +1139,7 @@ mod narrowing_tests {
 
     /// rmp #297: `SparseFixedBitSet.or(DocIdSetIterator)` unions the set behind
     /// a `BitSetIterator` over another `SparseFixedBitSet` set to set, without
-    /// iterating it (`SparseFixedBitSet.java:691-700`).
+    /// iterating it (`SparseFixedBitSet.java:692-701`).
     #[test]
     fn sparse_or_narrows_a_sparse_bit_set_iterator() {
         let mut other = SparseFixedBitSet::new(10_000).unwrap();

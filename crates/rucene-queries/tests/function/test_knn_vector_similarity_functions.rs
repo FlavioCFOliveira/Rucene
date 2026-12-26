@@ -153,30 +153,30 @@ fn before_class() -> Result<()> {
     ));
     document.add(KnnFloatVectorField::with_euclidean(
         "knnFloatField1",
-        &[1.0, 2.0, 3.0],
+        [1.0, 2.0, 3.0],
     )?);
     document.add(KnnFloatVectorField::with_euclidean(
         "knnFloatField2",
-        &[5.2, 3.2, 3.1],
+        [5.2, 3.2, 3.1],
     )?);
 
     // add only to the first document
     document.add(KnnFloatVectorField::with_euclidean(
         "knnFloatField3",
-        &[1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
     )?);
     document.add(KnnByteVectorField::with_euclidean(
         "knnByteField3",
-        &[1, 1, 1],
+        [1, 1, 1],
     )?);
 
     document.add(KnnByteVectorField::with_euclidean(
         "knnByteField1",
-        &[1, 2, 3],
+        [1, 2, 3],
     )?);
     document.add(KnnByteVectorField::with_euclidean(
         "knnByteField2",
-        &[4, 2, 3],
+        [4, 2, 3],
     )?);
     iw.add_document(&document)?;
 
@@ -192,20 +192,20 @@ fn before_class() -> Result<()> {
     ));
     document2.add(KnnFloatVectorField::with_euclidean(
         "knnFloatField1",
-        &[1.0, 2.0, 3.0],
+        [1.0, 2.0, 3.0],
     )?);
     document2.add(KnnFloatVectorField::with_euclidean(
         "knnFloatField2",
-        &[5.2, 3.2, 3.1],
+        [5.2, 3.2, 3.1],
     )?);
 
     document2.add(KnnByteVectorField::with_euclidean(
         "knnByteField1",
-        &[1, 2, 3],
+        [1, 2, 3],
     )?);
     document2.add(KnnByteVectorField::with_euclidean(
         "knnByteField2",
-        &[4, 2, 3],
+        [4, 2, 3],
     )?);
     iw.add_document(&document2)?;
 

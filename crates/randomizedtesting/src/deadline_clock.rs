@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.DeadlineClock`
-//! (randomizedtesting 2.8.1, `DeadlineClock.java`).
+//! (randomizedtesting 2.9.2, `DeadlineClock.java`).
 
 use crate::jdk::concurrent::TimeUnit;
 use crate::jdk::system::nano_time;

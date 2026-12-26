@@ -52,7 +52,7 @@ pub const SINGLE_TYPE: &str = "<SINGLE>";
 /// `TOKEN_TYPES` strings: whether `type_value` is that very string, compared
 /// by reference as Java compares objects with `==`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java interns every string literal, so a
+/// **Divergence from Lucene 10.6.1.** Java interns every string literal, so a
 /// type set from any `"<IDEOGRAPHIC>"` literal of any class is the same
 /// object as `StandardTokenizer.TOKEN_TYPES[IDEOGRAPHIC]`; Rust does not
 /// intern, so only a type set from the element of

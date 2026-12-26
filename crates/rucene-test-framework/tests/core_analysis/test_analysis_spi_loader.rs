@@ -4,7 +4,6 @@
 //! `getClass()` of a factory is its `java_class_name()`, and a class
 //! `lookupClass` returns is its `get_name()`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -17,6 +16,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::standard::StandardTokenizerFactory;
 use rucene::error::Result;
 use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene_test_framework::util::java_exceptions::expect_throws;
 
 use super::fake_factories::{FakeCharFilterFactory, FakeTokenFilterFactory};
@@ -36,8 +36,8 @@ fn assert_same_class(expected: &str, actual: &str) {
 }
 
 /// `versionArgOnly()` (`private`).
-fn version_arg_only() -> HashMap<String, String> {
-    let mut map = HashMap::new();
+fn version_arg_only() -> JavaHashMap<String> {
+    let mut map = JavaHashMap::new();
     map.insert(
         "luceneMatchVersion".to_string(),
         Version::LATEST.to_string(),
@@ -64,11 +64,11 @@ fn test_lookup_tokenizer() -> Result<()> {
 
 fn test_bogus_lookup_tokenizer() -> Result<()> {
     expect_throws(IAE, || {
-        tokenizer_for_name("sdfsdfsdfdsfsdfsdf", &mut HashMap::new())
+        tokenizer_for_name("sdfsdfsdfdsfsdfsdf", &mut JavaHashMap::new())
     });
 
     expect_throws(IAE, || {
-        tokenizer_for_name("!(**#$U*#$*", &mut HashMap::new())
+        tokenizer_for_name("!(**#$U*#$*", &mut JavaHashMap::new())
     });
     Ok(())
 }
@@ -121,11 +121,11 @@ fn test_lookup_token_filter() -> Result<()> {
 
 fn test_bogus_lookup_token_filter() -> Result<()> {
     expect_throws(IAE, || {
-        token_filter_for_name("sdfsdfsdfdsfsdfsdf", &mut HashMap::new())
+        token_filter_for_name("sdfsdfsdfdsfsdfsdf", &mut JavaHashMap::new())
     });
 
     expect_throws(IAE, || {
-        token_filter_for_name("!(**#$U*#$*", &mut HashMap::new())
+        token_filter_for_name("!(**#$U*#$*", &mut JavaHashMap::new())
     });
     Ok(())
 }
@@ -178,11 +178,11 @@ fn test_lookup_char_filter() -> Result<()> {
 
 fn test_bogus_lookup_char_filter() -> Result<()> {
     expect_throws(IAE, || {
-        char_filter_for_name("sdfsdfsdfdsfsdfsdf", &mut HashMap::new())
+        char_filter_for_name("sdfsdfsdfdsfsdfsdf", &mut JavaHashMap::new())
     });
 
     expect_throws(IAE, || {
-        char_filter_for_name("!(**#$U*#$*", &mut HashMap::new())
+        char_filter_for_name("!(**#$U*#$*", &mut JavaHashMap::new())
     });
     Ok(())
 }

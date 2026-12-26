@@ -16,7 +16,7 @@
  */
 
 //! Java-oracle portability tests of `lucene/benchmark` (rmp #633, harness of
-//! rmp #628): Lucene 10.5.0 (`BenchmarkOracle.java`) and Rucene give equal
+//! rmp #628): Lucene 10.6.1 (`BenchmarkOracle.java`) and Rucene give equal
 //! dumps for `.alg` parsing (`Algorithm.toString()` of every shipped
 //! `conf/*.alg`), `DemoHTMLParser` on the `tests/fixtures/html` corpus, TREC and
 //! line-doc parsing, and the report text of a small run; the root ICU
@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rucene_benchmark::by_task::benchmark::Benchmark;
-use rucene_benchmark::by_task::feeds::content_items_source::ContentItemsSource;
+use rucene_benchmark::by_task::feeds::content_items_source::{
+    ContentItemsSource, ContentItemsSourceBase,
+};
 use rucene_benchmark::by_task::feeds::content_source::ContentSource;
 use rucene_benchmark::by_task::feeds::demo_html_parser::Parser;
 use rucene_benchmark::by_task::feeds::doc_data::DocData;
@@ -527,4 +529,41 @@ fn benchmark_collation_icu_oracle() {
         b.get_run_data().close().unwrap();
         sprint17_oracle::assert_same(&java, &out);
     }
+}
+
+/// `ContentItemsSource.printStatistics` formats the counts of items as `float`s,
+/// and those of bytes as `double`s (`ContentItemsSource.java:178, 188, 198, 203`).
+///
+/// The text goes to the standard output, so the test runs itself in a second
+/// process and reads it there.
+#[test]
+fn benchmark_item_statistics_oracle() {
+    const CHILD: &str = "RUCENE_ITEM_STATISTICS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut props = Properties::new();
+        props.set_property("print.props", "false");
+        props.set_property("content.source.verbose", "true");
+        let items = ContentItemsSourceBase::new();
+        items
+            .set_config(Arc::new(Config::from_properties(props)))
+            .unwrap();
+        for _ in 0..(1 << 24) + 1 {
+            items.add_item();
+        }
+        items.add_bytes((1 << 24) + 1);
+        items.print_statistics("Items", "docs");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "benchmark_item_statistics_oracle", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let java = sprint17_oracle::run(Module::Benchmark, "items", SEED, &[]);
+    // The harness of the second process writes lines of its own around the text.
+    let output = String::from_utf8(output.stdout).unwrap();
+    let start = output.find("------------> Items").expect("the statistics");
+    let rust: Vec<&str> = output[start..].lines().take(java.lines().count()).collect();
+    sprint17_oracle::assert_same(&java, &format!("{}\n", rust.join("\n")));
 }

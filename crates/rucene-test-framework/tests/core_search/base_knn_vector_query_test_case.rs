@@ -50,8 +50,8 @@ use rucene::search::time_limiting_knn_collector_manager::{
 use rucene::search::total_hits::TotalHitsRelation;
 use rucene::search::weight::{DefaultScorerSupplier, Weight};
 use rucene::search::{
-    AbstractKnnVectorQueryImpl, BoostQuery, MatchAllDocsQuery, MatchNoDocsQuery, Query, ScoreDoc,
-    ScoreMode, Sort, SortField, SortFieldType, TopKnnCollector,
+    query_to_string, AbstractKnnVectorQueryImpl, BoostQuery, KnnCollector, MatchAllDocsQuery,
+    MatchNoDocsQuery, Query, ScoreDoc, ScoreMode, Sort, SortField, SortFieldType, TopKnnCollector,
 };
 use rucene::util::{BitSet, BitSetIterator, BitSetIteratorOverrides, FixedBitSet, MatchNoBits};
 use rucene_test_framework::analysis::MockAnalyzer;
@@ -142,7 +142,7 @@ pub fn as_query<Q: Query>(q: Q) -> Arc<dyn Query> {
     Arc::new(q)
 }
 
-/// The 35 test methods of `BaseKnnVectorQueryTestCase`.
+/// The 37 test methods of `BaseKnnVectorQueryTestCase`.
 pub fn methods<C: KnnVectorCase>() -> Vec<Method> {
     vec![
         test("testEquals", test_equals::<C>),
@@ -171,6 +171,8 @@ pub fn methods<C: KnnVectorCase>() -> Vec<Method> {
             "testExplainMultipleSegments",
             test_explain_multiple_segments::<C>,
         ),
+        test("testExplainFiltered", test_explain_filtered::<C>),
+        test("testExplainTieBreak", test_explain_tie_break::<C>),
         test("testSkewedIndex", test_skewed_index::<C>),
         test(
             "testRandomConsistencySingleThreaded",
@@ -318,6 +320,10 @@ fn test_empty_index<C: KnnVectorCase>() -> Result<()> {
         assert_matches(&searcher, Arc::clone(&kvq), 0)?;
         let q = searcher.rewrite(kvq)?;
         Assert::assert_true(q.as_any().is::<MatchNoDocsQuery>());
+        assert_equals(
+            "MatchNoDocsQuery(\"No documents matched the nearest-neighbor search\")",
+            query_to_string(&*q).as_str(),
+        );
         Ok(())
     })
 }
@@ -675,7 +681,7 @@ fn test_score_mip<C: KnnVectorCase>() -> Result<()> {
 }
 
 /// The body shared by `testExplain` and `testExplainMultipleSegments`.
-fn explain_body<C: KnnVectorCase>(commit_each: bool, nomatch_doc: i32) -> Result<()> {
+fn explain_body<C: KnnVectorCase>(commit_each: bool) -> Result<()> {
     let d = C::new_directory_for_test()?;
     with_plain_writer(&d, |w| {
         for j in 0..5 {
@@ -699,13 +705,19 @@ fn explain_body<C: KnnVectorCase>(commit_each: bool, nomatch_doc: i32) -> Result
         Assert::assert_true(matched.is_match());
         assert_equals(&ExplanationValue::Float(1.0 / 2.0), &matched.value());
         assert_equals(&0, &matched.details().len());
-        assert_equals("within top 3 docs", matched.description());
+        assert_equals("Within top 3 doc(s)", matched.description());
 
-        let nomatch = searcher.explain(query, nomatch_doc)?;
+        // Doc 0 ({0,0}) is farthest from the query {2,3}, so it is reliably ranked out.
+        let nomatch = searcher.explain(query, 0)?;
         Assert::assert_false(nomatch.is_match());
         assert_equals(&ExplanationValue::Float(0.0), &nomatch.value());
         assert_equals(&0, &matched.details().len());
-        assert_equals("not in top 3 docs", nomatch.description());
+        Assert::assert_true_msg(
+            nomatch.description(),
+            nomatch
+                .description()
+                .starts_with("Not in top 3 doc(s): score "),
+        );
         Ok(())
     })();
     reader.close()?;
@@ -714,11 +726,105 @@ fn explain_body<C: KnnVectorCase>(commit_each: bool, nomatch_doc: i32) -> Result
 }
 
 fn test_explain<C: KnnVectorCase>() -> Result<()> {
-    explain_body::<C>(false, 5)
+    explain_body::<C>(false)
 }
 
 fn test_explain_multiple_segments<C: KnnVectorCase>() -> Result<()> {
-    explain_body::<C>(true, 4)
+    explain_body::<C>(true)
+}
+
+fn test_explain_filtered<C: KnnVectorCase>() -> Result<()> {
+    let d = C::new_directory_for_test()?;
+    with_plain_writer(&d, |w| {
+        for j in 0..5 {
+            let mut doc = Document::new();
+            doc.add_shared(Arc::from(C::get_knn_vector_field(
+                "field",
+                &[j as f32, j as f32],
+            )?));
+            doc.add(IntPoint::new("tag", &[j])?);
+            w.add_document(&doc)?;
+        }
+        // Doc 5 passes the filter (tag in range) but has no vector.
+        let mut no_vector = Document::new();
+        no_vector.add(IntPoint::new("tag", &[1])?);
+        w.add_document(&no_vector)?;
+        Ok(())
+    })?;
+    let reader = directory_reader::open(d.as_directory())?;
+    let result = (|| -> Result<()> {
+        let searcher = IndexSearcher::new(reader_of(&reader))?;
+        // Filter to docs 0-2, so docs 3 and 4 cannot be collected.
+        let filter = IntPoint::new_range_query("tag", &[0], &[2])?;
+        let query = as_query(C::get_knn_vector_query_filtered(
+            "field",
+            &[2.0, 3.0],
+            3,
+            Some(filter),
+        )?);
+
+        // Doc 4 has a vector but fails the filter.
+        let filtered = searcher.explain(Arc::clone(&query), 4)?;
+        Assert::assert_false(filtered.is_match());
+        assert_equals(
+            "Not in top 3 doc(s): excluded by filter",
+            filtered.description(),
+        );
+
+        // Doc 5 passes the filter but has no vector, so blame the missing vector, not the filter.
+        let no_vector = searcher.explain(query, 5)?;
+        Assert::assert_false(no_vector.is_match());
+        assert_equals(
+            "Not in top 3 doc(s): no vector value in field \"field\"",
+            no_vector.description(),
+        );
+        Ok(())
+    })();
+    reader.close()?;
+    d.close()?;
+    result
+}
+
+fn test_explain_tie_break<C: KnnVectorCase>() -> Result<()> {
+    let d = C::new_directory_for_test()?;
+    // All five docs share one vector, so they all score equally. With top k = 3, two are dropped
+    // due to tie-break.
+    with_plain_writer(&d, |w| {
+        for _j in 0..5 {
+            let mut doc = Document::new();
+            doc.add_shared(Arc::from(C::get_knn_vector_field("field", &[1.0, 1.0])?));
+            w.add_document(&doc)?;
+        }
+        w.force_merge(1)
+    })?;
+    let reader = directory_reader::open(d.as_directory())?;
+    let result = (|| -> Result<()> {
+        let searcher = IndexSearcher::new(reader_of(&reader))?;
+        let query = as_query(get_knn_vector_query::<C>("field", &[1.0, 1.0], 3)?);
+
+        let collected: HashSet<i32> = searcher
+            .search(Arc::clone(&query), 3)?
+            .score_docs
+            .iter()
+            .map(|sd| sd.doc)
+            .collect();
+        let dropped = (0..5).find(|doc| !collected.contains(doc)).unwrap_or(-1);
+        let nomatch = searcher.explain(query, dropped)?;
+        Assert::assert_false(nomatch.is_match());
+        let description = nomatch.description();
+        Assert::assert_true_msg(
+            description,
+            description.starts_with("Not in top 3 doc(s): score "),
+        );
+        Assert::assert_true_msg(
+            description,
+            description.ends_with(" (tie-break or approximate-search miss)"),
+        );
+        Ok(())
+    })();
+    reader.close()?;
+    d.close()?;
+    result
 }
 
 /// Test that when vectors are abnormally distributed among segments, we still find the top K
@@ -1370,11 +1476,9 @@ fn test_time_limiting_knn_collector_manager<C: KnnVectorCase>() -> Result<()> {
             // A collector manager with no timeout
             let no_timeout_manager =
                 TimeLimitingKnnCollectorManager::new(Arc::clone(&delegate), None);
-            let mut no_timeout_collector = no_timeout_manager.new_collector(
-                i32::MAX,
-                None,
-                &searcher.get_leaf_contexts()[0],
-            )?;
+            let mut no_timeout_collector = no_timeout_manager
+                .new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?
+                .ok_or_else(LuceneError::null_pointer)?;
 
             // Check that a normal collector is created without timeout
             Assert::assert_false(
@@ -1393,13 +1497,25 @@ fn test_time_limiting_knn_collector_manager<C: KnnVectorCase>() -> Result<()> {
             );
             assert_equals(&1, &no_timeout_top_docs.score_docs.len());
 
+            // Check that nulls are passed through
+            let null_timeout_manager = TimeLimitingKnnCollectorManager::new(
+                Arc::new(NullCollectorManager),
+                Some(Arc::new(ConstantTimeout(true))),
+            );
+            assert_null(
+                &null_timeout_manager
+                    .new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?
+                    .map(|_| ()),
+            );
+
             // A collector manager that immediately times out
             let timeout_manager = TimeLimitingKnnCollectorManager::new(
                 delegate,
                 Some(Arc::new(ConstantTimeout(true))),
             );
-            let mut timeout_collector =
-                timeout_manager.new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?;
+            let mut timeout_collector = timeout_manager
+                .new_collector(i32::MAX, None, &searcher.get_leaf_contexts()[0])?
+                .ok_or_else(LuceneError::null_pointer)?;
 
             // Check that a time limiting collector is created, which returns partial results
             Assert::assert_false(
@@ -1420,6 +1536,22 @@ fn test_time_limiting_knn_collector_manager<C: KnnVectorCase>() -> Result<()> {
             Ok(())
         },
     )
+}
+
+/// The anonymous `TopKnnCollectorManager` whose `newCollector` returns
+/// `null`.
+#[derive(Debug)]
+pub struct NullCollectorManager;
+
+impl KnnCollectorManager for NullCollectorManager {
+    fn new_collector(
+        &self,
+        _visited_limit: i32,
+        _search_strategy: Option<&KnnSearchStrategy>,
+        _context: &LeafReaderContext,
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
+        Ok(None)
+    }
 }
 
 /// `QueryTimeout` lambda `() -> value`.
@@ -1603,49 +1735,25 @@ pub fn assert_doc_score_query_to_string(query: &dyn Query) {
     // Since a forceMerge could occur in this test, we must not assert that a specific doc_id is
     // matched
     // But that instead the string format is expected and that the max score is 1.0
-    Assert::assert_true(matches_doc_score_query_string(&query_string));
+    Assert::assert_true_msg(&query_string, matches_doc_score_query_string(&query_string));
 }
 
-/// `queryString.matches("DocAndScoreQuery\\[\\d+,...]\\[\\d+.\\d+,...],1.0")`.
+/// `queryString.matches("DocAndScoreQuery\\[\\d+ doc\\(s\\), maxScore=1.0]")`.
 fn matches_doc_score_query_string(s: &str) -> bool {
-    fn digits(s: &str) -> Option<&str> {
-        let n = s.bytes().take_while(u8::is_ascii_digit).count();
-        (n > 0).then(|| &s[n..])
-    }
-    // `.` in the Java pattern matches any character but a line terminator.
-    fn any_char(s: &str) -> Option<&str> {
-        let mut chars = s.chars();
-        match chars.next() {
-            Some(c)
-                if c != '\n'
-                    && c != '\r'
-                    && c != '\u{85}'
-                    && c != '\u{2028}'
-                    && c != '\u{2029}' =>
-            {
-                Some(chars.as_str())
-            }
-            _ => None,
-        }
-    }
-    let parse = || -> Option<()> {
+    let parse = || -> Option<bool> {
         let s = s.strip_prefix("DocAndScoreQuery[")?;
-        let s = digits(s)?;
-        let s = s.strip_prefix(',')?;
-        let s = any_char(any_char(any_char(s)?)?)?;
-        let s = s.strip_prefix("][")?;
-        let s = digits(s)?;
-        let s = any_char(s)?;
-        let s = digits(s)?;
-        let s = s.strip_prefix(',')?;
-        let s = any_char(any_char(any_char(s)?)?)?;
-        let s = s.strip_prefix("],1")?;
-        let s = any_char(s)?;
-        (s == "0").then_some(())
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        let s = s[digits..].strip_prefix(" doc(s), maxScore=1")?;
+        // `.` in the Java pattern matches any character but a line terminator.
+        let mut chars = s.chars();
+        let any = chars.next()?;
+        Some(
+            digits > 0
+                && !matches!(any, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+                && chars.as_str() == "0]",
+        )
     };
-    // `\d+` is greedy with backtracking; the inputs are digit runs followed by
-    // a non-digit separator, so the greedy match is the only one.
-    parse().is_some()
+    parse() == Some(true)
 }
 
 // -----------------------------------------------------------------------------
@@ -2018,14 +2126,17 @@ fn test_same_field_different_formats<C: KnnVectorCase>() -> Result<()> {
     result
 }
 
+/// Must be thread-safe: per-segment kNN searches may call it concurrently.
+///
 /// `private static class CountingQueryTimeout implements QueryTimeout`.
 #[derive(Debug)]
-struct CountingQueryTimeout {
+pub struct CountingQueryTimeout {
     remaining: AtomicI32,
 }
 
 impl CountingQueryTimeout {
-    fn new(count: i32) -> Self {
+    /// `new CountingQueryTimeout(count)`.
+    pub fn new(count: i32) -> Self {
         CountingQueryTimeout {
             remaining: AtomicI32::new(count),
         }
@@ -2034,14 +2145,9 @@ impl CountingQueryTimeout {
 
 impl QueryTimeout for CountingQueryTimeout {
     fn should_exit(&self) -> bool {
-        // Java mutates a plain `int` field; the query runs on one thread at
-        // a time, so a relaxed counter is the same read-modify-write.
-        let remaining = self.remaining.load(Ordering::Relaxed);
-        if remaining > 0 {
-            self.remaining.store(remaining - 1, Ordering::Relaxed);
-            return false;
-        }
-        true
+        self.remaining
+            .update(Ordering::SeqCst, Ordering::SeqCst, |r| (r - 1).max(0))
+            == 0
     }
 }
 

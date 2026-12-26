@@ -21,7 +21,7 @@ use std::sync::{Arc, LazyLock};
 
 use rucene::codecs::{CompressionMode, Compressor, Decompressor};
 use rucene::error::Result;
-use rucene::store::{ByteBuffersDataInput, DataInput, DataOutput};
+use rucene::store::{read_bytes_java, ByteBuffersDataInput, DataInput, DataOutput};
 use rucene::util::{ArrayUtil, BytesRef};
 
 use crate::codecs::compressing::CompressingCodec;
@@ -55,22 +55,23 @@ impl Decompressor for DummyDecompressor {
     fn decompress(
         &mut self,
         input: &mut dyn DataInput,
-        original_length: usize,
-        offset: usize,
-        length: usize,
+        original_length: i32,
+        offset: i32,
+        length: i32,
         bytes: &mut BytesRef,
     ) -> Result<()> {
-        if cfg!(debug_assertions) && offset + length > original_length {
+        if cfg!(debug_assertions) && offset.wrapping_add(length) > original_length {
             return Err(rucene::error::LuceneError::from(
                 rucene::error::LuceneErrorKind::AssertionError(String::new()),
             ));
         }
-        if bytes.bytes.len() < original_length {
-            bytes.bytes = vec![0; ArrayUtil::oversize(original_length, 1)];
+        if (bytes.bytes.len() as i64) < i64::from(original_length) {
+            bytes.bytes = vec![0; ArrayUtil::oversize_int(original_length, 1)?];
         }
-        input.read_bytes(Some(&mut bytes.bytes), 0, offset + length)?;
-        bytes.offset = offset;
-        bytes.length = length;
+        read_bytes_java(input, &mut bytes.bytes, 0, offset.wrapping_add(length))?;
+        // A negative `int` in two's complement; see `Decompressor::decompress`.
+        bytes.offset = offset as isize as usize;
+        bytes.length = length as isize as usize;
         Ok(())
     }
 

@@ -18,7 +18,6 @@
 //! Factory for `NorwegianMinimalStemFilter`, ported from
 //! `org.apache.lucene.analysis.no.NorwegianMinimalStemFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 
 use super::norwegian_light_stemmer::{BOKMAAL, NYNORSK};
 use super::norwegian_minimal_stem_filter::new_norwegian_minimal_stem_filter_with_flags;
@@ -67,7 +67,7 @@ impl NorwegianMinimalStemFilterFactory {
     /// Returns what [`AbstractAnalysisFactory::new`] returns,
     /// `IllegalArgumentException` "invalid variant: " for another variant, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let variant = AbstractAnalysisFactory::get(args, "variant");
         let flags = match variant.as_deref() {
@@ -113,7 +113,7 @@ impl NorwegianMinimalStemFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

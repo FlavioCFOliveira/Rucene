@@ -10,6 +10,7 @@
 
 use crate::analysis::CharReader;
 use crate::error::{LuceneError, Result};
+use crate::util::UnicodeUtil;
 
 /// A reusable character buffer used with [`fill`].
 ///
@@ -20,7 +21,7 @@ pub struct CharacterBuffer {
     buffer: Vec<u16>,
     offset: usize,
     length: usize,
-    /// `lastTrailingHighSurrogate` (`CharacterUtils.java:218`): the high
+    /// `lastTrailingHighSurrogate` (`CharacterUtils.java:234`): the high
     /// surrogate that ended the last full buffer, `0` for none.
     last_trailing_high_surrogate: u16,
 }
@@ -81,12 +82,12 @@ pub fn new_character_buffer(buffer_size: usize) -> Result<CharacterBuffer> {
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toLowerCase(char[], int, int)`
-/// (`CharacterUtils.java:53-61`): `i += Character.toChars(
+/// (`CharacterUtils.java:54-95`): `i += Character.toChars(
 /// Character.toLowerCase(Character.codePointAt(buffer, i, limit)), buffer,
 /// i)`, Unicode's *simple* lowercase mapping, one code point for one, so
 /// U+0130 becomes `i` and U+1E9E becomes U+00DF; a lone surrogate is a code
 /// point of its own (it maps to itself). The mapping is
-/// [`case_folding::to_lower_case`](crate::util::automaton::case_folding::to_lower_case),
+/// [`case_expansion::to_lower_case`](crate::util::automaton::case_expansion::to_lower_case),
 /// generated from the JDK.
 // PERF (rmp #691, F22-5-1): forced inline into `LowerCaseFilter`'s per-token
 // step, as the JIT inlines `CharacterUtils.toLowerCase`.
@@ -105,8 +106,35 @@ pub fn to_lower_case(buffer: &mut [u16], offset: usize, limit: usize) {
             continue;
         }
         let lower =
-            crate::util::automaton::case_folding::to_lower_case(code_point_at(buffer, i, limit));
+            crate::util::automaton::case_expansion::to_lower_case(code_point_at(buffer, i, limit));
         i += put_code_point(lower, buffer, i);
+    }
+}
+
+/// Applies Unicode simple case folding to each code point in the UTF-16 units
+/// `buffer[offset..limit]`, in place.
+///
+/// Equivalent to `CharacterUtils.simpleCaseFold(char[], int, int)` (Lucene
+/// 10.6.0): ASCII units are folded directly; from the first other unit on,
+/// every code point goes through [`UnicodeUtil::fold_case`]. A lone surrogate
+/// is a code point of its own, which folds to itself.
+#[inline]
+pub fn simple_case_fold(buffer: &mut [u16], offset: usize, limit: usize) {
+    debug_assert!(buffer.len() >= limit);
+    debug_assert!(offset <= buffer.len());
+    let mut i = offset;
+    while i < limit {
+        let unit = buffer[i];
+        if unit > 127 {
+            // non-ASCII: switch to full Unicode path from here onward
+            while i < limit {
+                let folded = UnicodeUtil::fold_case(code_point_at(buffer, i, limit));
+                i += put_code_point(folded, buffer, i);
+            }
+            return;
+        }
+        buffer[i] = u16::from((unit as u8).to_ascii_lowercase());
+        i += 1;
     }
 }
 
@@ -114,7 +142,7 @@ pub fn to_lower_case(buffer: &mut [u16], offset: usize, limit: usize) {
 /// in place.
 ///
 /// Equivalent to `CharacterUtils.toUpperCase(char[], int, int)`
-/// (`CharacterUtils.java:71-79`), with `Character.toUpperCase(int)`, the
+/// (`CharacterUtils.java:105-113`), with `Character.toUpperCase(int)`, the
 /// simple mapping: U+00DF stays U+00DF.
 pub fn to_upper_case(buffer: &mut [u16], offset: usize, limit: usize) {
     debug_assert!(buffer.len() >= limit);
@@ -122,7 +150,7 @@ pub fn to_upper_case(buffer: &mut [u16], offset: usize, limit: usize) {
     let mut i = offset;
     while i < limit {
         let upper =
-            crate::util::automaton::case_folding::to_upper_case(code_point_at(buffer, i, limit));
+            crate::util::automaton::case_expansion::to_upper_case(code_point_at(buffer, i, limit));
         i += put_code_point(upper, buffer, i);
     }
 }
@@ -176,7 +204,7 @@ pub fn char_count(code_point: i32) -> usize {
 
 /// `new String(char[])` over UTF-16 units.
 ///
-/// **Divergence from Lucene 10.5.0.** A Java `String` holds any UTF-16
+/// **Divergence from Lucene 10.6.1.** A Java `String` holds any UTF-16
 /// sequence; a Rust `String` cannot hold a lone surrogate, which becomes
 /// U+FFFD here. Every well-formed sequence renders as Java's.
 pub fn utf16_to_string(units: &[u16]) -> String {
@@ -198,7 +226,7 @@ fn is_low_surrogate(unit: u16) -> bool {
 /// `dest`.
 ///
 /// Equivalent to `CharacterUtils.toCodePoints(char[], int, int, int[], int)`
-/// (`CharacterUtils.java:85-97`): each code point is
+/// (`CharacterUtils.java:119-131`): each code point is
 /// `Character.codePointAt(src, srcOff + i, srcOff + srcLen)`, a surrogate
 /// pair inside the range joined, any other unit (a lone surrogate included)
 /// taken as is. Java's `IllegalArgumentException` for a negative `srcLen`
@@ -243,7 +271,7 @@ pub fn to_code_points(
 /// `dest`.
 ///
 /// Equivalent to `CharacterUtils.toChars(int[], int, int, char[], int)`
-/// (`CharacterUtils.java:104-113`), with `Character.toChars(int, char[],
+/// (`CharacterUtils.java:138-147`), with `Character.toChars(int, char[],
 /// int)` for each code point.
 ///
 /// # Errors
@@ -286,7 +314,7 @@ pub fn to_chars(
 /// Fills `buffer` with characters read from `reader`.
 ///
 /// Equivalent to `CharacterUtils.fill(CharacterBuffer, Reader, int)`
-/// (`CharacterUtils.java:140-174`): tries to read `num_chars` UTF-16 units
+/// (`CharacterUtils.java:174-208`): tries to read `num_chars` UTF-16 units
 /// into the buffer, from offset `0`, after the high surrogate the previous
 /// call held back. A full buffer that ends with a high surrogate holds it
 /// back for the next call, so the buffer then has `num_chars - 1` units.
@@ -337,7 +365,7 @@ pub fn fill(
     Ok(result)
 }
 
-/// `readFully(Reader, char[], int, int)` (`CharacterUtils.java:181-191`)
+/// `readFully(Reader, char[], int, int)` (`CharacterUtils.java:215-225`)
 /// into `buffer`'s storage.
 fn read_fully(
     buffer: &mut CharacterBuffer,

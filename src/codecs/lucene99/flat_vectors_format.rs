@@ -7,12 +7,13 @@
 //! a `.vemf` file. It supports both dense and sparse document-to-vector
 //! mappings, byte-aligned for `BYTE` vectors and 64-byte-aligned for
 //! `FLOAT32` vectors, matching the byte layout produced by Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 
 #![deny(unsafe_code)]
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::codecs::codec_util::{
@@ -42,7 +43,7 @@ use crate::index::{segment_file_name, FieldInfos, VectorEncoding, VectorSimilari
 use crate::search::vector_scorer::OffHeapVectorScorer;
 use crate::search::{AcceptDocs, DocIdSetIterator, VectorScorer, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
-use crate::store::{DataAccessHint, DataInput, FileOpenHint, IndexInput, IndexOutput};
+use crate::store::{DataAccessHint, DataInput, Directory, IOContext, IndexInput, IndexOutput};
 use crate::util::extra::LongValues;
 use crate::util::hnsw::scorer::BorrowedBits;
 use crate::util::hnsw::RandomVectorScorer;
@@ -130,6 +131,11 @@ impl KnnVectorsFormat for Lucene99FlatVectorsFormat {
         NAME
     }
 
+    /// `toString()`: the format's [`Display`](std::fmt::Display).
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         Ok(Box::new(self.create_writer(&state.borrow())?))
     }
@@ -179,7 +185,7 @@ pub struct Lucene99FlatVectorsWriter {
     ///
     /// Java holds the whole `SegmentWriteState` and reads
     /// `segmentWriteState.segmentInfo.maxDoc()` lazily, at the one place that
-    /// needs it — `mergeOneField` (`Lucene99FlatVectorsWriter.java:288`).
+    /// needs it — `mergeOneField` (`Lucene99FlatVectorsWriter.java:293`).
     /// Reading it eagerly in the constructor, as this port used to, made the
     /// writer unconstructible on the flush path: `VectorValuesConsumer` builds
     /// it while the first document is being indexed
@@ -206,12 +212,12 @@ impl fmt::Debug for Lucene99FlatVectorsWriter {
 
 /// The per-field storage factory of a [`Lucene99FlatVectorsWriter`]: Java's
 /// `IOFunction<FieldInfo, FlatFieldVectorsWriter<?>> strategyFactory`
-/// (`Lucene99FlatVectorsWriter.java:62, 96-103`), whose answer's element type
+/// (`Lucene99FlatVectorsWriter.java:64, 98-105`), whose answer's element type
 /// follows the field's encoding.
 pub type FlatFieldWriterFactory =
     Arc<dyn Fn(&FieldInfo) -> Result<FlatFieldVectorWriter> + Send + Sync>;
 
-/// `DefaultFieldWriter::create` (`Lucene99FlatVectorsWriter.java:374-391`):
+/// `DefaultFieldWriter::create` (`Lucene99FlatVectorsWriter.java:379-396`):
 /// the factory of the writer built without one, which keeps every vector on
 /// the heap.
 fn default_field_writer(field_info: &FieldInfo) -> Result<FlatFieldVectorWriter> {
@@ -233,6 +239,7 @@ fn default_field_writer(field_info: &FieldInfo) -> Result<FlatFieldVectorWriter>
 
 /// Java's `record FieldData(FlatFieldVectorsWriter<?> fieldWriter, FieldInfo
 /// fieldInfo)`, split by element type.
+#[derive(Clone)]
 enum FieldWriterEntry {
     Float(SharedFlatFieldVectorsWriter<Vec<f32>>, FieldInfo),
     Byte(SharedFlatFieldVectorsWriter<Vec<u8>>, FieldInfo),
@@ -271,7 +278,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter(SegmentWriteState,
     /// FlatVectorsScorer, IOFunction<FieldInfo, FlatFieldVectorsWriter<?>>)`
-    /// (`Lucene99FlatVectorsWriter.java:96-136`).
+    /// (`Lucene99FlatVectorsWriter.java:98-141`).
     ///
     /// # Errors
     ///
@@ -295,19 +302,23 @@ impl Lucene99FlatVectorsWriter {
         // Both outputs are created inside the `try` block; when it fails,
         // `IOUtils.closeWhileHandlingException(this)` closes what was created
         // through `close()`, `IOUtils.close(meta, vectorData)`
-        // (`Lucene99FlatVectorsWriter.java:113-136, 353-356`).
+        // (`Lucene99FlatVectorsWriter.java:116-141, 358-361`).
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_data_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
                     .create_output(&meta_file_name, state.context)?,
             );
             let vector_data = vector_data_opt.insert(
-                state
-                    .directory
-                    .create_output(&vector_data_file_name, state.context)?,
+                state.directory.create_output(
+                    &vector_data_file_name,
+                    state
+                        .context
+                        .union(&crate::store::knn_vector_data_hints())
+                        .as_ref(),
+                )?,
             );
             write_index_header(
                 meta.as_mut(),
@@ -324,13 +335,13 @@ impl Lucene99FlatVectorsWriter {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
 
         if let Err(error) = result {
             IOUtils::close_while_handling_exception([Some(|| {
                 close_outputs(&mut meta_opt, &mut vector_data_opt)
             })])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         Ok(Self {
             meta: meta_opt,
@@ -356,7 +367,7 @@ impl Lucene99FlatVectorsWriter {
         let vector_data_offset = align_output(vector_data.as_mut(), VectorEncoding::FLOAT32)?;
         Self::write_float32_vectors(vector_data.as_mut(), field_writer, field_info)?;
         let vector_data_length = vector_data.file_pointer() - vector_data_offset;
-        let docs_with_field = field_writer.docs_with_field_set().into_owned();
+        let docs_with_field = field_writer.docs_with_field_set();
 
         let meta = self
             .meta
@@ -456,7 +467,7 @@ impl Lucene99FlatVectorsWriter {
     /// Writes every buffered float vector to the vector-data file, in the
     /// order they were added: each vector goes through a little-endian
     /// buffer of `field_info.getVectorDimension() * Float.BYTES` bytes and
-    /// one `writeBytes` call (`Lucene99FlatVectorsWriter.java:205-215`).
+    /// one `writeBytes` call (`Lucene99FlatVectorsWriter.java:211-220`).
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeFloat32Vectors`.
@@ -466,8 +477,9 @@ impl Lucene99FlatVectorsWriter {
         field_info: &FieldInfo,
     ) -> Result<()> {
         let mut buffer = Vec::with_capacity(field_info.vector_dimension as usize * 4);
-        for vector in field_writer.vectors().iter() {
-            write_float_vector(vector_data, &mut buffer, vector)?;
+        let vectors = field_writer.vectors();
+        for ord in 0..vectors.size() {
+            write_float_vector(vector_data, &mut buffer, &vectors.get(ord as i32)?)?;
         }
         Ok(())
     }
@@ -481,8 +493,10 @@ impl Lucene99FlatVectorsWriter {
         vector_data: &mut dyn IndexOutput,
         field_writer: &dyn FlatFieldVectorsWriter<Vec<u8>>,
     ) -> Result<()> {
-        for vector in field_writer.vectors().iter() {
-            vector_data.write_bytes(vector, 0, vector.len())?;
+        let vectors = field_writer.vectors();
+        for ord in 0..vectors.size() {
+            let vector = vectors.get(ord as i32)?;
+            vector_data.write_bytes(&vector, 0, vector.len())?;
         }
         Ok(())
     }
@@ -492,7 +506,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeByteVectorData`
-    /// (`Lucene99FlatVectorsWriter.java:319-331`), which
+    /// (`Lucene99FlatVectorsWriter.java:324-336`), which
     /// [`FlatVectorsWriter::merge_one_flat_vector_field`] calls with the merged
     /// view [`MergedVectorValues::merge_byte_vector_values`] builds.
     fn write_byte_vector_data(
@@ -523,7 +537,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsWriter#writeVectorData`
-    /// (`Lucene99FlatVectorsWriter.java:336-351`), which
+    /// (`Lucene99FlatVectorsWriter.java:341-356`), which
     /// [`FlatVectorsWriter::merge_one_flat_vector_field`] calls with the merged
     /// view [`MergedVectorValues::merge_float_vector_values`] builds. Each
     /// vector goes through a little-endian buffer sized from `dimension()`
@@ -533,7 +547,7 @@ impl Lucene99FlatVectorsWriter {
     ///
     /// Returns the error of [`KnnVectorValues::try_dimension`] for a merged
     /// view without subs, where Java's `dimension()` call that sizes the buffer
-    /// (`Lucene99FlatVectorsWriter.java:339-341`) throws, and whatever reading
+    /// (`Lucene99FlatVectorsWriter.java:344-346`) throws, and whatever reading
     /// the values or writing the output raises.
     fn write_vector_data(
         output: &mut dyn IndexOutput,
@@ -563,12 +577,10 @@ impl Lucene99FlatVectorsWriter {
         field_writer: &dyn FlatFieldVectorsWriter<Vec<f32>>,
         ord_map: &[i32],
     ) -> Result<()> {
-        // `fieldWriter.getVectors().get(ordinal)`, the list read once.
         let vectors = field_writer.vectors();
         let mut buffer = Vec::new();
         for &ordinal in ord_map {
-            let vector = &vectors[ordinal as usize];
-            write_float_vector(vector_data, &mut buffer, vector)?;
+            write_float_vector(vector_data, &mut buffer, &vectors.get(ordinal)?)?;
         }
         Ok(())
     }
@@ -581,11 +593,10 @@ impl Lucene99FlatVectorsWriter {
         field_writer: &dyn FlatFieldVectorsWriter<Vec<u8>>,
         ord_map: &[i32],
     ) -> Result<()> {
-        // `fieldWriter.getVectors().get(ordinal)`, the list read once.
         let vectors = field_writer.vectors();
         for &ordinal in ord_map {
-            let vector = &vectors[ordinal as usize];
-            vector_data.write_bytes(vector, 0, vector.len())?;
+            let vector = vectors.get(ordinal)?;
+            vector_data.write_bytes(&vector, 0, vector.len())?;
         }
         Ok(())
     }
@@ -603,7 +614,7 @@ impl Lucene99FlatVectorsWriter {
         let vector_data_offset = align_output(vector_data.as_mut(), VectorEncoding::BYTE)?;
         Self::write_byte_vectors(vector_data.as_mut(), field_writer)?;
         let vector_data_length = vector_data.file_pointer() - vector_data_offset;
-        let docs_with_field = field_writer.docs_with_field_set().into_owned();
+        let docs_with_field = field_writer.docs_with_field_set();
 
         let meta = self
             .meta
@@ -629,8 +640,10 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
     }
 
     fn flush(&mut self, max_doc: i32, sort_map: Option<&SorterDocMap>) -> Result<()> {
-        let entries = std::mem::take(&mut self.fields);
-        for entry in entries {
+        // As in Java, the writer keeps its fields: `ramBytesUsed` still counts
+        // them afterwards.
+        for index in 0..self.fields.len() {
+            let entry = self.fields[index].clone();
             match entry {
                 FieldWriterEntry::Float(writer, info) => {
                     let mut guard = writer
@@ -663,7 +676,7 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
 
     fn finish(&mut self) -> Result<()> {
         if self.finished {
-            // `Lucene99FlatVectorsWriter.java:159-161`.
+            // `Lucene99FlatVectorsWriter.java:164-166`.
             return Err(LuceneError::illegal_state("already finished".to_string()));
         }
         self.finished = true;
@@ -700,7 +713,7 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
     }
 
     /// Equivalent to `Lucene99FlatVectorsWriter.ramBytesUsed()`
-    /// (`Lucene99FlatVectorsWriter.java:174-181`): a shallow size plus the
+    /// (`Lucene99FlatVectorsWriter.java:179-186`): a shallow size plus the
     /// footprint of every field writer it holds.
     fn ram_bytes_used(&self) -> i64 {
         let mut total = crate::util::RamUsageEstimator::align_object_size(
@@ -711,12 +724,12 @@ impl KnnVectorsWriter for Lucene99FlatVectorsWriter {
             total += match entry {
                 FieldWriterEntry::Float(writer, _) => writer
                     .lock()
-                    .map(|guard| guard.ram_bytes_used())
-                    .unwrap_or(0),
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .ram_bytes_used(),
                 FieldWriterEntry::Byte(writer, _) => writer
                     .lock()
-                    .map(|guard| guard.ram_bytes_used())
-                    .unwrap_or(0),
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .ram_bytes_used(),
             };
         }
         total
@@ -728,7 +741,7 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     /// [`flush`](KnnVectorsWriter::flush), and returns it.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.addField(FieldInfo)`
-    /// (`Lucene99FlatVectorsWriter.java:139-144`), which adds the new
+    /// (`Lucene99FlatVectorsWriter.java:144-149`), which adds the new
     /// `FieldWriter` to its `fields` and returns it.
     fn add_field(&mut self, field_info: &FieldInfo) -> Result<FlatFieldVectorWriter> {
         // `var newFieldWriter = fieldWriterFactory.apply(fieldInfo)`
@@ -754,7 +767,7 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     /// flat format has no further index to build, so no deferred work is left.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.mergeOneFlatVectorField(FieldInfo, MergeState)`
-    /// (`Lucene99FlatVectorsWriter.java:265-292`): align the data file, write
+    /// (`Lucene99FlatVectorsWriter.java:270-297`): align the data file, write
     /// the vectors of the merged view
     /// [`MergedVectorValues`] builds — every surviving document, in merged
     /// order, under its merged document id — then the field's metadata.
@@ -803,10 +816,10 @@ impl FlatVectorsWriter for Lucene99FlatVectorsWriter {
     }
 }
 
-/// `Lucene99FlatVectorsWriter.close()` (`Lucene99FlatVectorsWriter.java:353-356`):
+/// `Lucene99FlatVectorsWriter.close()` (`Lucene99FlatVectorsWriter.java:358-361`):
 /// `IOUtils.close(meta, vectorData)`.
 /// `buffer.asFloatBuffer().put(vector); out.writeBytes(buffer.array(),
-/// buffer.array().length)` (`Lucene99FlatVectorsWriter.java:208-213`,
+/// buffer.array().length)` (`Lucene99FlatVectorsWriter.java:213-218`,
 /// `247-253`, `339-347`): the vector's little-endian bytes in one
 /// `writeBytes` call. A wrapping output (e.g. `MockIndexOutputWrapper`)
 /// sees one write per vector, as in Java, not one per byte.
@@ -916,18 +929,128 @@ fn read_vector_similarity(ordinal: i32) -> Option<VectorSimilarityFunction> {
 /// Reader for the Lucene 9.9 flat-vector format.
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene99.Lucene99FlatVectorsReader`.
+/// A merge instance is a copy that shares the state of the reader it was
+/// created from, Java's `original`, and reads through an input of its own.
 pub struct Lucene99FlatVectorsReader {
+    /// What every copy shares with the reader it was created from.
+    original: Arc<OriginalReader>,
+    /// The input this reader reads; for the original, the one that
+    /// [`OriginalReader::vector_data`] holds.
+    vector_data: Arc<SharedIndexInput>,
+    /// Whether this reader is a copy, which closes only its own input.
+    is_copy: bool,
+    /// `closed` of a copy; the original's is in [`LazyInputs`].
+    copy_closed: AtomicBool,
+}
+
+/// The state of the reader every merge instance was created from.
+///
+/// Equivalent to the fields of the reader that Java's private constructor
+/// copies, and to the ones it reaches through `original`.
+struct OriginalReader {
     fields: crate::internal::hppc::IntObjectHashMap<FieldEntry>,
     vector_scorer: Arc<dyn FlatVectorsScorer>,
-    vector_data: SharedIndexInput,
+    vector_data: Arc<SharedIndexInput>,
     field_infos: FieldInfos,
-    data_context: Box<dyn crate::store::IOContext>,
+    data_context: Box<dyn IOContext>,
+    directory: Arc<dyn Directory>,
+    vector_data_fn: String,
+    /// Java's `synchronized (this)` on the original reader.
+    lazy: Mutex<LazyInputs>,
+}
+
+/// The inputs opened lazily for merges and sequential reads, closed with the
+/// original reader.
+#[derive(Default)]
+struct LazyInputs {
+    merge_vector_data: Option<Arc<SharedIndexInput>>,
+    sequential_vector_data: Option<Arc<SharedIndexInput>>,
+    closed: bool,
+}
+
+impl OriginalReader {
+    fn lazy(&self) -> MutexGuard<'_, LazyInputs> {
+        self.lazy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Returns the input for merges, opening the data file again if needed.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.mergeVectorData()`.
+    fn merge_vector_data(&self) -> Result<Arc<SharedIndexInput>> {
+        let mut lazy = self.lazy();
+        lazy.ensure_open()?;
+        if let Some(data) = &lazy.merge_vector_data {
+            return Ok(Arc::clone(data));
+        }
+        let context = crate::store::merge_io_context_without_info()
+            .with_hints(&crate::store::sequential_hints(self.data_context.as_ref()));
+        let data = self.vector_data_for(context.as_ref(), lazy.sequential_vector_data.as_ref())?;
+        lazy.merge_vector_data = Some(Arc::clone(&data));
+        Ok(data)
+    }
+
+    /// Returns the input for sequential reads by searches, opening the data
+    /// file again if needed.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.sequentialVectorData()`.
+    fn sequential_vector_data(&self) -> Result<Arc<SharedIndexInput>> {
+        let mut lazy = self.lazy();
+        lazy.ensure_open()?;
+        if let Some(data) = &lazy.sequential_vector_data {
+            return Ok(Arc::clone(data));
+        }
+        // read by searches, even on a reader a merge opened
+        let context = crate::store::DEFAULT_IO_CONTEXT
+            .with_hints(&crate::store::sequential_hints(self.data_context.as_ref()));
+        let data = self.vector_data_for(context.as_ref(), lazy.merge_vector_data.as_ref())?;
+        lazy.sequential_vector_data = Some(Arc::clone(&data));
+        Ok(data)
+    }
+
+    /// Returns an input efficient for `context`, opening the data file again
+    /// if none is.
+    ///
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.vectorDataFor(IOContext, IndexInput)`.
+    fn vector_data_for(
+        &self,
+        context: &dyn IOContext,
+        other: Option<&Arc<SharedIndexInput>>,
+    ) -> Result<Arc<SharedIndexInput>> {
+        if self.vector_data.read().is_efficient_for(context) {
+            return Ok(Arc::clone(&self.vector_data));
+        }
+        if let Some(other) = other {
+            if other.read().is_efficient_for(context) {
+                return Ok(Arc::clone(other));
+            }
+        }
+        match self.directory.open_input(&self.vector_data_fn, context) {
+            Ok(input) => Ok(Arc::new(SharedIndexInput::new(input))),
+            // an open reader outlives its files, so read through the input it
+            // already holds
+            Err(e) if crate::store::is_missing_file(&e) => Ok(Arc::clone(&self.vector_data)),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl LazyInputs {
+    /// Equivalent to `Lucene99FlatVectorsReader.ensureOpen()`.
+    fn ensure_open(&self) -> Result<()> {
+        if self.closed {
+            return Err(LuceneError::already_closed("this reader is closed"));
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for Lucene99FlatVectorsReader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Lucene99FlatVectorsReader")
-            .field("fields", &self.fields.size())
+            .field("fields", &self.original.fields.size())
             .finish_non_exhaustive()
     }
 }
@@ -946,66 +1069,58 @@ struct FieldEntry {
 }
 
 impl Lucene99FlatVectorsReader {
-    /// Creates a new reader for the given segment read state, reading the
-    /// vectors randomly.
+    /// Creates a new reader for the given segment read state. How the vectors
+    /// are read is up to whoever wraps this format, through the hints of the
+    /// state's context.
     ///
     /// Equivalent to `Lucene99FlatVectorsReader(SegmentReadState,
-    /// FlatVectorsScorer)` (`Lucene99FlatVectorsReader.java:70-73`), which
-    /// passes `DataAccessHint.RANDOM`.
-    pub fn new(
-        state: &SegmentReadState<'_>,
-        vectors_scorer: Arc<dyn FlatVectorsScorer>,
-    ) -> Result<Self> {
-        Self::with_access_hint(state, vectors_scorer, Some(DataAccessHint::Random))
-    }
-
-    /// Creates a new reader whose data file is opened with
-    /// `FileTypeHint.DATA`, `FileDataHint.KNN_VECTORS` and `access_hint`, when
-    /// one is given.
-    ///
-    /// Equivalent to `Lucene99FlatVectorsReader(SegmentReadState,
-    /// FlatVectorsScorer, DataAccessHint)` (`Lucene99FlatVectorsReader.java:82-93`).
+    /// FlatVectorsScorer)`.
     ///
     /// # Errors
     ///
     /// Returns whatever reading the metadata or opening the data file raises.
-    pub fn with_access_hint(
+    pub fn new(
         state: &SegmentReadState<'_>,
         vectors_scorer: Arc<dyn FlatVectorsScorer>,
-        access_hint: Option<DataAccessHint>,
     ) -> Result<Self> {
         let (version_meta, fields) = Self::read_metadata(state)?;
-        let mut hints: Vec<Arc<dyn FileOpenHint>> = vec![
-            Arc::new(crate::store::FileTypeHint::Data),
-            Arc::new(crate::store::FileDataHint::KnnVectors),
-        ];
-        if let Some(access_hint) = access_hint {
-            hints.push(Arc::new(access_hint));
-        }
-        let data_context = state.context.with_hints(&hints);
-        let vector_data = Self::open_data_input(
+        let data_context = state.context.union(&crate::store::knn_vector_data_hints());
+        let vector_data_fn = segment_file_name(
+            &state.segment_info.name,
+            &state.segment_suffix,
+            VECTOR_DATA_EXTENSION,
+        );
+        let vector_data = Arc::new(SharedIndexInput::new(Self::open_data_input(
             state,
             version_meta,
-            VECTOR_DATA_EXTENSION,
+            &vector_data_fn,
             VECTOR_DATA_CODEC_NAME,
             data_context.as_ref(),
-        )?;
+        )?));
 
         Ok(Self {
-            fields,
-            vector_scorer: vectors_scorer,
-            vector_data: SharedIndexInput::new(vector_data),
-            field_infos: state.field_infos.clone(),
-            data_context,
+            original: Arc::new(OriginalReader {
+                fields,
+                vector_scorer: vectors_scorer,
+                vector_data: Arc::clone(&vector_data),
+                field_infos: state.field_infos.clone(),
+                data_context,
+                directory: Arc::clone(&state.directory),
+                vector_data_fn,
+                lazy: Mutex::default(),
+            }),
+            vector_data,
+            is_copy: false,
+            copy_closed: AtomicBool::new(false),
         })
     }
 
     /// Reads the `.vemf` metadata file and returns its format version together
     /// with the field entries it declares.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's method returns only the
+    /// **Divergence from Lucene 10.6.1.** Java's method returns only the
     /// version and stores the entries straight into the reader's `fields` map
-    /// (`Lucene99FlatVectorsReader.java:110-134`), because it runs from a
+    /// (`Lucene99FlatVectorsReader.java:127-151`), because it runs from a
     /// constructor that already has `this`. A Rust constructor has no `self`
     /// before it returns, so the entries come back with the version.
     ///
@@ -1022,22 +1137,26 @@ impl Lucene99FlatVectorsReader {
         let mut meta_checksum = state.directory.open_checksum_input(&meta_file_name)?;
         // The `try` block of the try-with-resources over `meta`, whose failure
         // `CodecUtil.checkFooter(meta, priorE)` weighs in the `finally`
-        // (`Lucene99FlatVectorsReader.java:115-131`).
-        let read = (|| -> Result<_> {
-            let version_meta = check_index_header(
-                meta_checksum.as_mut(),
-                META_CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
-            Ok((version_meta, fields))
-        })();
-        let read = check_footer_after(meta_checksum.as_mut(), read);
-        let (version_meta, fields) = crate::store::close_after(meta_checksum.as_mut(), read)?;
-        Ok((version_meta, fields))
+        // (`Lucene99FlatVectorsReader.java:132-148`).
+        IOUtils::try_with_resource(
+            &mut meta_checksum,
+            |meta_checksum| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    let version_meta = check_index_header(
+                        meta_checksum.as_mut(),
+                        META_CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
+                    Ok((version_meta, fields))
+                });
+                check_footer_after(meta_checksum.as_mut(), read)
+            },
+            |meta_checksum| meta_checksum.close(),
+        )
     }
 
     /// Opens one of the format's data files, checks its header against
@@ -1048,75 +1167,86 @@ impl Lucene99FlatVectorsReader {
     fn open_data_input(
         state: &SegmentReadState<'_>,
         version_meta: i32,
-        file_extension: &str,
+        file_name: &str,
         codec_name: &str,
-        context: &dyn crate::store::IOContext,
+        context: &dyn IOContext,
     ) -> Result<Box<dyn IndexInput>> {
-        let file_name = segment_file_name(
-            &state.segment_info.name,
-            &state.segment_suffix,
-            file_extension,
-        );
-        let mut input = state.directory.open_input(&file_name, context)?;
-        let checked = (|| -> Result<()> {
-            let version_vector_data = check_index_header(
-                input.as_mut(),
-                codec_name,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            if version_meta != version_vector_data {
-                // `Lucene99FlatVectorsReader.java:156-164`.
-                return Err(LuceneError::corrupt_index(
+        let mut input = state.directory.open_input(file_name, context)?;
+        // `IOUtils.closeWhileHandlingException(in)` when a check fails
+        // (`Lucene99FlatVectorsReader.java:181-183`).
+        IOUtils::try_or_close(
+            &mut input,
+            |input| {
+                let version_vector_data = check_index_header(
+                    input.as_mut(),
+                    codec_name,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version_meta != version_vector_data {
+                    // `Lucene99FlatVectorsReader.java:167-175`.
+                    return Err(LuceneError::corrupt_index(
                     format!(
                         "Format versions mismatch: meta={version_meta}, {codec_name}={version_vector_data}"
                     ),
                     input.to_java_string(),
                 ));
-            }
-            retrieve_checksum(input.as_mut())?;
-            Ok(())
-        })();
-        match checked {
-            Ok(()) => Ok(input),
-            Err(error) => {
-                // `IOUtils.closeWhileHandlingException(in)`
-                // (`Lucene99FlatVectorsReader.java:169-173`).
-                IOUtils::close_while_handling_exception([Some(|| input.close())])?;
-                Err(error)
-            }
-        }
+                }
+                retrieve_checksum(input.as_mut())?;
+                Ok(())
+            },
+            |input| input.close(),
+        )?;
+        Ok(input)
     }
 
-    /// `vectorData.updateIOContext(dataContext.withHints(DataAccessHint.SEQUENTIAL))`
-    /// (`Lucene99FlatVectorsReader.java:206`).
-    fn update_io_context_for_merge(&self) -> Result<()> {
-        let sequential: Arc<dyn FileOpenHint> = Arc::new(DataAccessHint::Sequential);
-        self.vector_data
-            .read()
-            .update_io_context(self.data_context.with_hints(&[sequential]).as_ref())
-    }
-
-    fn clone_reader(&self) -> Result<Self> {
+    /// Returns a copy of this reader over a clone of the input for merges.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`. Java
+    /// answers `this` when the reader already reads through that input; a
+    /// `&self` cannot hand out a second owner of itself, so this port answers a
+    /// copy then too.
+    fn merge_instance(&self) -> Result<Self> {
+        let data = self.original.merge_vector_data()?;
+        let vector_data = Arc::new(SharedIndexInput::new(data.clone_input()?));
         Ok(Self {
-            fields: self.fields.clone(),
-            vector_scorer: Arc::clone(&self.vector_scorer),
-            vector_data: SharedIndexInput::new(self.vector_data.clone_input()?),
-            field_infos: self.field_infos.clone(),
-            data_context: self.data_context.with_hints(self.data_context.hints()),
+            original: Arc::clone(&self.original),
+            vector_data,
+            is_copy: true,
+            copy_closed: AtomicBool::new(false),
         })
     }
 
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.loadFloatVectorValues(String, IndexInput)`.
+    fn load_float_vector_values(
+        &self,
+        field: &str,
+        data: &SharedIndexInput,
+    ) -> Result<Box<dyn FloatVectorValues>> {
+        let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
+        OffHeapFloatVectorValues::load(
+            entry.similarity_function,
+            Arc::clone(&self.original.vector_scorer),
+            &entry.ord_to_doc,
+            entry.dimension,
+            entry.vector_data_offset,
+            entry.vector_data_length,
+            &**data.read(),
+        )
+    }
+
     fn get_field_entry_or_throw(&self, field: &str) -> Result<&FieldEntry> {
-        let info = self
-            .field_infos
-            .field_info(field)
-            .ok_or_else(|| LuceneError::illegal_argument(format!("field=\"{field}\" not found")))?;
-        // `Lucene99FlatVectorsReader.java:210-217`: one message for both a
+        let info =
+            self.original.field_infos.field_info(field).ok_or_else(|| {
+                LuceneError::illegal_argument(format!("field=\"{field}\" not found"))
+            })?;
+        // `Lucene99FlatVectorsReader.java:278-285`: one message for both a
         // missing field and a field without an entry.
-        self.fields
+        self.original
+            .fields
             .get(info.number)
             .ok_or_else(|| LuceneError::illegal_argument(format!("field=\"{field}\" not found")))
     }
@@ -1128,7 +1258,7 @@ impl Lucene99FlatVectorsReader {
     ) -> Result<&FieldEntry> {
         let entry = self.get_field_entry_or_throw(field)?;
         if entry.vector_encoding != expected_encoding {
-            // `Lucene99FlatVectorsReader.java:219-227`.
+            // `Lucene99FlatVectorsReader.java:287-295`.
             return Err(LuceneError::illegal_argument(format!(
                 "field=\"{field}\" is encoded as: {entry_vector_encoding:?} expected: \
                  {expected_encoding:?}",
@@ -1147,24 +1277,30 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
     }
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
-        let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
-        OffHeapFloatVectorValues::load(
-            entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
-            &entry.ord_to_doc,
-            entry.dimension,
-            entry.vector_data_offset,
-            entry.vector_data_length,
-            &**self.vector_data.read(),
-        )
-        .map(Some)
+        self.load_float_vector_values(field, &self.vector_data)
+            .map(Some)
+    }
+
+    /// Equivalent to
+    /// `Lucene99FlatVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        if access == DataAccessHint::Sequential {
+            let data = self.original.sequential_vector_data()?;
+            self.load_float_vector_values(field, &data).map(Some)
+        } else {
+            self.get_float_vector_values(field)
+        }
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         let entry = self.get_field_entry(field, VectorEncoding::BYTE)?;
         OffHeapByteVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
@@ -1206,42 +1342,60 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
         Ok(())
     }
 
-    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`
-    /// (`Lucene99FlatVectorsReader.java:203-208`): the vectors are read
-    /// sequentially during a merge, so the data input is re-advised with
-    /// `DataAccessHint.SEQUENTIAL` first.
+    /// Returns a reader whose vectors are read through the input for merges,
+    /// which leaves the advice of the input searches read through as it is.
     ///
-    /// Java returns `this`; this port returns a clone over the same mapped
-    /// data, which the advice reaches because it applies to the mapping.
+    /// Equivalent to `Lucene99FlatVectorsReader.getMergeInstance()`.
     fn get_merge_instance(&self) -> Result<Box<dyn KnnVectorsReader>> {
-        self.update_io_context_for_merge()?;
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
     }
 
-    /// Equivalent to `Lucene99FlatVectorsReader.finishMerge()`
-    /// (`Lucene99FlatVectorsReader.java:300-305`): reverts the data input to
-    /// the access pattern of the reader's own context, which the HNSW search
-    /// needs.
-    fn finish_merge(&mut self) -> Result<()> {
-        self.vector_data
-            .read()
-            .update_io_context(self.data_context.as_ref())
-    }
-
-    /// Equivalent to `Lucene99FlatVectorsReader.close()`
-    /// (`Lucene99FlatVectorsReader.java:307-310`): `IOUtils.close(vectorData)`.
+    /// Closes this reader's input and, for the original reader, the ones it
+    /// opened for merges and sequential reads. A second call does nothing.
+    ///
+    /// Equivalent to `Lucene99FlatVectorsReader.close()`.
     fn close(&self) -> Result<()> {
-        IOUtils::close([Some(|| self.vector_data.close())])
+        // the inputs can be the same
+        let mut to_close = vec![Arc::clone(&self.vector_data)];
+        if self.is_copy {
+            if self.copy_closed.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+        } else {
+            let mut lazy = self.original.lazy();
+            if lazy.closed {
+                return Ok(());
+            }
+            lazy.closed = true;
+            for input in [
+                lazy.merge_vector_data.take(),
+                lazy.sequential_vector_data.take(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !to_close.iter().any(|other| Arc::ptr_eq(other, &input)) {
+                    to_close.push(input);
+                }
+            }
+        }
+        IOUtils::close(to_close.iter().map(|input| Some(|| input.close())))
     }
 
+    /// Equivalent to `Lucene99FlatVectorsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        Ok(self.get_field_entry_or_throw(&field_info.name)?.size)
+    }
+
+    /// Equivalent to `Lucene99FlatVectorsReader.getOffHeapByteSize(FieldInfo)`
+    /// (`Lucene99FlatVectorsReader.java:204-207`), an
+    /// `IllegalArgumentException` for an unknown field included.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
-        Ok({
-            let mut map = HashMap::new();
-            if let Ok(entry) = self.get_field_entry_or_throw(&field_info.name) {
-                map.insert(VECTOR_DATA_EXTENSION.to_string(), entry.vector_data_length);
-            }
-            map
-        })
+        let entry = self.get_field_entry_or_throw(&field_info.name)?;
+        Ok(HashMap::from([(
+            VECTOR_DATA_EXTENSION.to_string(),
+            entry.vector_data_length,
+        )]))
     }
 
     /// This reader is a [`FlatVectorsReader`], so it answers with itself.
@@ -1256,7 +1410,7 @@ impl KnnVectorsReader for Lucene99FlatVectorsReader {
 /// The shallow size Lucene charges for this reader.
 ///
 /// Lucene computes it from `Lucene99FlatVectorsFormat.class`, not from the
-/// reader's own class (`Lucene99FlatVectorsReader.java:61-62`) — an oddity of
+/// reader's own class (`Lucene99FlatVectorsReader.java:65-66`) — an oddity of
 /// the original that is nonetheless the contract. Measured against
 /// `lucene-core-10.5.0.jar`: `shallowSizeOfInstance(Lucene99FlatVectorsFormat.class)`
 /// is 24.
@@ -1265,21 +1419,21 @@ const FLAT_VECTORS_READER_SHALLOW_SIZE: i64 = 24;
 /// Accounts for the field map this reader holds.
 ///
 /// Equivalent to `Lucene99FlatVectorsReader.ramBytesUsed()`
-/// (`Lucene99FlatVectorsReader.java:188-190`): `SHALLOW_SIZE +
+/// (`Lucene99FlatVectorsReader.java:199-201`): `SHALLOW_SIZE +
 /// fields.ramBytesUsed()`, the `IntObjectHashMap`'s own estimate.
 impl crate::util::Accountable for Lucene99FlatVectorsReader {
     fn ram_bytes_used(&self) -> i64 {
-        FLAT_VECTORS_READER_SHALLOW_SIZE + self.fields.ram_bytes_used()
+        FLAT_VECTORS_READER_SHALLOW_SIZE + self.original.fields.ram_bytes_used()
     }
 }
 
 impl FlatVectorsReader for Lucene99FlatVectorsReader {
     fn get_flat_vector_scorer(&self, _field: &str) -> Result<Box<dyn FlatVectorsScorer>> {
-        Ok(Box::new(Arc::clone(&self.vector_scorer)))
+        Ok(Box::new(Arc::clone(&self.original.vector_scorer)))
     }
 
     /// Equivalent to `Lucene99FlatVectorsReader.getRandomVectorScorer(String, float[])`
-    /// (`Lucene99FlatVectorsReader.java:267-282`), which never returns `null`:
+    /// (`Lucene99FlatVectorsReader.java:348-363`), which never returns `null`:
     /// an unknown field raises `IllegalArgumentException`.
     fn get_random_vector_scorer_float(
         &self,
@@ -1289,20 +1443,21 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
         let entry = self.get_field_entry(field, VectorEncoding::FLOAT32)?;
         let values = OffHeapFloatVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
             entry.vector_data_length,
             &**self.vector_data.read(),
         )?;
-        self.vector_scorer
+        self.original
+            .vector_scorer
             .get_random_vector_scorer_float(entry.similarity_function, values, target)
             .map(Some)
     }
 
     /// Equivalent to `Lucene99FlatVectorsReader.getRandomVectorScorer(String, byte[])`
-    /// (`Lucene99FlatVectorsReader.java:284-299`), which never returns `null`.
+    /// (`Lucene99FlatVectorsReader.java:365-380`), which never returns `null`.
     fn get_random_vector_scorer_byte(
         &self,
         field: &str,
@@ -1311,26 +1466,22 @@ impl FlatVectorsReader for Lucene99FlatVectorsReader {
         let entry = self.get_field_entry(field, VectorEncoding::BYTE)?;
         let values = OffHeapByteVectorValues::load(
             entry.similarity_function,
-            Arc::clone(&self.vector_scorer),
+            Arc::clone(&self.original.vector_scorer),
             &entry.ord_to_doc,
             entry.dimension,
             entry.vector_data_offset,
             entry.vector_data_length,
             &**self.vector_data.read(),
         )?;
-        self.vector_scorer
+        self.original
+            .vector_scorer
             .get_random_vector_scorer_byte(entry.similarity_function, values, target)
             .map(Some)
     }
 
     /// See [`KnnVectorsReader::get_merge_instance`] for this reader.
     fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        self.update_io_context_for_merge()?;
-        Ok(Box::new(self.clone_reader()?))
-    }
-
-    fn clone_flat_reader(&self) -> Result<Box<dyn FlatVectorsReader>> {
-        Ok(Box::new(self.clone_reader()?))
+        Ok(Box::new(self.merge_instance()?))
     }
 }
 
@@ -1341,7 +1492,7 @@ fn read_fields(
     let mut fields = crate::internal::hppc::IntObjectHashMap::new();
     let mut field_number = input.read_int()?;
     while field_number != -1 {
-        // `Lucene99FlatVectorsReader.java:178-181`.
+        // `Lucene99FlatVectorsReader.java:189-192`.
         let Some(info) = field_infos.field_info_checked(field_number)? else {
             return Err(LuceneError::corrupt_index(
                 format!("Invalid field number: {field_number}"),
@@ -1357,7 +1508,7 @@ fn read_fields(
 
 impl FieldEntry {
     fn create(input: &mut dyn DataInput, field_info: &FieldInfo) -> Result<Self> {
-        // `Lucene99FlatVectorsReader.java:366-367`, through the static
+        // `Lucene99FlatVectorsReader.java:453-454`, through the static
         // imports of `Lucene99HnswVectorsReader`.
         let vector_encoding =
             crate::codecs::lucene99::hnsw_vectors_format::read_vector_encoding_input(input)?;
@@ -1370,7 +1521,7 @@ impl FieldEntry {
         let ord_to_doc = OrdToDocDISIReaderConfiguration::read_stored_meta(input, size)?;
 
         // The `FieldEntry` constructor checks
-        // (`Lucene99FlatVectorsReader.java:322-361`).
+        // (`Lucene99FlatVectorsReader.java:409-448`).
         if similarity_function != field_info.vector_similarity_function {
             return Err(LuceneError::illegal_state(format!(
                 "Inconsistent vector similarity function for field=\"{}\"; {:?} != {:?}",
@@ -1629,7 +1780,7 @@ impl KnnVectorValues for OffHeapFloatVectorValues {
 impl OffHeapFloatVectorValues {
     /// Locks the input slice the vectors are read from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads through the `IndexInput`
+    /// **Divergence from Lucene 10.6.1.** Java reads through the `IndexInput`
     /// field itself (`OffHeapFloatVectorValues.java:73-86`), seeking it.
     /// Reading a vector mutates that input, and
     /// [`FloatVectorValues::vector_value`] takes `&self`, so this port keeps
@@ -2009,7 +2160,7 @@ impl HasIndexSlice for OffHeapByteVectorValues {
 impl OffHeapByteVectorValues {
     /// Locks the input slice the vectors are read from.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reads through the `IndexInput`
+    /// **Divergence from Lucene 10.6.1.** Java reads through the `IndexInput`
     /// field itself (`OffHeapByteVectorValues.java:101-114`), seeking it.
     /// Reading a vector mutates that input, and
     /// [`ByteVectorValues::vector_value`] takes `&self`, so this port keeps
@@ -2459,9 +2610,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The data file is opened with `FileTypeHint.DATA`,
-    /// `FileDataHint.KNN_VECTORS` and `DataAccessHint.RANDOM`
-    /// (`Lucene99FlatVectorsReader.java:70-93`).
+    /// The data file is opened with `FileTypeHint.DATA` and
+    /// `FileDataHint.KNN_VECTORS` added to the state's hints
+    /// (`Lucene99FlatVectorsReader.java:93`). Up to 10.5.0 the flat reader
+    /// also claimed `DataAccessHint.RANDOM`; since 10.6 only the format that
+    /// walks the vectors does.
     #[test]
     fn vector_data_is_opened_with_the_hints_lucene_gives_it() -> Result<()> {
         let recording = Arc::new(RecordingDirectory::default());
@@ -2490,62 +2643,48 @@ pub(crate) mod tests {
         let _reader = format.fields_reader_flat(&read_state)?;
         assert_eq!(
             recording.events(".vec", "open"),
-            vec![vec![
-                "Data".to_string(),
-                "KnnVectors".to_string(),
-                "Random".to_string()
-            ]]
+            vec![vec!["Data".to_string(), "KnnVectors".to_string()]]
         );
         Ok(())
     }
 
-    /// A merge reads the vectors sequentially, so
-    /// `Lucene99FlatVectorsReader.getMergeInstance()` re-advises the data
-    /// input with `DataAccessHint.SEQUENTIAL`, and `finishMerge()` reverts it
-    /// to the reader's own context (`Lucene99FlatVectorsReader.java:203-208,
-    /// 300-305`).
+    /// `Lucene99FlatVectorsReader.getOffHeapByteSize` goes through
+    /// `getFieldEntryOrThrow`: a field the segment does not have is an
+    /// `IllegalArgumentException`, not an empty map.
     #[test]
-    fn merge_instance_advises_the_vector_data_sequential_and_finish_merge_reverts_it() -> Result<()>
-    {
-        let recording = Arc::new(RecordingDirectory::default());
-        let dir = Arc::clone(&recording) as Arc<dyn crate::store::Directory>;
-        let seg_info = make_segment_info(&dir, 2)?;
+    fn off_heap_byte_size_refuses_an_unknown_field() -> Result<()> {
+        let dir = Arc::new(ByteBuffersDirectory::new()) as Arc<dyn crate::store::Directory>;
+        let seg_info = make_segment_info(&dir, 1)?;
         let field_info = float_field_info("float_field", 0, 2)?;
         let field_infos = FieldInfos::new(vec![field_info.clone()])?;
         let seg_updates = BufferedUpdates::default();
         let io_ctx = DefaultIOContext::default();
         let (write_state, read_state) =
             make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
-
         let format = Lucene99FlatVectorsFormat::new(DefaultFlatVectorScorer::INSTANCE);
-        {
-            let mut writer =
-                format.fields_writer_flat(&crate::codecs::state::owned_state(&write_state))?;
-            let mut float_writer = match KnnVectorsWriter::add_field(writer.as_mut(), &field_info)?
-            {
-                FieldVectorWriter::Float(w) => w,
-                _ => panic!("expected float field writer"),
-            };
-            float_writer.add_value(0, vec![1.0, 2.0])?;
-            float_writer.add_value(1, vec![3.0, 4.0])?;
-            writer.flush(2, None)?;
-            writer.finish()?;
-            writer.close()?;
-        }
-
+        let mut writer =
+            format.fields_writer_flat(&crate::codecs::state::owned_state(&write_state))?;
+        let FieldVectorWriter::Float(mut field) =
+            KnnVectorsWriter::add_field(writer.as_mut(), &field_info)?
+        else {
+            panic!("expected a float field writer");
+        };
+        field.add_value(0, vec![1.0, 2.0])?;
+        writer.flush(1, None)?;
+        writer.finish()?;
+        writer.close()?;
         let reader = format.fields_reader_flat(&read_state)?;
-        assert!(recording.events(".vec", "update").is_empty());
-        let mut merge_instance = reader.get_merge_instance()?;
         assert_eq!(
-            recording.events(".vec", "update"),
-            vec![vec!["Sequential".to_string()]],
-            "getMergeInstance advises the data input sequential"
+            reader.get_off_heap_byte_size(&field_info)?,
+            HashMap::from([("vec".to_string(), 8)])
         );
-        merge_instance.finish_merge()?;
-        assert_eq!(
-            recording.events(".vec", "update")[1],
-            recording.events(".vec", "open")[0],
-            "finishMerge reverts to the context the data input was opened with"
+        let error = reader
+            .get_off_heap_byte_size(&float_field_info("unknown", 1, 2)?)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), LuceneErrorKind::IllegalArgument { message, .. }
+                if message == "field=\"unknown\" not found"),
+            "{error:?}"
         );
         Ok(())
     }
@@ -2557,7 +2696,7 @@ pub(crate) mod tests {
     /// silently writes an unreadable index.
     /// The flat writer's merge data writer fails, before writing a byte, on a
     /// merged view without subs: Java's `writeVectorData` sizes its buffer with
-    /// `dimension()`, which throws there (`Lucene99FlatVectorsWriter.java:339-341`).
+    /// `dimension()`, which throws there (`Lucene99FlatVectorsWriter.java:344-346`).
     /// Lucene 10.5.0 fails a merge of such an index at exactly this call
     /// (`SqMergeProbe`).
     #[test]
@@ -2663,8 +2802,8 @@ pub(crate) mod tests {
         for i in 0..4u8 {
             let mut doc = Document::new();
             if i != 1 {
-                doc.add(KnnFloatVectorField::with_euclidean("f", &[f32::from(i), 1.0]).unwrap());
-                doc.add(KnnByteVectorField::with_euclidean("b", &[i, 1]).unwrap());
+                doc.add(KnnFloatVectorField::with_euclidean("f", [f32::from(i), 1.0]).unwrap());
+                doc.add(KnnByteVectorField::with_euclidean("b", [i, 1]).unwrap());
             }
             writer.add_document(&doc).unwrap();
         }
@@ -2732,7 +2871,7 @@ pub(crate) mod tests {
 
     /// Every float vector goes to the vector-data file through a
     /// little-endian buffer and one `writeBytes` call
-    /// (`Lucene99FlatVectorsWriter.java:205-215`, `244-255`, `336-351`): the
+    /// (`Lucene99FlatVectorsWriter.java:211-220`, `244-255`, `336-351`): the
     /// flush, sorted-flush and merge paths each make one write per vector,
     /// with the vector's little-endian bytes. One write per byte instead makes
     /// `MockIndexOutputWrapper` draw once per byte, which shifted the random
@@ -2792,7 +2931,7 @@ pub(crate) mod tests {
             seg_updates,
             io_ctx,
         );
-        let read_state = SegmentReadState::new(dir.as_ref(), seg_info, field_infos, io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), seg_info, field_infos, io_ctx);
         (write_state, read_state)
     }
 
@@ -3036,7 +3175,7 @@ mod census_gap_tests {
     /// G-109: a `.vemf` entry whose data length is not `size * dim *
     /// byteSize` is `IllegalStateException("Vector data length <length> not
     /// matching size=<size> * dim=<dim> * byteSize=<byteSize> = <numBytes>")`
-    /// (`Lucene99FlatVectorsReader.java:340-353`).
+    /// (`Lucene99FlatVectorsReader.java:427-440`).
     #[test]
     fn gap_g109_vector_data_length_message() {
         let info = FieldInfo::new_full(

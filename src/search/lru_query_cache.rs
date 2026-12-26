@@ -21,7 +21,7 @@ use crate::search::constant_score_scorer_supplier::{
 };
 use crate::search::constant_score_weight::{ConstantScoreWeight, ConstantScoreWeightImpl};
 use crate::search::doc_id_set::DocIdSet;
-use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
+use crate::search::doc_id_set_iterator::{DocIdSetIterator, EmptyDocIdSetIterator, NO_MORE_DOCS};
 use crate::search::doc_id_stream::DocIdStream;
 use crate::search::matches::Matches;
 use crate::search::query::{Query, QueryKey};
@@ -55,21 +55,12 @@ pub struct CacheAndCount {
     count: i32,
     /// Whether this value is the `CacheAndCount.EMPTY` singleton.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java compares against the singleton
+    /// **Divergence from Lucene 10.6.1.** Java compares against the singleton
     /// with `==`, reference identity, to recognise the "this query matches
     /// nothing on this leaf" marker. Rust values have no identity, so the
     /// marker is a flag that only [`CacheAndCount::empty`] sets; it recognises
     /// exactly the values Java's `==` recognises.
     is_empty_marker: bool,
-    /// Whether `CacheAndCount.iterator()` returns `null` in Java.
-    ///
-    /// **Divergence from Lucene 10.5.0.** `CacheAndCount.iterator()` returns
-    /// `cache.iterator()`, which is `null` for a `RoaringDocIdSet` of
-    /// cardinality 0 (`RoaringDocIdSet.java:392-397`); the port's
-    /// `DocIdSet::iterator` cannot return `null`, so the set that would
-    /// answer `null` is flagged here instead, and [`CacheAndCount::iterator_or_null`]
-    /// answers `None` for exactly those values.
-    null_iterator: bool,
 }
 
 impl Debug for CacheAndCount {
@@ -89,18 +80,6 @@ impl CacheAndCount {
             cache,
             count,
             is_empty_marker: false,
-            null_iterator: false,
-        }
-    }
-
-    /// Wraps an empty `RoaringDocIdSet`, whose `iterator()` is `null` in
-    /// Java (`RoaringDocIdSet.java:392-397`).
-    fn with_null_iterator(cache: Arc<dyn DocIdSet + Send + Sync>) -> Self {
-        Self {
-            cache,
-            count: 0,
-            is_empty_marker: false,
-            null_iterator: true,
         }
     }
 
@@ -114,35 +93,20 @@ impl CacheAndCount {
             cache: Arc::new(crate::search::doc_id_set::EmptyDocIdSet),
             count: 0,
             is_empty_marker: true,
-            null_iterator: false,
         });
         EMPTY.clone()
     }
 
-    /// Returns an iterator over the cached doc IDs.
+    /// Returns an iterator over the cached doc IDs, `None` where the cached
+    /// set returns `null`.
     ///
     /// Equivalent to `CacheAndCount.iterator()`.
     ///
     /// # Errors
     ///
     /// Propagates any I/O error raised by the underlying set.
-    pub fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
+    pub fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
         self.cache.iterator()
-    }
-
-    /// Returns an iterator over the cached doc IDs, or `None` where Java's
-    /// `CacheAndCount.iterator()` returns `null`.
-    ///
-    /// Equivalent to `CacheAndCount.iterator()` with its `null` answer.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any I/O error raised by the underlying set.
-    pub fn iterator_or_null(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
-        if self.null_iterator {
-            return Ok(None);
-        }
-        self.cache.iterator().map(Some)
     }
 
     /// Returns the number of cached doc IDs.
@@ -171,27 +135,6 @@ impl CacheAndCount {
 impl Accountable for CacheAndCount {
     fn ram_bytes_used(&self) -> i64 {
         CACHE_AND_COUNT_BASE_RAM_BYTES_USED + self.cache.ram_bytes_used()
-    }
-}
-
-/// A `RoaringDocIdSet` seen as a [`DocIdSet`].
-///
-/// **Divergence from Lucene 10.5.0.** Java's `RoaringDocIdSet` *is* a
-/// `DocIdSet`. The port's [`RoaringDocIdSet`] lives in `util` and exposes the
-/// same two operations under different names, but does not implement the
-/// search-package trait, so this newtype supplies it.
-#[derive(Debug)]
-struct RoaringCachedDocIdSet(RoaringDocIdSet);
-
-impl Accountable for RoaringCachedDocIdSet {
-    fn ram_bytes_used(&self) -> i64 {
-        self.0.ram_bytes_used()
-    }
-}
-
-impl DocIdSet for RoaringCachedDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(self.0.iter()))
     }
 }
 
@@ -352,7 +295,7 @@ pub fn min_segment_size_predicate(min_size: i32) -> LeavesToCache {
             return false;
         }
         let (top_level_max_doc, num_leaves) = top_level_stats(context);
-        let average_total_docs = top_level_max_doc / num_leaves.max(1) as i32;
+        let average_total_docs = top_level_max_doc / num_leaves as i32;
         max_doc * 2 > average_total_docs
     })
 }
@@ -389,7 +332,7 @@ fn top_level_max_doc(context: &LeafReaderContext) -> i32 {
 
 /// The state a [`LRUQueryCache`] shares with the weights it wraps.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `CachingWrapperWeight` is an inner
+/// **Divergence from Lucene 10.6.1.** Java's `CachingWrapperWeight` is an inner
 /// class and reaches the cache through the implicit outer reference. A Rust
 /// weight has to own a handle, and [`QueryCache::do_cache`] only has `&self`,
 /// so the cache's whole state lives behind an [`Arc`] that both halves share.
@@ -862,7 +805,7 @@ pub trait LRUQueryCacheOverrides: Send + Sync + Debug {
     /// cacheKey, Weight weight, ScorerSupplier scorerSupplier,
     /// LeafReaderContext context)`; `None` is Java's `null`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java passes the leaf context, of
+    /// **Divergence from Lucene 10.6.1.** Java passes the leaf context, of
     /// which the inherited implementation reads `context.reader().maxDoc()`.
     /// The port calls this hook from the scorer supplier, which outlives the
     /// borrowed context it was built from, so the hook receives that
@@ -1527,7 +1470,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.scorer_supplier(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
 
@@ -1564,7 +1511,7 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
             return Ok(None);
         }
         // `LRUQueryCache.java:878-881`: a null iterator means no scorer.
-        let Some(disi) = cached.iterator_or_null()? else {
+        let Some(disi) = cached.iterator()? else {
             return Ok(None);
         };
         Ok(Some(Box::new(ConstantScoreScorerSupplier::from_iterator(
@@ -1608,7 +1555,11 @@ impl ConstantScoreWeightImpl for CachingWrapperWeightImpl {
         // If the lock is already busy, prefer the uncached version over
         // waiting.
         let cached = match self.state.cache.try_read() {
-            Err(_) => return self.inner.count(context),
+            Err(std::sync::TryLockError::WouldBlock) => return self.inner.count(context),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                self.state
+                    .get(&poisoned.into_inner(), &self.query, &reader_key)
+            }
             Ok(guard) => self.state.get(&guard, &self.query, &reader_key),
         };
         match cached {
@@ -1660,9 +1611,12 @@ impl ConstantScoreIteratorSupplier for PopulatingIteratorSupplier {
         let Some(cached) = cached else {
             return Ok(into_scorer_iterator(self.supplier.get(lead_cost)?));
         };
-        // `DocIdSet.iterator()` may return an empty iterator; a non-null
-        // iterator is what is wanted here, which the port's sets always give.
-        Ok(ScorerIterator::Simple(cached.iterator()?))
+        // docIdSet.iterator() is allowed to return null when empty but we want
+        // a non-null iterator here
+        Ok(ScorerIterator::Simple(match cached.iterator()? {
+            Some(disi) => disi,
+            None => Box::new(EmptyDocIdSetIterator::new()),
+        }))
     }
 
     fn cost(&self) -> i64 {
@@ -1759,15 +1713,7 @@ fn cache_into_roaring_doc_id_set(
     }
     let cache = collector.builder.build();
     let cardinality = cache.cardinality() as i32;
-    if cardinality == 0 {
-        return Ok(CacheAndCount::with_null_iterator(Arc::new(
-            RoaringCachedDocIdSet(cache),
-        )));
-    }
-    Ok(CacheAndCount::new(
-        Arc::new(RoaringCachedDocIdSet(cache)),
-        cardinality,
-    ))
+    Ok(CacheAndCount::new(Arc::new(cache), cardinality))
 }
 
 /// Turns a bulk-scoring outcome into the error type the cache reports.
@@ -1842,7 +1788,7 @@ struct RoaringCollector {
     builder: RoaringDocIdSetBuilder,
     /// The first error the builder raised.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `RoaringDocIdSet.Builder.add`
+    /// **Divergence from Lucene 10.6.1.** Java's `RoaringDocIdSet.Builder.add`
     /// returns the builder and throws nothing; this port's returns a
     /// [`Result`], and the collector contract has no channel for it, so the
     /// first failure is recorded and reported once collection ends.
@@ -2042,7 +1988,7 @@ mod null_iterator_tests {
             1000,
         )
         .unwrap();
-        assert!(empty.iterator_or_null().unwrap().is_none());
+        assert!(empty.iterator().unwrap().is_none());
         assert_eq!(empty.count(), 0);
 
         let one = cache_impl(
@@ -2053,10 +1999,7 @@ mod null_iterator_tests {
             1000,
         )
         .unwrap();
-        let mut it = one
-            .iterator_or_null()
-            .unwrap()
-            .expect("non-empty roaring set");
+        let mut it = one.iterator().unwrap().expect("non-empty roaring set");
         assert_eq!(it.next_doc().unwrap(), 7);
 
         // cost * 100 >= maxDoc: a BitDocIdSet, whose iterator is never null.
@@ -2068,7 +2011,7 @@ mod null_iterator_tests {
             1000,
         )
         .unwrap();
-        assert!(dense.iterator_or_null().unwrap().is_some());
+        assert!(dense.iterator().unwrap().is_some());
     }
 }
 

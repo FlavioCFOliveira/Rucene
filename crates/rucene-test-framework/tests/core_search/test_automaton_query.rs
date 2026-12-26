@@ -1,5 +1,7 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/search/TestAutomatonQuery.java`.
 
+use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
@@ -16,21 +18,27 @@ use rucene::search::multi_term_query::{
     constant_score_blended_rewrite, constant_score_boolean_rewrite, constant_score_rewrite,
     scoring_boolean_rewrite,
 };
+use rucene::search::prefix_query::PrefixQuery;
 use rucene::search::regexp_query::RegexpQuery;
 use rucene::search::wildcard_query::WildcardQuery;
 use rucene::search::{AutomatonQuery, Query};
 use rucene::util::automaton::operations::DEFAULT_DETERMINIZE_WORK_LIMIT;
-use rucene::util::automaton::{Automata, Automaton, Operations};
-use rucene::util::BytesRef;
+use rucene::util::automaton::{Automata, Automaton, CompiledAutomaton, Operations, RegExp};
+use rucene::util::{Accountable, BytesRef, RamUsageEstimator};
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::util::automaton::automaton_test_util::AutomatonTestUtil;
 use rucene_test_framework::util::lucene_test_case::{TestDirectory, TEST_NIGHTLY};
+use rucene_test_framework::util::ram_usage_tester::{
+    aligned_shallow_instance_size, JavaNode, ModelBuilder, NodeChild, NodeShape, RamUsageTester,
+};
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::{
     field_mut, fixture_class, ftest, set_up, tear_down, CountDownLatch,
 };
-use crate::core_support::{assert_equals, det, random, verbose};
+use crate::core_support::{
+    assert_equals, assert_equals_delta, assert_equals_msg, det, random, verbose,
+};
 
 const FN: &str = "field";
 
@@ -62,6 +70,14 @@ pub fn class_def() -> Arc<Class> {
             ftest("testEmptyOptimization", test_empty_optimization),
             ftest("testHashCodeWithThreads", test_hash_code_with_threads),
             ftest("testBiggishAutomaton", test_biggish_automaton),
+            ftest(
+                "testRamBytesUsedDoesNotDoubleCountSharedDeterministicAutomaton",
+                test_ram_bytes_used_does_not_double_count_shared_deterministic_automaton,
+            ),
+            ftest(
+                "testRamBytesUsedIsBinaryFalseCountsOuterAutomaton",
+                test_ram_bytes_used_is_binary_false_counts_outer_automaton,
+            ),
         ],
     )
 }
@@ -350,5 +366,98 @@ fn test_biggish_automaton(_f: &mut AutomatonFixture) -> Result<()> {
         Term::from_text("foo", "bar"),
         Automata::make_string_union(terms.iter().cloned())?,
     )?;
+    Ok(())
+}
+
+const REF: i64 = RamUsageEstimator::NUM_BYTES_OBJECT_REF;
+
+/// `AutomatonQuery`'s instance fields: `Query.CLASS_NAME_HASH`,
+/// `MultiTermQuery.field` and `rewriteMethod`, and its own `automaton`,
+/// `compiled`, `term`, `automatonIsBinary` and `ramBytesUsed`.
+const AUTOMATON_QUERY_FIELDS: [i64; 8] = [4, REF, REF, REF, REF, REF, 1, 8];
+
+/// The Java object graph of an `AutomatonQuery` over `term`.
+fn automaton_query_model(
+    query: &AutomatonQuery,
+    term: &Term,
+    compiled: impl Deref<Target = CompiledAutomaton>,
+) -> Rc<JavaNode> {
+    let mut b = ModelBuilder::new();
+    // The rewrite method is an anonymous class without fields.
+    let rewrite_method = JavaNode::new(
+        "org.apache.lucene.search.MultiTermQuery$RewriteMethod",
+        NodeShape::Object {
+            aligned_shallow_size: aligned_shallow_instance_size(&[]),
+            fields: Vec::new(),
+        },
+    );
+    let fields = vec![
+        ("field", NodeChild::Node(b.string(term.field()))),
+        ("rewriteMethod", NodeChild::Node(rewrite_method)),
+        (
+            "automaton",
+            NodeChild::Node(b.automaton(query.get_automaton())),
+        ),
+        ("compiled", NodeChild::Node(b.compiled_automaton(&compiled))),
+        ("term", NodeChild::Node(b.term(term))),
+    ];
+    JavaNode::new(
+        "org.apache.lucene.search.AutomatonQuery",
+        NodeShape::Object {
+            aligned_shallow_size: aligned_shallow_instance_size(&AUTOMATON_QUERY_FIELDS),
+            fields,
+        },
+    )
+}
+
+/// Same shape as `PrefixQuery`: an already-deterministic binary automaton
+/// passed with `isBinary=true`, which `CompiledAutomaton` keeps a reference
+/// to.
+fn test_ram_bytes_used_does_not_double_count_shared_deterministic_automaton(
+    _f: &mut AutomatonFixture,
+) -> Result<()> {
+    let prefix = Arc::new(PrefixQuery::to_automaton(&BytesRef::from_char_sequence(
+        "prefix",
+    )));
+    let term = new_term("prefix");
+    let q = AutomatonQuery::with_binary(term.clone(), Arc::clone(&prefix), true)?;
+    let shares = q.get_compiled().shares_automaton(&prefix);
+    Assert::assert_true(shares);
+    let compiled_bytes = q.get_compiled().ram_bytes_used();
+    // assertRamBytesExcludesSharedAutomaton(q, prefix)
+    let expected = aligned_shallow_instance_size(&AUTOMATON_QUERY_FIELDS)
+        + term.ram_bytes_used()
+        + compiled_bytes;
+    assert_equals_msg(
+        Some(&format!(
+            "shared Automaton must not be counted twice (would over-report by {} bytes)",
+            prefix.ram_bytes_used()
+        )),
+        &expected,
+        &q.ram_bytes_used(),
+    );
+    Ok(())
+}
+
+/// `isBinary=false`: `CompiledAutomaton` converts to UTF-8 internally, so the
+/// outer automaton and the compiled one are distinct, and both are counted.
+fn test_ram_bytes_used_is_binary_false_counts_outer_automaton(
+    _f: &mut AutomatonFixture,
+) -> Result<()> {
+    let a = Arc::new(det(Operations::determinize(
+        &RegExp::new("abc.*")?.to_automaton()?,
+        DEFAULT_DETERMINIZE_WORK_LIMIT,
+    )));
+    let term = new_term("regex");
+    let q = AutomatonQuery::new(term.clone(), Arc::clone(&a))?;
+    let shares = q.get_compiled().shares_automaton(&a);
+    Assert::assert_false(shares);
+    let reported = q.ram_bytes_used();
+    Assert::assert_true_msg(
+        "outer automaton must still contribute on the isBinary=false path",
+        reported >= a.ram_bytes_used(),
+    );
+    let actual = RamUsageTester::ram_used(&*automaton_query_model(&q, &term, q.get_compiled()));
+    assert_equals_delta(actual as f64, reported as f64, actual as f64 * 0.10);
     Ok(())
 }

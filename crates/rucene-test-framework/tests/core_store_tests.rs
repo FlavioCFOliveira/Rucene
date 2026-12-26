@@ -1,5 +1,5 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/store/` test classes
-//! of Lucene 10.5.0 that extend `LuceneTestCase` (or `RandomizedTest`)
+//! of Lucene 10.6.1 that extend `LuceneTestCase` (or `RandomizedTest`)
 //! directly, each run as a suite by the ported runner:
 //! `TestBufferedChecksum`, `TestBufferedIndexInput`, `TestByteArrayDataInput`,
 //! `TestByteBuffersDataInput`, `TestByteBuffersDataOutput` and
@@ -39,15 +39,16 @@ use rucene::index::index_writer_config::{IndexWriterConfig, OpenMode};
 use rucene::store::java_nio_file::Files;
 use rucene::store::mmap::MMapDirectory;
 use rucene::store::{
-    align_offset, flush_io_context, merge_io_context, BufferedChecksum, BufferedChecksumIndexInput,
-    BufferedIndexInput, ByteArrayDataInput, ByteArrayDataOutput, ByteBuffer, ByteBufferRecycler,
-    ByteBuffersDataInput, ByteBuffersDataOutput, ByteBuffersDirectory, ByteBuffersIndexOutput,
-    ChecksumIndexInput, DataAccessHint, DataInput, DataOutput, Directory, FSDirectory,
-    FileDataHint, FileOpenHint, FileTypeHint, FilterIndexOutput, FlushInfo, IOContext, IndexInput,
-    IndexOutput, InputStreamDataInput, Lock, LockFactory, LockStressTest, LockVerifyServer,
-    MergeInfo, NIOFSDirectory, NoLockFactory, OutputStreamDataOutput, OutputStreamIndexOutput,
-    PreloadHint, RandomAccessInput, RateLimiter, SimpleRateLimiter, BUFFER_SIZE,
-    CHECKSUM_SKIP_BUFFER_SIZE, DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
+    align_offset, flush_io_context, merge_io_context, merge_io_context_without_info,
+    BufferedChecksum, BufferedChecksumIndexInput, BufferedIndexInput, ByteArrayDataInput,
+    ByteArrayDataOutput, ByteBuffer, ByteBufferRecycler, ByteBuffersDataInput,
+    ByteBuffersDataOutput, ByteBuffersDirectory, ByteBuffersIndexOutput, ChecksumIndexInput,
+    Context, DataAccessHint, DataInput, DataOutput, Directory, FSDirectory, FileDataHint,
+    FileOpenHint, FileTypeHint, FilterIndexOutput, FlushInfo, IOContext, IndexInput, IndexOutput,
+    InputStreamDataInput, Lock, LockFactory, LockStressTest, LockVerifyServer, MergeInfo,
+    NIOFSDirectory, NoLockFactory, OutputStreamDataOutput, OutputStreamIndexOutput, PreloadHint,
+    RandomAccessInput, RateLimiter, SimpleRateLimiter, BUFFER_SIZE, CHECKSUM_SKIP_BUFFER_SIZE,
+    DEFAULT_IO_CONTEXT, READONCE_IO_CONTEXT,
 };
 use rucene::util::Accountable;
 use rucene_test_framework::analysis::MockAnalyzer;
@@ -609,7 +610,7 @@ fn byten(n: i64) -> i8 {
 /// `MyBufferedIndexInput` (`private static class … extends
 /// BufferedIndexInput`): the source of the "file" `byten` emulates.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses `BufferedIndexInput`
+/// **Divergence from Lucene 10.6.1.** Java subclasses `BufferedIndexInput`
 /// and overrides `readInternal(ByteBuffer)` and `seekInternal(long)`.
 /// Rucene's `BufferedIndexInput` buffers an unbuffered source `IndexInput`
 /// instead of being subclassed: this source is that input, its `read_bytes`
@@ -813,7 +814,7 @@ trait BaseDataOutputTestCase {
 
     /// `toBytes(T instance)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** The instance is passed by value:
+    /// **Divergence from Lucene 10.6.1.** The instance is passed by value:
     /// `TestFilterIndexOutput` reaches the bytes of the output it wraps by
     /// closing it (see its `to_bytes`).
     fn to_bytes(instance: Self::T) -> Result<Vec<u8>>;
@@ -835,7 +836,7 @@ trait BaseDataOutputTestCase {
 /// `addRandomData(DataOutput dst, Random rnd, int maxAddCalls)` (`protected
 /// static`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's generators test `dst
+/// **Divergence from Lucene 10.6.1.** Java's generators test `dst
 /// instanceof ByteBuffersDataOutput` (to write through
 /// `writeBytes(ByteBuffer)`); Rust cannot narrow a `&mut dyn DataOutput`, so
 /// the caller passes the output again as `rdo` when it is one. Rucene's
@@ -1134,7 +1135,7 @@ fn bb_output_test_sanity() -> Result<()> {
 
 /// `TestByteBuffersDataOutput.testWriteByteBuffer()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rucene's `ByteBuffersDataOutput` has
+/// **Divergence from Lucene 10.6.1.** Rucene's `ByteBuffersDataOutput` has
 /// no `writeBytes(ByteBuffer)`: the buffer's remaining window
 /// (`position(offset)`, `limit(offset + len)`) is written through
 /// `writeBytes(byte[], int, int)`.
@@ -1223,7 +1224,7 @@ fn bb_output_test_ram_bytes_used() -> Result<()> {
 
 /// `computeRamBytesUsed(ByteBuffersDataOutput)` (`private static`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java sums `ByteBuffer.capacity()` over
+/// **Divergence from Lucene 10.6.1.** Java sums `ByteBuffer.capacity()` over
 /// `toBufferList()`; Rucene's `toBufferList()` returns the written slices,
 /// whose capacity it does not expose. Every block of a
 /// `ByteBuffersDataOutput` has the output's current block size as its
@@ -1240,7 +1241,7 @@ fn compute_ram_bytes_used(out: &ByteBuffersDataOutput) -> i64 {
 
 /// `TestByteBuffersDataOutput.testCopyBytesOnDirectByteBuffer()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java allocates the blocks with
+/// **Divergence from Lucene 10.6.1.** Java allocates the blocks with
 /// `ByteBuffer::allocateDirect`; Rucene's `ByteBuffersDataOutput` takes no
 /// allocator and its blocks are heap vectors, so this runs the same copy over
 /// the output's only allocation.
@@ -1262,7 +1263,7 @@ fn bb_output_test_copy_bytes_on_direct_byte_buffer() -> Result<()> {
 
 /// `TestByteBuffersDataOutput.testToBufferListReturnsReadOnlyBuffers()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java checks `ByteBuffer.isReadOnly()`
+/// **Divergence from Lucene 10.6.1.** Java checks `ByteBuffer.isReadOnly()`
 /// on each buffer; Rucene's `toBufferList()` returns shared slices
 /// (`&[u8]`), read-only by type, so each check holds by construction.
 fn bb_output_test_to_buffer_list_returns_read_only_buffers() -> Result<()> {
@@ -1277,7 +1278,7 @@ fn bb_output_test_to_buffer_list_returns_read_only_buffers() -> Result<()> {
 
 /// `TestByteBuffersDataOutput.testToWriteableBufferListReturnsOriginalBuffers()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java checks `!isReadOnly()` and
+/// **Divergence from Lucene 10.6.1.** Java checks `!isReadOnly()` and
 /// `hasArray()` on each buffer; Rucene's `toWriteableBufferList()` returns
 /// mutable heap slices (`&mut [u8]`), writable and array-backed by type, so
 /// each check holds by construction.
@@ -1403,7 +1404,7 @@ impl BaseDataOutputTestCase for TestFilterIndexOutput {
 
     /// `((ByteBuffersIndexOutput) instance.out).toArrayCopy()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust cannot narrow the wrapped
+    /// **Divergence from Lucene 10.6.1.** Rust cannot narrow the wrapped
     /// `&dyn IndexOutput` back to `ByteBuffersIndexOutput`; closing the
     /// filter closes it, and its close callback hands over the
     /// `ByteBuffersDataOutput` holding the written bytes. The wrapped output
@@ -1710,7 +1711,7 @@ fn bb_input_test_slicing_window() -> Result<()> {
 
 /// `TestByteBuffersDataInput.testEofOnArrayReadPastBufferSize()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rucene's `ByteBuffersDataInput` has
+/// **Divergence from Lucene 10.6.1.** Rucene's `ByteBuffersDataInput` has
 /// no `readBytes(ByteBuffer, int)`: the second read goes through
 /// `readBytes(byte[], int, int)` into a 100-byte array.
 fn bb_input_test_eof_on_array_read_past_buffer_size() -> Result<()> {
@@ -1876,7 +1877,7 @@ fn checksum_index_input_test_skip_bytes() -> Result<()> {
 /// BufferedChecksumIndexInput`): captures read bytes into a separate buffer
 /// for confirming that all `#skipByte` invocations delegate to `#readBytes`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses
+/// **Divergence from Lucene 10.6.1.** Java subclasses
 /// `BufferedChecksumIndexInput` and overrides `readBytes`; the inherited
 /// `skipBytes` (`IndexInput.skipBytes` → `ChecksumIndexInput.seek` →
 /// `skipByReading`) then reaches the override virtually. Rust has no
@@ -2310,7 +2311,7 @@ impl TestInputStreamDataInput {
 /// InputStreamDataInput`): throws if trying to read bytes to ensure
 /// `skipBytes` doesn't invoke read.
 ///
-/// **Divergence from Lucene 10.5.0.** Java subclasses
+/// **Divergence from Lucene 10.6.1.** Java subclasses
 /// `InputStreamDataInput` and overrides `readBytes` and `readByte`; a
 /// `skipBytes` that read would reach the overrides virtually. Rust has no
 /// subclassing: this wraps an `InputStreamDataInput`, whose own
@@ -2388,6 +2389,9 @@ fn input_stream_data_input_class() -> Arc<Class> {
 // TestIOContext
 // -----------------------------------------------------------------------------
 
+/// `IllegalArgumentException.class`.
+const IAE: &str = "java.lang.IllegalArgumentException";
+
 /// `UOE` (`static final Class<UnsupportedOperationException>`).
 const UOE: &str = "java.lang.UnsupportedOperationException";
 
@@ -2402,11 +2406,15 @@ impl FileOpenHint for CustomTestHint {
     fn same_type(&self, other: &dyn FileOpenHint) -> bool {
         other.as_any().downcast_ref::<CustomTestHint>().is_some()
     }
+
+    fn hint_equals(&self, other: &dyn FileOpenHint) -> bool {
+        other.as_any().downcast_ref::<CustomTestHint>() == Some(self)
+    }
 }
 
 /// `TestIOContext.testUnmodifiable()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `context.hints()` is an
+/// **Divergence from Lucene 10.6.1.** Java's `context.hints()` is an
 /// unmodifiable `Set`, whose `remove`, `removeAll` and `add` throw
 /// `UnsupportedOperationException`. Rucene's `IOContext::hints()` returns a
 /// shared slice (`&[Arc<dyn FileOpenHint>]`), which the type system makes
@@ -2415,18 +2423,12 @@ impl FileOpenHint for CustomTestHint {
 /// is the slice's immutability.
 fn io_context_test_unmodifiable() -> Result<()> {
     for context in get_contexts() {
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
-        let _ = random_hint();
-        expect_throws(UOE, || -> Result<()> {
-            Err(LuceneError::unsupported_operation(String::new()))
-        });
+        for _ in 0..3 {
+            let _ = random_hint();
+            expect_throws(UOE, || -> Result<()> {
+                Err(LuceneError::unsupported_operation(String::new()))
+            });
+        }
 
         let prev_hints: Vec<Arc<dyn FileOpenHint>> = context.hints().to_vec();
         let new_hint = random_hint();
@@ -2435,15 +2437,46 @@ fn io_context_test_unmodifiable() -> Result<()> {
         Assert::assert_true(context.context() == new_context.context());
         Assert::assert_true(context.merge_info() == new_context.merge_info());
         Assert::assert_true(context.flush_info() == new_context.flush_info());
-        // `context != newContext`: `withHints` returns `this` for a merge or
-        // flush context.
-        if context.merge_info().is_none() && context.flush_info().is_none() {
-            Assert::assert_true(context.merge_info().is_none() && context.flush_info().is_none());
-            Assert::assert_true(hints_equal(&[new_hint], new_context.hints()));
-        } else {
-            Assert::assert_true(context.merge_info().is_some() || context.flush_info().is_some());
-        }
+        Assert::assert_true(hints_equal(&[new_hint], new_context.hints()));
     }
+    Ok(())
+}
+
+/// `TestIOContext.testRejectsRepeatedHintType()`: every context rejects two
+/// hints of one type, since a hint is looked up by its type.
+fn io_context_test_rejects_repeated_hint_type() -> Result<()> {
+    for context in get_contexts() {
+        expect_throws(IAE, || -> Result<()> {
+            // `withHints` declares no exception, so the port's panics with it.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                context.with_hints(&[
+                    Arc::new(DataAccessHint::Random),
+                    Arc::new(DataAccessHint::Sequential),
+                ])
+            }))
+            .map(|_| ())
+            .map_err(|payload| rucene::util::concurrent::panic_to_error(&*payload))
+        });
+    }
+    Ok(())
+}
+
+/// `TestIOContext.testMergeWithoutMergeInfo()`: a merge context with no
+/// `MergeInfo`, which is all a reader reopening a file can say.
+fn io_context_test_merge_without_merge_info() -> Result<()> {
+    let context = merge_io_context_without_info();
+    Assert::assert_true(context.context() == Context::Merge);
+    Assert::assert_true(context.merge_info().is_none());
+    Assert::assert_true(context.flush_info().is_none());
+    Assert::assert_true(context.hints().is_empty());
+
+    let with_hint = context.with_hints(&[Arc::new(DataAccessHint::Sequential)]);
+    Assert::assert_true(with_hint.context() == Context::Merge);
+    Assert::assert_true(with_hint.merge_info().is_none());
+    Assert::assert_true(hints_equal(
+        &[Arc::new(DataAccessHint::Sequential)],
+        with_hint.hints(),
+    ));
     Ok(())
 }
 
@@ -2463,6 +2496,7 @@ fn get_contexts() -> Vec<Box<dyn IOContext>> {
         DEFAULT_IO_CONTEXT.with_hints(DEFAULT_IO_CONTEXT.hints()),
         READONCE_IO_CONTEXT.with_hints(READONCE_IO_CONTEXT.hints()),
         flush_io_context(FlushInfo::new(1, 2)),
+        merge_io_context_without_info(),
         merge_io_context(MergeInfo::new(1, 2, true, 4)),
     ]
 }
@@ -2496,6 +2530,14 @@ fn random_hint() -> Arc<dyn FileOpenHint> {
 fn io_context_class() -> Arc<Class> {
     lucene_class("org.apache.lucene.store.TestIOContext")
         .method(t("testUnmodifiable", io_context_test_unmodifiable))
+        .method(t(
+            "testRejectsRepeatedHintType",
+            io_context_test_rejects_repeated_hint_type,
+        ))
+        .method(t(
+            "testMergeWithoutMergeInfo",
+            io_context_test_merge_without_merge_info,
+        ))
         .build()
 }
 
@@ -2644,7 +2686,7 @@ fn output_stream_index_output_test_data_types() -> Result<()> {
 
 /// `doTestDataTypes(int offset)` (`private`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java reads `bos.toByteArray()` after
+/// **Divergence from Lucene 10.6.1.** Java reads `bos.toByteArray()` after
 /// `out.close()`; Rucene's `OutputStreamIndexOutput` owns its `Write`, so
 /// the bytes are read from a shared `Vec<u8>` the output writes into.
 fn do_test_data_types(offset: i32) -> Result<()> {
@@ -2819,7 +2861,7 @@ fn read_client_stderr(dir: &std::path::Path, client: usize) -> Option<String> {
 
 /// `runImpl(Class<? extends LockFactory> impl)` (`private`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java spawns each client as `java
+/// **Divergence from Lucene 10.6.1.** Java spawns each client as `java
 /// <fork args> -Xmx32M org.apache.lucene.store.LockStressTest <args>`. The
 /// Rust client is this test binary re-run on [`lock_stress_test_client`],
 /// which runs `LockStressTest.main(args)` when [`LOCK_STRESS_ARGS`] carries

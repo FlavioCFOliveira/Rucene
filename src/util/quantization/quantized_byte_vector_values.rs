@@ -4,7 +4,8 @@
 use crate::codecs::state::SegmentWriteState;
 use crate::error::{LuceneError, Result};
 use crate::index::field_infos::FieldInfo;
-use crate::index::vector_values::DocIndexIterator;
+use crate::index::vector_values::{DocIndexIterator, KnnVectorValues};
+use crate::index::VectorEncoding;
 use crate::search::VectorScorer;
 use crate::store::IndexInput;
 use crate::util::hnsw::scorer::BorrowedBits;
@@ -18,7 +19,7 @@ use crate::util::Bits;
 /// How many bits each quantized component occupies, and how they are packed.
 ///
 /// Equivalent to `QuantizedByteVectorValues.ScalarEncoding`
-/// (`QuantizedByteVectorValues.java:35-185` in Lucene 10.5.0), with all five
+/// (`QuantizedByteVectorValues.java:35-185` in Lucene 10.6.1), with all five
 /// constants and their wire numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarEncoding {
@@ -257,7 +258,7 @@ impl ScalarEncoding {
 ///
 /// This trait carried a `get_scalar_quantizer` returning a [`ScalarQuantizer`]
 /// until rmp task #173, documented as "equivalent to
-/// `QuantizedByteVectorValues.getScalarQuantizer()`". Lucene 10.5.0 declares no
+/// `QuantizedByteVectorValues.getScalarQuantizer()`". Lucene 10.6.1 declares no
 /// such method on this class: `getScalarQuantizer()` belongs to
 /// `LegacyQuantizedByteVectorValues`
 /// (`LegacyQuantizedByteVectorValues.java:29-31`), where the port already has
@@ -285,7 +286,7 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     /// `LegacyQuantizedByteVectorValues` inherit through `ByteVectorValues`:
     /// `dimension() * VectorEncoding.BYTE.byteSize`, one byte per dimension.
     /// `OffHeapScalarQuantizedVectorValues` overrides it with the packed
-    /// length (`OffHeapScalarQuantizedVectorValues.java:176-178`).
+    /// length (`OffHeapScalarQuantizedVectorValues.java:177-179`).
     fn vector_byte_length(&self) -> i32 {
         self.dimension()
     }
@@ -294,7 +295,7 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     ///
     /// Equivalent to `KnnVectorValues.ordToDoc(int)`, which
     /// `QuantizedByteVectorValues` and `LegacyQuantizedByteVectorValues`
-    /// inherit through `ByteVectorValues` (`KnnVectorValues.java:58-60`): the
+    /// inherit through `ByteVectorValues` (`KnnVectorValues.java:48-50`): the
     /// default is the identity, which is right for a dense field, and a values
     /// type that reads a sparse field overrides it with the stored mapping, as
     /// the sparse `OffHeapScalarQuantizedVectorValues` does
@@ -312,8 +313,8 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     /// (`OffHeapScalarQuantizedVectorValues.java:308, 404, 481`). The view
     /// borrows only `accept_docs`, never `self`.
     ///
-    /// **Divergence from Lucene 10.5.0.** As for
-    /// [`KnnVectorValues::get_accept_ords`](crate::index::KnnVectorValues::get_accept_ords):
+    /// **Divergence from Lucene 10.6.1.** As for
+    /// [`KnnVectorValues::get_accept_ords`]:
     /// the default returns `accept_docs` unchanged, Java's answer whenever
     /// `ord_to_doc` is the identity, and an implementation whose `ord_to_doc`
     /// is not the identity overrides it.
@@ -360,7 +361,7 @@ pub trait QuantizedByteVectorValues: Send + Sync {
     /// Equivalent to `KnnVectorValues.prefetch(int[], int)`
     /// (`KnnVectorValues.java:58`), which `QuantizedByteVectorValues` and
     /// `LegacyQuantizedByteVectorValues` inherit through `ByteVectorValues`. The
-    /// default is Java's empty body; no quantized class in Lucene 10.5.0
+    /// default is Java's empty body; no quantized class in Lucene 10.6.1
     /// overrides it.
     ///
     /// # Errors
@@ -469,7 +470,7 @@ impl BaseQuantizedByteVectorValues {
     /// concrete values type that *can* score a float query against its
     /// quantized bytes may override it — `Lucene104ScalarQuantizedVectorsReader`
     /// is the caller that relies on such an override
-    /// (`Lucene104ScalarQuantizedVectorsReader.java:662`).
+    /// (`Lucene104ScalarQuantizedVectorsReader.java:752`).
     ///
     /// [`QuantizedByteVectorValues::scorer`] is the overridable form; this is
     /// the base behaviour it falls back to.
@@ -555,7 +556,7 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
     /// Returns the corrective offset stored for `ord`.
     ///
     /// Equivalent to `LegacyQuantizedByteVectorValues.getScoreCorrectionConstant(int)`
-    /// (`LegacyQuantizedByteVectorValues.java:33`). Lucene 10.5.0 declares it on
+    /// (`LegacyQuantizedByteVectorValues.java:33`). Lucene 10.6.1 declares it on
     /// the legacy class only; `QuantizedByteVectorValues`
     /// (`QuantizedByteVectorValues.java:205-234`) has corrective terms
     /// instead (rmp #230).
@@ -569,7 +570,7 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
     /// [`FloatVectorValues::copy_float`](crate::index::FloatVectorValues::copy_float)
     /// exists beside `KnnVectorValues.copy()`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's body is `return this`
+    /// **Divergence from Lucene 10.6.1.** Java's body is `return this`
     /// (`LegacyQuantizedByteVectorValues.java:35-38`), so a subclass that needs
     /// no second reader inherits a working `copy()`. A Rust `&self` cannot hand
     /// out a second owning handle to itself, so this method has no default and
@@ -593,12 +594,147 @@ pub trait LegacyQuantizedByteVectorValues: QuantizedByteVectorValues {
 
     /// Returns the input the vectors are read from, so a caller can seek in it.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has only `getSlice()`: seeking
+    /// **Divergence from Lucene 10.6.1.** Java has only `getSlice()`: seeking
     /// mutates the `IndexInput` through the reference it returns. Rust needs an
     /// explicit `&mut` to do the same, so the mutable accessor is separate.
     fn get_slice_mut(&mut self) -> Option<&mut dyn IndexInput> {
         None
     }
+}
+
+/// Legacy scalar-quantized vectors as the [`KnnVectorValues`] they are in
+/// Java, where `LegacyQuantizedByteVectorValues` extends
+/// `BaseQuantizedByteVectorValues extends QuantizedByteVectorValues extends
+/// ByteVectorValues extends KnnVectorValues`.
+///
+/// Every `KnnVectorValues` method forwards to the legacy values; the encoding
+/// is `BYTE`, as `ByteVectorValues.getEncoding()` returns. A scorer that
+/// answers `values()` with the values it reads keeps them in this type and
+/// reaches the legacy accessors through [`Deref`](std::ops::Deref).
+pub(crate) struct LegacyKnnVectorValues {
+    inner: Box<dyn LegacyQuantizedByteVectorValues>,
+}
+
+impl LegacyKnnVectorValues {
+    /// Sees `inner` as `KnnVectorValues`.
+    pub(crate) fn new(inner: Box<dyn LegacyQuantizedByteVectorValues>) -> Self {
+        Self { inner }
+    }
+}
+
+impl std::ops::Deref for LegacyKnnVectorValues {
+    type Target = dyn LegacyQuantizedByteVectorValues;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.inner
+    }
+}
+
+impl std::ops::DerefMut for LegacyKnnVectorValues {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.inner
+    }
+}
+
+impl KnnVectorValues for LegacyKnnVectorValues {
+    fn dimension(&self) -> i32 {
+        self.inner.dimension()
+    }
+
+    fn size(&self) -> i32 {
+        self.inner.size()
+    }
+
+    fn ord_to_doc(&self, ord: i32) -> i32 {
+        self.inner.ord_to_doc(ord)
+    }
+
+    fn get_accept_ords<'a>(&self, accept_docs: Option<&'a dyn Bits>) -> Option<Box<dyn Bits + 'a>> {
+        self.inner.get_accept_ords(accept_docs)
+    }
+
+    fn prefetch(&self, ords_to_prefetch: Option<&[i32]>, num_ords: i32) -> Result<()> {
+        self.inner.prefetch(ords_to_prefetch, num_ords)
+    }
+
+    /// `LegacyQuantizedByteVectorValues.copy()`.
+    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
+        Ok(Box::new(Self::new(self.inner.copy_legacy()?)))
+    }
+
+    fn vector_byte_length(&self) -> i32 {
+        self.inner.vector_byte_length()
+    }
+
+    fn encoding(&self) -> VectorEncoding {
+        VectorEncoding::BYTE
+    }
+
+    fn iterator(&self) -> Result<Box<dyn DocIndexIterator>> {
+        self.inner.iterator()
+    }
+}
+
+/// A `LegacyQuantizedByteVectorValues` of two three-component vectors, for the
+/// unit tests of the scorers over legacy quantized vectors.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TwoLegacyVectors {
+    quantizer: ScalarQuantizer,
+    vectors: [[u8; 3]; 2],
+}
+
+#[cfg(test)]
+impl TwoLegacyVectors {
+    /// The two vectors, compressed to `bits` bits a component.
+    pub(crate) fn boxed(bits: u8) -> Box<dyn LegacyQuantizedByteVectorValues> {
+        Box::new(Self {
+            quantizer: ScalarQuantizer::new(-1.0, 1.0, bits).unwrap(),
+            vectors: [[1, 2, 3], [4, 5, 6]],
+        })
+    }
+}
+
+#[cfg(test)]
+impl QuantizedByteVectorValues for TwoLegacyVectors {
+    fn vector_value(&mut self, ord: i32) -> Result<&[u8]> {
+        Ok(&self.vectors[ord as usize])
+    }
+
+    fn size(&self) -> i32 {
+        2
+    }
+
+    fn dimension(&self) -> i32 {
+        3
+    }
+}
+
+#[cfg(test)]
+impl LegacyQuantizedByteVectorValues for TwoLegacyVectors {
+    fn scalar_quantizer(&self) -> &ScalarQuantizer {
+        &self.quantizer
+    }
+
+    fn get_score_correction_constant(&mut self, _ord: i32) -> Result<f32> {
+        Ok(0.0)
+    }
+
+    fn copy_legacy(&self) -> Result<Box<dyn LegacyQuantizedByteVectorValues>> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+/// Asserts that `scorer.values()` is the object `expected`, as Java's `==`
+/// compares the reference `AbstractRandomVectorScorer` keeps.
+#[cfg(test)]
+pub(crate) fn assert_values_is(
+    scorer: &dyn crate::util::hnsw::HasKnnVectorValues,
+    expected: &dyn KnnVectorValues,
+) {
+    let values = scorer.values().expect("the scorer has values");
+    assert!(std::ptr::addr_eq(values, expected));
+    assert_eq!(values.encoding(), VectorEncoding::BYTE);
 }
 
 #[cfg(test)]

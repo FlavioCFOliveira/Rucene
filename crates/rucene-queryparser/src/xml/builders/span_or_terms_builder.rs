@@ -29,8 +29,8 @@ use rucene_queries::spans::span_or_query::SpanOrQuery;
 use rucene_queries::spans::span_query::SpanQuery;
 use rucene_queries::spans::span_term_query::SpanTermQuery;
 
-use super::close_after;
 use crate::xml::parser_exception::ParserException;
+use rucene::util::IOUtils;
 
 use super::span_builder_base::SpanBuilderBase;
 use super::span_query_builder::SpanQueryBuilder;
@@ -83,25 +83,27 @@ impl SpanQueryBuilder for SpanOrTermsBuilder {
                 .ok_or_else(rucene::error::LuceneError::null_pointer)?
                 .token_stream_from_str(&field_name, &value)?;
             let mut ts = ts.borrow_mut();
-            let body = (|| -> Result<Arc<dyn SpanQuery>> {
-                ts.attribute_source_mut()
-                    .add_attribute_interface::<dyn TermToBytesRefAttribute>()?;
-                let mut clauses_list: Vec<Arc<dyn SpanQuery>> = Vec::new();
-                ts.reset()?;
-                while ts.increment_token()? {
-                    let bytes = ts
-                        .attribute_source()
-                        .get_attribute_interface::<dyn TermToBytesRefAttribute>()
-                        .expect("INVARIANT: TermToBytesRefAttribute was added above")
-                        .get_bytes_ref();
-                    let stq = SpanTermQuery::new(Term::new(field_name.clone(), bytes));
-                    clauses_list.push(Arc::new(stq));
-                }
-                ts.end()?;
-                Ok(Arc::new(SpanOrQuery::new(clauses_list)?))
-            })();
-            let closed = ts.close();
-            close_after(body, closed)
+            IOUtils::try_with_resource(
+                &mut *ts,
+                |ts| {
+                    ts.attribute_source_mut()
+                        .add_attribute_interface::<dyn TermToBytesRefAttribute>()?;
+                    let mut clauses_list: Vec<Arc<dyn SpanQuery>> = Vec::new();
+                    ts.reset()?;
+                    while ts.increment_token()? {
+                        let bytes = ts
+                            .attribute_source()
+                            .get_attribute_interface::<dyn TermToBytesRefAttribute>()
+                            .expect("INVARIANT: TermToBytesRefAttribute was added above")
+                            .get_bytes_ref();
+                        let stq = SpanTermQuery::new(Term::new(field_name.clone(), bytes));
+                        clauses_list.push(Arc::new(stq));
+                    }
+                    ts.end()?;
+                    Ok(Arc::new(SpanOrQuery::new(clauses_list)?) as Arc<dyn SpanQuery>)
+                },
+                |ts| ts.close(),
+            )
         })();
         result.map_err(|ioe| {
             if ioe.is_io_exception() {

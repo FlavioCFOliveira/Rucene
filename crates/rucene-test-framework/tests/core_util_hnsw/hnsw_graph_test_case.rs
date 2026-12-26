@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use randomizedtesting::jdk::exception::Throwable;
+use randomizedtesting::jdk::random::Random;
 use randomizedtesting::jdk::reflect::{Class, Constructor, Method};
 use randomizedtesting::junit::Before;
 use randomizedtesting::RandomizedTest;
@@ -275,6 +276,10 @@ pub fn methods<C: HnswCase>() -> Vec<Method> {
             "testHnswGraphBuilderInvalid",
             test_hnsw_graph_builder_invalid::<C>,
         ),
+        ti::<C>(
+            "testAbortCheckSetAtMostOnce",
+            test_abort_check_set_at_most_once::<C>,
+        ),
         ti::<C>("testRamUsageEstimate", test_ram_usage_estimate::<C>),
         ti::<C>("testDiversity", test_diversity::<C>),
         ti::<C>("testDiversityFallback", test_diversity_fallback::<C>),
@@ -318,7 +323,7 @@ fn closing<T>(body: Result<T>, close: Result<()>) -> Result<T> {
 }
 
 /// `Integer.toString(i)` as an indexed term.
-fn id_term(i: i32) -> Term {
+pub fn id_term(i: i32) -> Term {
     Term::new("id", BytesRef::new(i.to_string().into_bytes()))
 }
 
@@ -334,7 +339,7 @@ fn create(
 }
 
 /// `TestUtil.alwaysKnnVectorsFormat(format)` as an `IndexWriterConfig` codec.
-fn hnsw_config(format: Lucene99HnswVectorsFormat) -> Result<IndexWriterConfig> {
+pub fn hnsw_config(format: Lucene99HnswVectorsFormat) -> Result<IndexWriterConfig> {
     let iwc = IndexWriterConfig::new();
     iwc.set_codec(TestUtil::always_knn_vectors_format(Arc::new(format)))?;
     Ok(iwc)
@@ -429,7 +434,7 @@ fn test_random_read_write_and_merge<C: HnswCase>(this: &mut Fixture<C>) -> Resul
 }
 
 /// The vectors reader of a leaf, `((CodecReader) ctx.reader()).getVectorReader()`.
-fn vector_reader(leaf: Arc<dyn LeafReader>) -> Result<Option<Arc<dyn KnnVectorsReader>>> {
+pub fn vector_reader(leaf: Arc<dyn LeafReader>) -> Result<Option<Arc<dyn KnnVectorsReader>>> {
     let codec_reader = leaf.as_codec_reader().unwrap_or_else(|| {
         Throwable::new("java.lang.ClassCastException", "not a CodecReader").throw()
     });
@@ -1344,6 +1349,19 @@ fn test_hnsw_graph_builder_invalid<C: HnswCase>(this: &mut Fixture<C>) -> Result
     Ok(())
 }
 
+/// Java also passes `null`, which `setAbortCheck` rejects with a
+/// `NullPointerException`; [`AbortCheck`](rucene::util::hnsw::builder::AbortCheck)
+/// cannot be `null`.
+fn test_abort_check_set_at_most_once<C: HnswCase>(this: &mut Fixture<C>) -> Result<()> {
+    let scorer_supplier = this.build_scorer_supplier(&C::mock_values(C::vector_values(1, 1)))?;
+    let mut builder = create(&*scorer_supplier, 10, 10, 0)?;
+    builder.set_abort_check(Arc::new(|| Ok(())))?;
+    expect_throws("java.lang.IllegalStateException", || {
+        builder.set_abort_check(Arc::new(|| Ok(())))
+    });
+    Ok(())
+}
+
 fn test_ram_usage_estimate<C: HnswCase>(this: &mut Fixture<C>) -> Result<()> {
     let size = LuceneTestCase::at_least(2000);
     let dim = RandomizedTest::random_int_between(100, 1024);
@@ -1589,7 +1607,7 @@ pub fn submit<T: Send + 'static>(
 }
 
 /// `Executors.newFixedThreadPool(n, new NamedThreadFactory(prefix))`.
-fn new_fixed_thread_pool(n: i32, prefix: &str) -> ThreadPoolExecutor {
+pub fn new_fixed_thread_pool(n: i32, prefix: &str) -> ThreadPoolExecutor {
     ThreadPoolExecutor::new(n, n, Duration::ZERO, NamedThreadFactory::new(prefix))
 }
 
@@ -1805,9 +1823,18 @@ fn assert_vectors_equal<C: HnswCase>(u: &C::Values, v: &C::Values) -> Result<()>
 
 /// `createRandomFloatVectors(size, dimension, random)`.
 pub fn create_random_float_vectors(size: i32, dimension: i32) -> Vec<Option<Vec<f32>>> {
+    create_random_float_vectors_with(size, dimension, &*random())
+}
+
+/// `createRandomFloatVectors(size, dimension, random)` over a given `random`.
+pub fn create_random_float_vectors_with(
+    size: i32,
+    dimension: i32,
+    random: &dyn Random,
+) -> Vec<Option<Vec<f32>>> {
     let mut vectors = Vec::with_capacity(size as usize);
     for _ in 0..size {
-        vectors.push(Some(random_vector(dimension)));
+        vectors.push(Some(random_vector_with(random, dimension)));
     }
     vectors
 }
@@ -1840,7 +1867,11 @@ fn create_random_accept_ords(start_index: i32, length: i32) -> FixedBitSet {
 
 /// `randomVector(random, dim)` (static), on `random()`.
 pub fn random_vector(dim: i32) -> Vec<f32> {
-    let random = random();
+    random_vector_with(&*random(), dim)
+}
+
+/// `randomVector(random, dim)` (static).
+fn random_vector_with(random: &dyn Random, dim: i32) -> Vec<f32> {
     let mut vec = vec![0f32; dim as usize];
     for i in 0..dim as usize {
         vec[i] = random.next_float();

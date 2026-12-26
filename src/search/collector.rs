@@ -44,7 +44,7 @@ pub trait Collector {
     /// and casts Java code makes on a `Collector` (`TestCollectorManager`
     /// casts to `MultiCollector` and to its own collector class).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -56,7 +56,7 @@ pub trait Collector {
     ///
     /// Equivalent to `Collector.getLeafCollector(LeafReaderContext)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's leaf collector is usually an
+    /// **Divergence from Lucene 10.6.1.** Java's leaf collector is usually an
     /// inner class holding a live reference to its parent collector, which
     /// outlives the call. Here it borrows the parent for as long as it lives,
     /// which is what Rust requires to express the same object graph and is
@@ -116,7 +116,7 @@ impl<T: Collector + ?Sized> Collector for Box<T> {
 /// hand out: Java's `DocIdSetIterator` reference.
 ///
 /// Java returns the comparator's own iterator object, the same one on every
-/// call (`TopFieldCollector.java:142-144`). A comparator's iterator is a shared
+/// call (`TopFieldCollector.java:146-148`). A comparator's iterator is a shared
 /// handle here ([`UpdateableDocIdSetIterator`]), so another handle onto it
 /// costs one reference-count increment; any other iterator is owned. Either
 /// way the value is a [`DocIdSetIterator`] that delegates every call to the
@@ -199,6 +199,10 @@ impl DocIdSetIterator for CompetitiveIterator {
         self.inner_mut().into_bit_set(up_to, bit_set, offset)
     }
 
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner_mut().into_array(up_to, docs)
+    }
+
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.inner_mut().doc_id_run_end()
     }
@@ -209,6 +213,10 @@ impl DocIdSetIterator for CompetitiveIterator {
 
     fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         self.inner_mut().disi_as_any_mut()
+    }
+
+    fn disi_into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        self.into_boxed().disi_into_any()
     }
 }
 
@@ -325,7 +333,7 @@ pub trait LeafCollector {
     /// are exactly Java's: one `collect(doc)` per accepted document, in
     /// order, with the scorer positioned on it.
     ///
-    /// **Internal deviation from Lucene 10.5.0 (user decision P1, sprint 21).**
+    /// **Internal deviation from Lucene 10.6.1 (user decision P1, sprint 21).**
     /// Java's loop sits in `BooleanScorer`; its call to `collect` is
     /// monomorphic and the JIT inlines it. In Rust that call is a dynamic
     /// call per document. This default method is compiled once per collector
@@ -335,7 +343,7 @@ pub trait LeafCollector {
     ///
     /// When the scorer is a [`TermScorer`](crate::search::TermScorer), the
     /// loop also hoists the iterator as Java's `it = w.iterator`
-    /// (`BooleanScorer.java:281`): `TermScorer::iterator` is then a static,
+    /// (`BooleanScorer.java:279`): `TermScorer::iterator` is then a static,
     /// inlined call, and `nextDoc` on the core's block postings is static too
     /// (`TermScorer::next_doc_in_window`), as Java's JIT inlines both. The
     /// scorer handed to `collect` is the same `TermScorer` either way.
@@ -389,7 +397,7 @@ pub trait LeafCollector {
     /// competitive iterator". Collectors should delegate this method to their
     /// comparators when those provide skipping over non-competitive docs.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a live view onto the
+    /// **Divergence from Lucene 10.6.1.** Java returns a live view onto the
     /// collector's own state, which the caller then advances while also calling
     /// back into the collector. Rust cannot hand out that alias, so the
     /// iterator is returned by value; a collector whose competitive iterator
@@ -524,8 +532,13 @@ pub trait SimpleCollectorImpl: LeafCollector {
     ///
     /// # Errors
     ///
-    /// Propagates any I/O error raised while preparing for the leaf.
-    fn do_set_next_reader(&mut self, _context: &LeafReaderContext) -> Result<()> {
+    /// Returns
+    /// [`CollectionError::CollectionTerminated`](crate::search::CollectionError::CollectionTerminated)
+    /// when this collector does not need the documents of the leaf — Java
+    /// throws `CollectionTerminatedException`, and the searcher goes on with
+    /// the next leaf — and propagates any I/O error raised while preparing for
+    /// the leaf.
+    fn do_set_next_reader(&mut self, _context: &LeafReaderContext) -> CollectionResult<()> {
         Ok(())
     }
 
@@ -684,7 +697,7 @@ mod tests {
 
     /// The comparator's handle is handed out as is: the collector's view and
     /// the comparator's are one iterator, as Java's single object is
-    /// (`TopFieldCollector.java:142-144`), and an update the comparator makes
+    /// (`TopFieldCollector.java:146-148`), and an update the comparator makes
     /// is seen through it.
     #[test]
     fn an_updateable_competitive_iterator_is_the_comparators_own() {

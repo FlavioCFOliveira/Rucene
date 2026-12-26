@@ -634,7 +634,7 @@ static QUERY_A: LazyLock<Vec<f32>> = LazyLock::new(|| normalize(&[1.0, 0.0, 0.0]
 fn knn_field(name: &str, v: &[f32]) -> Result<Box<KnnFloatVectorField>> {
     Ok(Box::new(KnnFloatVectorField::new(
         name.to_string(),
-        &normalize(v),
+        normalize(v),
         VectorSimilarityFunction::COSINE,
     )?))
 }

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use rucene::error::{LuceneError, Result};
 use rucene::store::{DataOutput, Directory, IndexOutput, DEFAULT_IO_CONTEXT};
 
-use super::mock_directory_wrapper::{try_with_resources, try_with_resources_outcome};
+use super::mock_directory_wrapper::try_with_resources_outcome;
 
 /// Port of `org.apache.lucene.tests.store.CorruptingIndexOutput` (`extends
 /// FilterIndexOutput`): once closed, flips bit 0 of byte `byte_to_corrupt`
@@ -92,11 +92,14 @@ impl CorruptingIndexOutput {
         let mut tmp_out = self
             .dir
             .create_temp_output("tmp", "tmp", &*DEFAULT_IO_CONTEXT)?;
-        let mut r#in = match self.dir.open_input(&name, &*DEFAULT_IO_CONTEXT) {
-            Ok(r#in) => r#in,
-            Err(e) => {
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.dir.open_input(&name, &*DEFAULT_IO_CONTEXT)
+        }));
+        let mut r#in = match opened {
+            Ok(Ok(r#in)) => r#in,
+            failed => {
                 let closed = tmp_out.close();
-                return try_with_resources(Err(e), [closed]);
+                return try_with_resources_outcome(failed.map(|e| e.map(drop)), [closed]);
             }
         };
         let new_temp_name = tmp_out.name().to_string();
@@ -133,7 +136,7 @@ impl CorruptingIndexOutput {
 
 impl DataOutput for CorruptingIndexOutput {
     /// `IndexOutput.toString()`: the resource description
-    /// (`IndexOutput.java:83-86`).
+    /// (`IndexOutput.java:73-75`).
     fn to_java_string(&self) -> String {
         self.resource_description().to_string()
     }

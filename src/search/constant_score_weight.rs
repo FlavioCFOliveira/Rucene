@@ -14,52 +14,7 @@ use crate::search::scorer_supplier::ScorerSupplier;
 use crate::search::segment_cacheable::SegmentCacheable;
 use crate::search::similarities::Explanation;
 use crate::search::weight::Weight;
-
-/// Renders an `f32` the way `java.lang.Float.toString(float)` does.
-///
-/// `ConstantScoreWeight.explain` builds its description by string
-/// concatenation, so the exact text depends on Java's float rendering: Rust
-/// prints `2` where Java prints `2.0`, and `0.0000000001` where Java prints
-/// `1.0E-10`. The same rendering exists in
-/// `crate::search::similarities::java_fmt`, but that module is private to the
-/// similarities package and cannot be reached from here without changing it.
-///
-/// It is `pub(crate)` because `BoostQuery.toString` and
-/// `DisjunctionMaxQuery.toString` concatenate a float the same way, and their
-/// modules cannot reach the similarities package either.
-pub(crate) fn java_float_to_string(value: f32) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let magnitude = f64::from(value.abs());
-    let rendered = if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) {
-        format!("{value:E}")
-    } else {
-        format!("{value}")
-    };
-    // Java always keeps a fraction digit: `800` becomes `800.0`, and the
-    // mantissa of `1E-10` becomes `1.0E-10`.
-    match rendered.find('E') {
-        Some(exponent) => {
-            let (mantissa, exponent) = rendered.split_at(exponent);
-            if mantissa.contains('.') {
-                rendered
-            } else {
-                format!("{mantissa}.0{exponent}")
-            }
-        }
-        None => {
-            if rendered.contains('.') {
-                rendered
-            } else {
-                format!("{rendered}.0")
-            }
-        }
-    }
-}
+use crate::util::java_fmt::float_to_string;
 
 /// The part a [`ConstantScoreWeight`] is built from.
 ///
@@ -234,7 +189,7 @@ impl<I: ConstantScoreWeightImpl> Weight for ConstantScoreWeight<I> {
             let suffix = if self.score == 1.0 {
                 String::new()
             } else {
-                format!("^{}", java_float_to_string(self.score))
+                format!("^{}", float_to_string(self.score))
             };
             Ok(Explanation::matched(
                 self.score,
@@ -246,6 +201,32 @@ impl<I: ConstantScoreWeightImpl> Weight for ConstantScoreWeight<I> {
                 format!("{query_string} doesn't match id {doc}"),
                 Vec::new(),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::index::Term;
+    use crate::search::{BoostQuery, Query, TermQuery};
+
+    /// The queries that concatenate a float render it as
+    /// `Float.toString(float)`, also at `Float.MIN_VALUE` and for a subnormal
+    /// value, where the shortest digits alone give `1.0E-45`. The boost texts
+    /// were printed by Lucene 10.6.1.
+    #[test]
+    fn query_strings_render_floats_as_java_does() {
+        for (value, text) in [
+            (f32::from_bits(1), "1.4E-45"),
+            (1.0E-40, "1.0E-40"),
+            (1.1, "1.1"),
+            (1.0E10, "1.0E10"),
+        ] {
+            let term: Arc<dyn Query> = Arc::new(TermQuery::new(Term::from_text("f", "t")));
+            let boosted = BoostQuery::new(term, value).unwrap();
+            assert_eq!(boosted.to_query_string(""), format!("(f:t)^{text}"));
         }
     }
 }

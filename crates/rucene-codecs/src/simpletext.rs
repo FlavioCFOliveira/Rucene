@@ -21,7 +21,7 @@
 //! Every file the codec writes is human-readable text; each one ends with
 //! the checksum line `SimpleTextUtil.writeChecksum` writes.
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`SimpleTextCodec`] | `SimpleTextCodec` |
 //! | [`SimpleTextPostingsFormat`] | `SimpleTextPostingsFormat` |
@@ -62,7 +62,7 @@
 //! `new RuntimeException(ioe)` of the doc-values value functions — are
 //! [`LuceneErrorKind::Unchecked`](rucene::error::LuceneErrorKind::Unchecked), with
 //! Java's class, message and cause; `crates/rucene-codecs/tests/simpletext_oracle.rs`
-//! compares them with what Lucene 10.5.0 throws. Where a Java `assert` decides
+//! compares them with what Lucene 10.6.1 throws. Where a Java `assert` decides
 //! the outcome, debug builds behave as a JVM with `-ea` and release builds as
 //! one without.
 //!
@@ -89,6 +89,8 @@ pub mod points_format;
 pub mod points_reader;
 pub mod points_writer;
 pub mod postings_format;
+#[cfg(test)]
+mod reader_close_tests;
 pub mod segment_info_format;
 pub(crate) mod skip_reader;
 pub(crate) mod skip_writer;

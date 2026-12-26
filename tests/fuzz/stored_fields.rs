@@ -152,7 +152,7 @@ fn visit_all(directory: &Arc<dyn Directory>, info: &SegmentInfo, docs: i32) {
 /// against is an abort.
 fn visit_all_unguarded(directory: &Arc<dyn Directory>, info: &SegmentInfo, docs: i32) {
     let reader = match codec().stored_fields_format().fields_reader(
-        directory.as_ref(),
+        directory,
         info,
         &field_infos(),
         &*DEFAULT_IO_CONTEXT,
@@ -376,12 +376,7 @@ fn a_valid_segment_still_reads_after_all_that() {
 
     let reader = codec()
         .stored_fields_format()
-        .fields_reader(
-            directory.as_ref(),
-            &info,
-            &field_infos(),
-            &*DEFAULT_IO_CONTEXT,
-        )
+        .fields_reader(&directory, &info, &field_infos(), &*DEFAULT_IO_CONTEXT)
         .expect("fields reader");
     reader.check_integrity().expect("integrity");
     for doc in 0..DOCS {

@@ -4,7 +4,7 @@
 //! `PriorityQueue<LeafAndDocID>` of `MultiSorter.sort` prefers the lower reader
 //! index, then the lower document id (`MultiSorter.java:87-104`).
 //! `MultiSorterTieFixture` (`tests/fixtures/java-codec-harness`, run with
-//! `java -cp lucene-core-10.5.0.jar MultiSorterTieFixture.java`) sorts three
+//! `java -cp lucene-core-10.6.1.jar MultiSorterTieFixture.java`) sorts three
 //! readers whose keys tie across readers — `[1, 2]`, `[1, 2]` and `[2]` — and
 //! prints every document's merged number; Rucene must produce the same.
 
@@ -45,13 +45,7 @@ fn reader(values: &[i64]) -> Arc<dyn LeafReader> {
 }
 
 fn java_doc_maps() -> String {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          MultiSorterTieFixture.java",

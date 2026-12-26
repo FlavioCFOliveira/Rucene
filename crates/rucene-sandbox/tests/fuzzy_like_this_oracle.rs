@@ -23,7 +23,7 @@
 //! terms at all and an invalid `minSimilarity`, over a seeded index Rucene
 //! writes (`OracleIndex::standard`: three segments, deleted documents).
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`
 //! (`null`, printed as `null`), class tree, rewritten query and its class
 //! tree, count, hits with bit-exact `float` scores and `explain` of every
 //! document, or the same exception class and message.
@@ -327,7 +327,7 @@ fn fuzzy_like_this_query_parity() {
         "the dump has {hits} hits, too few to prove parity"
     );
     if let Err(diff) = compare(&java, &rust) {
-        panic!("FuzzyLikeThisQuery parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("FuzzyLikeThisQuery parity with Lucene 10.6.1 fails:\n{diff}");
     }
     // negative control: a changed hit must make the comparison fail
     let tampered = rust.replacen("\nhit\t", "\nhit\t-", 1);

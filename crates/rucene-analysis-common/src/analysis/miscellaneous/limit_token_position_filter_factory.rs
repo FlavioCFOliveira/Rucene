@@ -17,7 +17,6 @@
 //! Factory for `LimitTokenPositionFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.LimitTokenPositionFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::limit_token_position_filter::new_limit_token_position_filter_consuming;
 use crate::spi::check_unknown_parameters;
@@ -57,7 +57,7 @@ impl LimitTokenPositionFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, what a missing or unparsable `maxTokenPosition` raises, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let max_token_position =
             AbstractAnalysisFactory::require_int(args, Self::MAX_TOKEN_POSITION_KEY)?;
@@ -100,7 +100,7 @@ impl LimitTokenPositionFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

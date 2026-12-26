@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.FilterExpressionParser`
-//! (randomizedtesting 2.8.1, `FilterExpressionParser.java`): the test group
+//! (randomizedtesting 2.9.2, `FilterExpressionParser.java`): the test group
 //! filter expressions of `tests.filter`.
 
 use crate::jdk::exception::Throwable;

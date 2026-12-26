@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::index::{BinaryDocValues, DocValues, LeafReaderContext};
 use crate::search::leaf_field_comparator::LeafFieldComparator;
 use crate::search::scorable::Scorable;
-use crate::util::BytesRef;
+use crate::util::{BytesRef, BytesRefBuilder};
 
 /// Reproduces `java.lang.Float.compare(float, float)`.
 ///
@@ -93,7 +93,7 @@ pub(crate) fn java_long_compare(a: i64, b: i64) -> i32 {
 
 /// A value a [`FieldComparator`] stores in one of its slots.
 ///
-/// **Divergence from Lucene 10.5.0.** Java parameterises the comparator as
+/// **Divergence from Lucene 10.6.1.** Java parameterises the comparator as
 /// `FieldComparator<T>` and stores the values it produces in the `Object[]` of
 /// [`FieldDoc::fields`](crate::search::FieldDoc). Rust has no common supertype
 /// for the boxed primitives Lucene uses there, so the union of the value types
@@ -101,7 +101,7 @@ pub(crate) fn java_long_compare(a: i64, b: i64) -> i32 {
 /// [`RelevanceComparator`] and
 /// [`FloatComparator`](crate::search::comparators::FloatComparator), `Int` for
 /// [`DocComparator`](crate::search::comparators::DocComparator) and
-/// [`IntComparator`](crate::search::comparators::IntComparator), `Long` and
+/// [`IntComparator`], `Long` and
 /// `Double` for their comparators, and `Bytes`/`Null` for the term
 /// comparators, whose `BytesRef` value is `null` when the document has none.
 #[derive(Debug, Clone)]
@@ -286,7 +286,7 @@ pub trait FieldComparator: Debug + Send {
     /// Returns this comparator as [`Any`], so that a caller can recover its
     /// concrete type.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java reaches the concrete type
+    /// **Divergence from Lucene 10.6.1.** Java reaches the concrete type
     /// through `getClass()`, which
     /// [`TopFieldCollector`](crate::search::TopFieldCollector) uses to detect a
     /// [`RelevanceComparator`]. Rust needs the escape hatch to be declared;
@@ -324,7 +324,7 @@ pub trait FieldComparator: Debug + Send {
     /// Runs `body` with this comparator's [`compare`](Self::compare), which
     /// it may call any number of times before returning.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** It lets the hit queue
+    /// **This has no counterpart in Lucene 10.6.1.** It lets the hit queue
     /// sift with one acquisition of a comparator's slot state per heap
     /// operation instead of one per `compare` call: Java's
     /// `FieldValueHitQueue.lessThan` reads the slots in place
@@ -465,6 +465,12 @@ pub trait SlotComparator: Debug + Send + Sync + 'static {
     fn set_hits_threshold_reached(&mut self, _leaf: &mut Self::Leaf) -> Result<()> {
         Ok(())
     }
+
+    /// Equivalent to `LeafFieldComparator.disableSkipping()`, a no-op by
+    /// default: turns skipping off for the segment of `leaf` only, where
+    /// [`disable_skipping`](Self::disable_skipping) turns it off for every
+    /// leaf created afterwards.
+    fn disable_leaf_skipping(&mut self, _leaf: &mut Self::Leaf) {}
 }
 
 /// Borrows a comparator's shared state for one call. A panic during the
@@ -649,12 +655,16 @@ impl<C: SlotComparator> LeafFieldComparator for SharedLeafComparator<C> {
     fn set_hits_threshold_reached(&mut self) -> Result<()> {
         lock_slots(&self.shared).set_hits_threshold_reached(&mut self.leaf)
     }
+
+    fn disable_skipping(&mut self) {
+        lock_slots(&self.shared).disable_leaf_skipping(&mut self.leaf);
+    }
 }
 
 /// Whether `comparator` is a [`RelevanceComparator`].
 ///
 /// Equivalent to Java's `firstComparator instanceof RelevanceComparator`
-/// (`TopFieldCollector.java:323`).
+/// (`TopFieldCollector.java:342`).
 pub fn is_relevance_comparator(comparator: &dyn FieldComparator) -> bool {
     comparator
         .as_any()
@@ -767,20 +777,19 @@ impl SlotComparator for RelevanceComparator {
 /// [`TermOrdValComparator`](crate::search::comparators::TermOrdValComparator)
 /// for the ordinal-based alternative.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps a parallel array of
-/// `BytesRefBuilder` scratch buffers so that `copy` can reuse a slot's byte
-/// array. This crate's [`BytesRef`] owns its bytes, so a slot simply holds the
-/// copied value and the scratch array disappears; the stored values are
-/// identical.
-///
-/// Java also exposes `getBinaryDocValues(LeafReaderContext, String)` as a
-/// `protected` hook for subclasses. Rust has no implementation inheritance, so
-/// the lookup is inlined; a caller needing different values implements
-/// [`FieldComparator`] directly.
+/// Java's `protected getBinaryDocValues(LeafReaderContext, String)`, which a
+/// subclass overrides, is
+/// [`set_binary_doc_values_source`](Self::set_binary_doc_values_source).
 pub struct TermValComparator {
-    values: Vec<Option<BytesRef>>,
+    /// Whether `values[slot]` is non-`null` in Java; its bytes are then those
+    /// of the slot's buffer in [`Self::temp_brs`], which is what
+    /// `values[slot] = tempBRs[slot].get()` makes it reference.
+    present: Vec<bool>,
+    /// The reusable buffer of each slot, Java's `tempBRs`.
+    temp_brs: Vec<BytesRefBuilder>,
     field: String,
-    bottom: Option<BytesRef>,
+    /// The slot whose buffer `bottom` references, or `None` when it is `null`.
+    bottom: Option<usize>,
     top_value: Option<BytesRef>,
     missing_sort_cmp: i32,
     binary_doc_values_source: Option<BinaryDocValuesSource>,
@@ -811,7 +820,10 @@ impl TermValComparator {
     /// Equivalent to `new TermValComparator(int, String, boolean)`.
     pub fn new(num_hits: usize, field: impl Into<String>, sort_missing_last: bool) -> Self {
         Self {
-            values: vec![None; num_hits],
+            present: vec![false; num_hits],
+            temp_brs: std::iter::repeat_with(BytesRefBuilder::new)
+                .take(num_hits)
+                .collect(),
             field: field.into(),
             bottom: None,
             top_value: None,
@@ -827,6 +839,12 @@ impl TermValComparator {
     /// [`BinaryDocValuesSource`].
     pub fn set_binary_doc_values_source(&mut self, source: BinaryDocValuesSource) {
         self.binary_doc_values_source = Some(source);
+    }
+
+    /// The value of `slot`, Java's `values[slot]`.
+    fn slot_value(&self, slot: i32) -> Option<&BytesRef> {
+        let slot = slot as usize;
+        self.present[slot].then(|| self.temp_brs[slot].get_ref())
     }
 
     /// Equivalent to the private `TermValComparator.getValueForDoc(int)`,
@@ -863,10 +881,7 @@ impl SlotComparator for TermValComparator {
     type Leaf = Box<dyn BinaryDocValues>;
 
     fn compare(&self, slot1: i32, slot2: i32) -> i32 {
-        self.compare_bytes(
-            self.values[slot1 as usize].as_ref(),
-            self.values[slot2 as usize].as_ref(),
-        )
+        self.compare_bytes(self.slot_value(slot1), self.slot_value(slot2))
     }
 
     fn set_top_value(&mut self, value: SortValue) {
@@ -876,10 +891,9 @@ impl SlotComparator for TermValComparator {
     }
 
     fn value(&self, slot: i32) -> SortValue {
-        match &self.values[slot as usize] {
-            None => SortValue::Null,
-            Some(value) => SortValue::Bytes(value.clone()),
-        }
+        self.slot_value(slot).map_or(SortValue::Null, |value| {
+            SortValue::Bytes(BytesRef::deep_copy_of(value))
+        })
     }
 
     fn compare_values(&self, first: &SortValue, second: &SortValue) -> i32 {
@@ -896,7 +910,8 @@ impl SlotComparator for TermValComparator {
     }
 
     fn set_bottom(&mut self, _leaf: &mut Self::Leaf, slot: i32) -> Result<()> {
-        self.bottom = self.values[slot as usize].clone();
+        let slot = slot as usize;
+        self.bottom = self.present[slot].then_some(slot);
         Ok(())
     }
 
@@ -907,7 +922,8 @@ impl SlotComparator for TermValComparator {
         _scorer: &mut dyn Scorable,
     ) -> Result<i32> {
         let comparable_bytes = Self::get_value_for_doc(leaf.as_mut(), doc)?;
-        Ok(self.compare_bytes(self.bottom.as_ref(), comparable_bytes.as_ref()))
+        let bottom = self.bottom.map(|slot| self.temp_brs[slot].get_ref());
+        Ok(self.compare_bytes(bottom, comparable_bytes.as_ref()))
     }
 
     fn compare_top(
@@ -928,7 +944,11 @@ impl SlotComparator for TermValComparator {
         _scorer: &mut dyn Scorable,
     ) -> Result<()> {
         let comparable_bytes = Self::get_value_for_doc(leaf.as_mut(), doc)?;
-        self.values[slot as usize] = comparable_bytes.as_ref().map(BytesRef::deep_copy_of);
+        let slot = slot as usize;
+        self.present[slot] = comparable_bytes.is_some();
+        if let Some(comparable_bytes) = &comparable_bytes {
+            self.temp_brs[slot].copy_ref(comparable_bytes);
+        }
         Ok(())
     }
 

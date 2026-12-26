@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of `QueryParserTestBase.java` of Lucene 10.5.0
+//! Port of `QueryParserTestBase.java` of Lucene 10.6.1
 //! `lucene/queryparser/src/test/org/apache/lucene/queryparser/util/`: the
 //! abstract base class of the classic `TestQueryParser` (rmp #484) and of
 //! the flexible `TestStandardQP` (rmp #491).
@@ -538,6 +538,18 @@ pub trait QueryParserTestBase: Default + Send + 'static {
     /// `if (qp instanceof QueryParser) ((QueryParser) qp).setSplitOnWhitespace(true)`
     /// (`testAutoGeneratePhraseQueriesOn`).
     fn set_split_on_whitespace_if_classic(&mut self, qp: &mut Self::Config) -> Result<()>;
+
+    /// `multiTermGroup(String)`: how the subclass's parser prints a run of
+    /// adjacent terms next to another clause.
+    fn multi_term_group(&self, str: &str) -> String {
+        str.to_string()
+    }
+
+    /// `multiTermGroupDAO(String)`: [`Self::multi_term_group`] under the
+    /// default operator AND.
+    fn multi_term_group_dao(&self, str: &str) -> String {
+        str.to_string()
+    }
 
     /// `getQuery(String)`: `getQuery(query, (Analyzer) null)`.
     fn get_query(&mut self, query: &str) -> Result<Arc<dyn Query>> {
@@ -1217,12 +1229,18 @@ fn test_range<T: QueryParserTestBase>(t: &mut T) -> Result<()> {
     assert_query_equals(t, "{ a TO z }^2.0", None, "({a TO z})^2.0")?;
     assert_query_equals(t, "[ a TO z] OR bar", None, "[a TO z] bar")?;
     assert_query_equals(t, "[ a TO z] AND bar", None, "+[a TO z] +bar")?;
-    assert_query_equals(t, "( bar blar { a TO z}) ", None, "bar blar {a TO z}")?;
+    let group = t.multi_term_group("bar blar");
+    assert_query_equals(
+        t,
+        "( bar blar { a TO z}) ",
+        None,
+        &format!("{group} {{a TO z}}"),
+    )?;
     assert_query_equals(
         t,
         "gack ( bar blar { a TO z}) ",
         None,
-        "gack (bar blar {a TO z})",
+        &format!("gack ({group} {{a TO z}})"),
     )?;
 
     assert_query_equals(t, "[* TO Z]", None, "[* TO z]")?;
@@ -1570,9 +1588,10 @@ fn test_tab_newline_carriage_return<T: QueryParserTestBase>(t: &mut T) -> Result
 fn test_simple_dao<T: QueryParserTestBase>(t: &mut T) -> Result<()> {
     assert_query_equals_doa(t, "term term term", None, "+term +term +term")?;
     assert_query_equals_doa(t, "term +term term", None, "+term +term +term")?;
-    assert_query_equals_doa(t, "term term +term", None, "+term +term +term")?;
+    let group = t.multi_term_group_dao("+term +term");
+    assert_query_equals_doa(t, "term term +term", None, &format!("{group} +term"))?;
     assert_query_equals_doa(t, "term +term +term", None, "+term +term +term")?;
-    assert_query_equals_doa(t, "-term term term", None, "-term +term +term")?;
+    assert_query_equals_doa(t, "-term term term", None, &format!("-term {group}"))?;
     Ok(())
 }
 

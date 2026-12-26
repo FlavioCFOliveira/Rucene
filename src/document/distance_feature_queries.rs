@@ -145,7 +145,7 @@ fn distance_from_encoded(origin_lat: f64, origin_lon: f64, encoded: i64) -> f64 
 /// Equivalent to the anonymous `NumericDocValues` that both queries'
 /// `selectValues(SortedNumericDocValues)` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java first tries
+/// **Divergence from Lucene 10.6.1.** Java first tries
 /// `DocValues.unwrapSingleton(multiDocValues)` and uses the underlying
 /// single-valued iterator when there is one. That accessor hands out a borrow
 /// in this port, which cannot be owned by the scorer, so the wrapper is always
@@ -611,13 +611,24 @@ impl Scorable for LongDistanceScorer {
             drop(tree);
             self.point_values.intersect(&mut visitor)?;
         }
-        self.iter.source = IteratorSource::Materialized(result.build()?.iterator()?);
+        self.iter.source = IteratorSource::Materialized(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        );
         self.update_skip_interval(true);
         Ok(())
     }
 }
 
 impl Scorer for LongDistanceScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.document.LongDistanceFeatureQuery$DistanceScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iter.doc
     }
@@ -1049,12 +1060,23 @@ impl Scorable for LatLonPointDistanceScorer {
             drop(tree);
             self.point_values.intersect(&mut visitor)?;
         }
-        self.iter.source = IteratorSource::Materialized(result.build()?.iterator()?);
+        self.iter.source = IteratorSource::Materialized(
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(LuceneError::null_pointer)?,
+        );
         Ok(())
     }
 }
 
 impl Scorer for LatLonPointDistanceScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.document.LatLonPointDistanceFeatureQuery$DistanceScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iter.doc
     }

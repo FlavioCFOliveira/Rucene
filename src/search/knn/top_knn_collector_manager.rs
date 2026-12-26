@@ -40,12 +40,12 @@ impl KnnCollectorManager for TopKnnCollectorManager {
         visited_limit: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         _context: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
-        Ok(Box::new(TopKnnCollector::with_strategy(
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
+        Ok(Some(Box::new(TopKnnCollector::with_strategy(
             self.k,
             visited_limit as i64,
             search_strategy.cloned(),
-        )))
+        ))))
     }
 
     fn new_optimistic_collector(

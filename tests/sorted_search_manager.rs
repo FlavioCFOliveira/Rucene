@@ -9,7 +9,7 @@
 //! `LeafFieldComparator.java`), which the port now does too.
 //!
 //! `SortedSearchFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar SortedSearchFixture.java <dir>`) writes a
+//! (`java -cp lucene-core-10.6.1.jar SortedSearchFixture.java <dir>`) writes a
 //! 12-segment index and prints the top 10 documents of
 //! `searcher.search(query, new TopFieldCollectorManager(sort, 10, null, 1000))`
 //! for string, reversed string, missing-last string, long, int, double, float,
@@ -42,15 +42,7 @@ struct JavaRun {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn java_run() -> &'static JavaRun {

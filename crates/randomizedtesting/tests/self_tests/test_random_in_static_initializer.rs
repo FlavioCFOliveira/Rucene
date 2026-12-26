@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestRandomInStaticInitializer`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): out-of-scope use of
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): out-of-scope use of
 //! the context in a static initializer.
 
 use std::sync::atomic::{AtomicBool, Ordering};

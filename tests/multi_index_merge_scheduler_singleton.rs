@@ -1,6 +1,6 @@
 //! The process-wide `CombinedMergeScheduler` singleton that
 //! `MultiIndexMergeScheduler(Directory)` shares, against Apache Lucene Core
-//! 10.5.0 (`MultiIndexMergeScheduler.java:42-47, 73-79` and
+//! 10.6.1 (`MultiIndexMergeScheduler.java:42-47, 75-83` and
 //! `CombinedMergeScheduler.acquireSingleton`/`releaseSingleton`).
 //!
 //! The singleton is process state, so this case runs in a test binary of its

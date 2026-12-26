@@ -63,7 +63,7 @@ fn as_bytes_ref_iterator(terms: &[Term]) -> Box<dyn BytesRefIterator> {
 
 /// A [`BytesRefIterator`] over the terms of a [`TermsEnum`].
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `TermsEnum` implements
+/// **Divergence from Lucene 10.6.1.** Java's `TermsEnum` implements
 /// `BytesRefIterator`, so a terms enum can be passed straight to
 /// [`from_terms_enum`]. This port's [`TermsEnum`] declares the same `next`
 /// method but does not extend [`BytesRefIterator`], so the adapter is spelled
@@ -394,7 +394,7 @@ fn less_than(a: &dyn MatchesIterator, b: &dyn MatchesIterator) -> Result<bool> {
 /// `org.apache.lucene.util.PriorityQueue` exactly, including the unused slot at
 /// index 0.
 ///
-/// **Divergence from Lucene 10.5.0.** This is a local heap rather than
+/// **Divergence from Lucene 10.6.1.** This is a local heap rather than
 /// [`crate::util::PriorityQueue`], for two reasons that are both consequences
 /// of Rust's rules rather than of a different algorithm: the queue's elements
 /// must be *mutated* through `top()` — `queue.top().next()` — which the shared

@@ -1,4 +1,4 @@
-//! Stored-fields portability tests against Apache Lucene Core 10.5.0.
+//! Stored-fields portability tests against Apache Lucene Core 10.6.1.
 //!
 //! Each test drives the Java reference harness
 //! (`tests/fixtures/java-codec-harness`, class `StoredFieldsFixture`) to write
@@ -1038,12 +1038,7 @@ fn read_segment(
     // segment attributes, so the reader side needs no mode of its own.
     let reader = ensure_codec()
         .stored_fields_format()
-        .fields_reader(
-            directory.as_ref(),
-            segment_info,
-            field_infos,
-            &*DEFAULT_IO_CONTEXT,
-        )
+        .fields_reader(&directory, segment_info, field_infos, &*DEFAULT_IO_CONTEXT)
         .expect("stored fields reader");
     reader.check_integrity().expect("integrity");
     (0..segment_info.max_doc().expect("max doc"))
@@ -1142,7 +1137,7 @@ fn assert_case_matches_lucene_in_mode(case: &str, mode: Mode) {
     );
 
     // And finally the direction that byte equality would otherwise stand in
-    // for: real Lucene 10.5.0 reading the bytes Rucene produced.
+    // for: real Lucene 10.6.1 reading the bytes Rucene produced.
     let java_read = read_with_java(
         rust_tmp.path(),
         &segment.name,
@@ -1280,22 +1275,19 @@ fn rucene_reads_the_stored_fields_of_a_compound_file_segment_written_by_lucene()
         Arc::new(FSDirectory::open(java_tmp.path()).expect("directory"));
     let infos = SegmentInfos::read_latest_commit(Arc::clone(&directory)).expect("segments file");
     let segment_info = infos.info(0).info.clone();
-    let compound = codec
-        .compound_format()
-        .get_compound_reader(&directory, &segment_info)
-        .expect("compound reader");
+    let compound: Arc<dyn Directory> = Arc::from(
+        codec
+            .compound_format()
+            .get_compound_reader(&directory, &segment_info)
+            .expect("compound reader") as Box<dyn Directory>,
+    );
     let field_infos = codec
         .field_infos_format()
         .read(compound.as_ref(), &segment_info, "", &*DEFAULT_IO_CONTEXT)
         .expect("field infos");
     let reader = codec
         .stored_fields_format()
-        .fields_reader(
-            compound.as_ref(),
-            &segment_info,
-            &field_infos,
-            &*DEFAULT_IO_CONTEXT,
-        )
+        .fields_reader(&compound, &segment_info, &field_infos, &*DEFAULT_IO_CONTEXT)
         .expect("stored fields reader");
     reader.check_integrity().expect("integrity");
 

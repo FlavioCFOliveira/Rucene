@@ -1,6 +1,6 @@
 //! `DocIdSet` implementations ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`BitDocIdSet`] | `BitDocIdSet` |
 //! | [`IntArrayDocIdSet`] | `IntArrayDocIdSet` |
@@ -46,7 +46,7 @@ fn base_ram_bytes_used() -> i64 {
 ///
 /// Port of `org.apache.lucene.util.BitDocIdSet`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds a bare reference to the bit
+/// **Divergence from Lucene 10.6.1.** Java holds a bare reference to the bit
 /// set and documents that it must not be modified afterwards; this port holds
 /// an [`Arc`], which enforces that by construction and lets
 /// [`DocIdSet::iterator`] hand out iterators without copying.
@@ -119,11 +119,11 @@ impl Accountable for BitDocIdSet {
 }
 
 impl DocIdSet for BitDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(BitSetIterator::new(
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(BitSetIterator::new(
             Arc::clone(&self.set),
             self.cost,
-        )?))
+        )?)))
     }
 
     /// The wrapped set, as `BitDocIdSet.bits()` (`BitDocIdSet.java:60-64`)
@@ -227,11 +227,11 @@ impl Accountable for IntArrayDocIdSet {
 }
 
 impl DocIdSet for IntArrayDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(IntArrayDocIdSetIterator::new(
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(IntArrayDocIdSetIterator::new(
             Arc::clone(&self.docs),
             self.length,
-        )))
+        ))))
     }
 
     fn doc_id_set_as_any(&self) -> Option<&dyn std::any::Any> {
@@ -359,7 +359,7 @@ impl Bits for NotBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.inner.try_get(index).map(|bit| !bit)
@@ -378,23 +378,34 @@ impl DocIdSet for NotDocIdSet {
         }
     }
 
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(NotDocIdSetIterator {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(NotDocIdSetIterator {
             inner: self.inner.iterator()?,
             max_doc: self.max_doc,
             next_skipped_doc: -1,
             doc: -1,
-        }))
+        })))
     }
 }
 
 /// The iterator of [`NotDocIdSet`], Lucene's anonymous
 /// `AbstractDocIdSetIterator`.
 struct NotDocIdSetIterator {
-    inner: Box<dyn DocIdSetIterator>,
+    /// The wrapped set's iterator, `None` when that set returned `null`: as
+    /// in Java, moving onto it then raises `NullPointerException`.
+    inner: Option<Box<dyn DocIdSetIterator>>,
     max_doc: i32,
     next_skipped_doc: i32,
     doc: i32,
+}
+
+impl NotDocIdSetIterator {
+    fn inner(&mut self) -> Result<&mut dyn DocIdSetIterator> {
+        match &mut self.inner {
+            Some(inner) => Ok(&mut **inner),
+            None => Err(LuceneError::null_pointer()),
+        }
+    }
 }
 
 impl DocIdSetIterator for NotDocIdSetIterator {
@@ -409,7 +420,8 @@ impl DocIdSetIterator for NotDocIdSetIterator {
     fn advance(&mut self, target: i32) -> Result<i32> {
         self.doc = target;
         if self.doc > self.next_skipped_doc {
-            self.next_skipped_doc = self.inner.advance(self.doc)?;
+            let doc = self.doc;
+            self.next_skipped_doc = self.inner()?.advance(doc)?;
         }
         loop {
             if self.doc >= self.max_doc {
@@ -421,7 +433,7 @@ impl DocIdSetIterator for NotDocIdSetIterator {
                 return Ok(self.doc);
             }
             self.doc += 1;
-            self.next_skipped_doc = self.inner.next_doc()?;
+            self.next_skipped_doc = self.inner()?.next_doc()?;
         }
     }
 
@@ -467,7 +479,7 @@ impl Buffer {
 ///
 /// Port of `org.apache.lucene.util.DocIdSetBuilder`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `grow(int)` returns a `BulkAdder`
+/// **Divergence from Lucene 10.6.1.** Java's `grow(int)` returns a `BulkAdder`
 /// object, a sealed interface with one implementation per storage mode, so that
 /// the mode is resolved once per batch instead of once per document. Rust
 /// cannot hand out such an object without borrowing the builder for the whole
@@ -621,6 +633,21 @@ impl DocIdSetBuilder {
         BulkAdder { builder: self }
     }
 
+    /// Announces how many documents are about to be added.
+    ///
+    /// Equivalent to `DocIdSetBuilder.expectMore(long)`: when the builder is
+    /// still in buffer (sparse) mode and this hint indicates that the total
+    /// number of docs will exceed the threshold above which a [`FixedBitSet`]
+    /// is preferred, it is upgraded to one right away.
+    pub fn expect_more(&mut self, expected_docs: i64) {
+        if self.bit_set.is_some() || expected_docs <= 0 {
+            return;
+        }
+        if self.total_allocated.saturating_add(expected_docs) > self.threshold {
+            self.upgrade_to_bit_set();
+        }
+    }
+
     /// Appends one document to whichever storage is currently active.
     ///
     /// This is the body of Java's two `BulkAdder.add(int)` implementations.
@@ -700,7 +727,7 @@ impl DocIdSetBuilder {
             .last_mut()
             .expect("INVARIANT: buffers is not empty here");
         // `ArrayUtil.growExact(buffer.array, buffer.array.length +
-        // additionalCapacity)` (`DocIdSetBuilder.java:275-278`, `ArrayUtil.java:319-323`):
+        // additionalCapacity)` (`DocIdSetBuilder.java:289-292`, `ArrayUtil.java:319-323`):
         // `new int[newLength]`, then `System.arraycopy` of the whole old
         // array.
         let old_len = buffer.array.len();
@@ -721,7 +748,7 @@ impl DocIdSetBuilder {
     /// Equivalent to `DocIdSetBuilder.upgradeToBitSet`.
     fn upgrade_to_bit_set(&mut self) {
         debug_assert!(self.bit_set.is_none());
-        // `new FixedBitSet(maxDoc)` (`DocIdSetBuilder.java:280-282`).
+        // `new FixedBitSet(maxDoc)` (`DocIdSetBuilder.java:294-296`).
         let mut bit_set =
             FixedBitSet::new_java(self.max_doc).unwrap_or_else(|error| panic!("{error}"));
         let mut counter: i64 = 0;

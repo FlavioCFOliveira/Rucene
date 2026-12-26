@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 
-//! The `META-INF/services` files of `lucene-analysis-common` 10.5.0: the
+//! The `META-INF/services` files of `lucene-analysis-common` 10.6.1: the
 //! module's factory registry.
 //!
-//! Java finds the module's 130 analysis factories because
+//! Java finds the module's 134 analysis factories because
 //! `lucene-analysis-common.jar` carries
 //! `META-INF/services/org.apache.lucene.analysis.{CharFilterFactory,TokenFilterFactory,TokenizerFactory}`,
 //! which `AnalysisSPILoader` reads through `java.util.ServiceLoader` from the
@@ -43,7 +43,6 @@
 //! line in the private `services` list, at the position its class has in its
 //! Java service file.
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use rucene::analysis::factories::{
@@ -83,6 +82,7 @@ use crate::analysis::commongrams::common_grams_filter_factory::CommonGramsFilter
 use crate::analysis::commongrams::common_grams_query_filter_factory::CommonGramsQueryFilterFactory;
 use crate::analysis::compound::dictionary_compound_word_token_filter_factory::DictionaryCompoundWordTokenFilterFactory;
 use crate::analysis::compound::hyphenation_compound_word_token_filter_factory::HyphenationCompoundWordTokenFilterFactory;
+use crate::analysis::core::case_folding_filter_factory::CaseFoldingFilterFactory;
 use crate::analysis::core::decimal_digit_filter_factory::DecimalDigitFilterFactory;
 use crate::analysis::core::flatten_graph_filter_factory::FlattenGraphFilterFactory;
 use crate::analysis::core::keyword_analyzer::KeywordAnalyzer;
@@ -234,6 +234,9 @@ use crate::analysis::te::telugu_analyzer::TeluguAnalyzer;
 use crate::analysis::te::telugu_normalization_filter_factory::TeluguNormalizationFilterFactory;
 use crate::analysis::te::telugu_stem_filter_factory::TeluguStemFilterFactory;
 use crate::analysis::th::thai_analyzer::ThaiAnalyzer;
+use crate::analysis::th::thai_char_filter_factory::ThaiCharFilterFactory;
+use crate::analysis::th::thai_normalization_filter_factory::ThaiNormalizationFilterFactory;
+use crate::analysis::th::thai_repeat_filter_factory::ThaiRepeatFilterFactory;
 use crate::analysis::th::thai_tokenizer_factory::ThaiTokenizerFactory;
 use crate::analysis::tr::apostrophe_filter_factory::ApostropheFilterFactory;
 use crate::analysis::tr::turkish_analyzer::TurkishAnalyzer;
@@ -302,7 +305,7 @@ fn tokenizer(class: AnalysisFactoryClass<dyn TokenizerFactory>) -> ServiceProvid
 /// The lines of the module's three service files, each file's lines in its
 /// order (`lucene/analysis/common/src/resources/META-INF/services/`): every
 /// factory of the module.
-// `SpanishMinimalStemFilterFactory` is deprecated in Lucene 10.5.0, and still listed.
+// `SpanishMinimalStemFilterFactory` is deprecated in Lucene 10.6.1, and still listed.
 #[allow(deprecated)]
 fn services() -> Vec<ServiceProvider> {
     vec![
@@ -312,6 +315,7 @@ fn services() -> Vec<ServiceProvider> {
         char_filter(CJKWidthCharFilterFactory::class()),
         char_filter(PersianCharFilterFactory::class()),
         char_filter(PatternReplaceCharFilterFactory::class()),
+        char_filter(ThaiCharFilterFactory::class()),
         // META-INF/services/org.apache.lucene.analysis.TokenFilterFactory
         token_filter(ApostropheFilterFactory::class()),
         token_filter(ArabicNormalizationFilterFactory::class()),
@@ -330,6 +334,7 @@ fn services() -> Vec<ServiceProvider> {
         token_filter(CommonGramsQueryFilterFactory::class()),
         token_filter(DictionaryCompoundWordTokenFilterFactory::class()),
         token_filter(HyphenationCompoundWordTokenFilterFactory::class()),
+        token_filter(CaseFoldingFilterFactory::class()),
         token_filter(DecimalDigitFilterFactory::class()),
         token_filter(LowerCaseFilterFactory::class()),
         token_filter(StopFilterFactory::class()),
@@ -423,6 +428,8 @@ fn services() -> Vec<ServiceProvider> {
         token_filter(FlattenGraphFilterFactory::class()),
         token_filter(TeluguNormalizationFilterFactory::class()),
         token_filter(TeluguStemFilterFactory::class()),
+        token_filter(ThaiNormalizationFilterFactory::class()),
+        token_filter(ThaiRepeatFilterFactory::class()),
         token_filter(TurkishLowerCaseFilterFactory::class()),
         token_filter(ElisionFilterFactory::class()),
         // META-INF/services/org.apache.lucene.analysis.TokenizerFactory
@@ -462,53 +469,13 @@ pub fn class_loader() -> &'static Arc<ClassLoader> {
 /// The check every factory constructor of the module ends with, `if
 /// (!args.isEmpty()) throw new IllegalArgumentException("Unknown parameters: "
 /// + args)`.
-///
-/// **Divergence from Lucene 10.5.0.** Java prints the caller's `HashMap`, in
-/// that map's iteration order. The leftovers are rendered here in the order
-/// of a `java.util.HashMap` holding them alone, filled in key order: the same
-/// order whenever the caller's map had the default capacity and no two
-/// leftover keys share a bucket (as `rucene`'s `StandardTokenizerFactory`
-/// renders them).
-pub(crate) fn check_unknown_parameters(args: &HashMap<String, String>) -> Result<()> {
+pub(crate) fn check_unknown_parameters(args: &JavaHashMap<String>) -> Result<()> {
     if args.is_empty() {
         return Ok(());
     }
     Err(LuceneError::illegal_argument(format!(
-        "Unknown parameters: {}",
-        java_map_to_string(args)
+        "Unknown parameters: {args}"
     )))
-}
-
-/// The factory's argument map as a `java.util.HashMap` holding it alone,
-/// filled in key order: the order [`check_unknown_parameters`] declares.
-fn java_hash_map(args: &HashMap<String, String>) -> JavaHashMap<String> {
-    let mut leftovers: Vec<(&String, &String)> = args.iter().collect();
-    leftovers.sort();
-    let mut map = JavaHashMap::new();
-    for (key, value) in leftovers {
-        map.insert(key.clone(), value.clone());
-    }
-    map
-}
-
-/// The `toString()` of the factory's argument map, `{key=value, ...}`, in
-/// the order [`check_unknown_parameters`] declares.
-pub(crate) fn java_map_to_string(args: &HashMap<String, String>) -> String {
-    let rendered = java_hash_map(args)
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{{{rendered}}}")
-}
-
-/// The keys of the factory's argument map in the iteration order of
-/// `args.keySet()`, as [`check_unknown_parameters`] declares it.
-pub(crate) fn java_map_keys(args: &HashMap<String, String>) -> Vec<String> {
-    java_hash_map(args)
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect()
 }
 
 /// The constructor `(boolean dedup, boolean expand, Analyzer analyzer)` a
@@ -519,7 +486,7 @@ pub type SynonymParserConstructor = fn(bool, bool, Arc<dyn Analyzer>) -> Box<dyn
 /// The `SynonymMap.Parser` classes the synonym factories' `format` names:
 /// what `ResourceLoader.findClass(cname, SynonymMap.Parser.class)` finds.
 ///
-/// **Divergence from Lucene 10.5.0.** Java loads any class of the class
+/// **Divergence from Lucene 10.6.1.** Java loads any class of the class
 /// path by name; Rust has no runtime class loading, so the classes are the
 /// entries of this table (the `rucene` stand-in for `findClass`, see
 /// `rucene::util::resource_loader`): this module's
@@ -558,7 +525,7 @@ pub fn synonym_parser_classes() -> &'static RwLock<ClassRegistry<SynonymParserCo
 /// `ResourceLoader.findClass(cname, Analyzer.class)` and
 /// `getConstructor().newInstance()` find.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// the table holds the analyzers with a public no-argument constructor of
 /// `lucene-core` (`StandardAnalyzer`) and of this module (`KeywordAnalyzer`,
 /// `SimpleAnalyzer`, `UnicodeWhitespaceAnalyzer`, `WhitespaceAnalyzer`,
@@ -768,7 +735,7 @@ pub fn analyzer_classes() -> &'static RwLock<ClassRegistry<Arc<dyn Analyzer>>> {
 /// `tokenizerFactory` names: what `ResourceLoader.findClass(cname,
 /// TokenizerFactory.class)` finds.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// the classes are those the module's class loader ([`class_loader`]) lists
 /// in its `org.apache.lucene.analysis.TokenizerFactory` service files, its
 /// parents' included, keyed by binary name.
@@ -800,7 +767,7 @@ fn new_stemmer<S: SnowballStemmer + Default + 'static>() -> Box<dyn SnowballStem
 /// `SnowballPorterFilterFactory.inform` with
 /// `ResourceLoader.newInstance(className, SnowballStemmer.class)`.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// Java loads any class of the class path by name; the table holds the 30
 /// stemmers of this module and what an application registers.
 pub fn snowball_stemmer_classes() -> &'static RwLock<ClassRegistry<SnowballStemmerConstructor>> {
@@ -937,7 +904,7 @@ pub fn snowball_stemmer_classes() -> &'static RwLock<ClassRegistry<SnowballStemm
 /// constructor: what `ResourceLoader.newInstance(cname, PayloadEncoder.class)`
 /// finds.
 ///
-/// **Divergence from Lucene 10.5.0.** As for [`synonym_parser_classes`]:
+/// **Divergence from Lucene 10.6.1.** As for [`synonym_parser_classes`]:
 /// Java loads any class of the class path by name; the table holds the
 /// encoders of `org.apache.lucene.analysis.payloads` with a public
 /// no-argument constructor (`FloatEncoder`, `IdentityEncoder`,
@@ -970,7 +937,7 @@ pub fn payload_encoder_classes() -> &'static RwLock<ClassRegistry<Arc<dyn Payloa
 /// `CustomAnalyzer.Builder.when(Class, Map)` calls through
 /// `AnalysisSPILoader.newFactoryClassInstance`.
 pub type ConditionalTokenFilterFactoryConstructor =
-    fn(&mut HashMap<String, String>) -> Result<Box<dyn ConditionalTokenFilterFactorySubclass>>;
+    fn(&mut JavaHashMap<String>) -> Result<Box<dyn ConditionalTokenFilterFactorySubclass>>;
 
 /// The token filter factory classes that extend
 /// `ConditionalTokenFilterFactory`, keyed by binary name, each standing for
@@ -978,7 +945,7 @@ pub type ConditionalTokenFilterFactoryConstructor =
 /// `ConditionalTokenFilterFactory.class.isAssignableFrom(clazz)` holds in
 /// `CustomAnalyzer.Builder.when(String, Map)`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no class hierarchy to query
+/// **Divergence from Lucene 10.6.1.** Rust has no class hierarchy to query
 /// at run time: the table holds this module's concrete
 /// `ConditionalTokenFilterFactory`, `ProtectedTermFilterFactory`, and what
 /// an application registers.

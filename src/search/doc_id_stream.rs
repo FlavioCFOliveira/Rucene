@@ -40,7 +40,7 @@ where
 /// Equivalent to `org.apache.lucene.search.DocIdStream`; see
 /// [`LeafCollector::collect_stream`](crate::search::LeafCollector::collect_stream).
 ///
-/// **Divergence from Lucene 10.5.0.** Java overloads `forEach`, `count` and
+/// **Divergence from Lucene 10.6.1.** Java overloads `forEach`, `count` and
 /// `intoArray` on arity, one overload taking an exclusive `upTo` bound and the
 /// other defaulting it to
 /// [`NO_MORE_DOCS`]. Rust has

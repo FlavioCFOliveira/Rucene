@@ -7,6 +7,7 @@ use super::automaton::Automaton;
 use super::operations::Operations;
 use super::run_automaton::{ByteRunnable, RunAutomaton};
 use super::utf32_to_utf8::UTF32ToUTF8;
+use std::sync::Arc;
 
 /// Automaton representation for matching UTF-8 bytes.
 ///
@@ -30,7 +31,7 @@ impl ByteRunAutomaton {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the automaton is not
     /// deterministic.
-    pub fn from_utf32(a: Automaton) -> Result<Self> {
+    pub fn from_utf32(a: impl Into<Arc<Automaton>>) -> Result<Self> {
         Self::new(a, false)
     }
 
@@ -40,8 +41,13 @@ impl ByteRunAutomaton {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the automaton is not
     /// deterministic.
-    pub fn new(a: Automaton, is_binary: bool) -> Result<Self> {
-        let binary = if is_binary { a } else { Self::convert(&a)? };
+    pub fn new(a: impl Into<Arc<Automaton>>, is_binary: bool) -> Result<Self> {
+        let a = a.into();
+        let binary = if is_binary {
+            a
+        } else {
+            Arc::new(Self::convert(&a)?)
+        };
         Ok(Self {
             inner: RunAutomaton::new(binary, 256)?,
         })
@@ -72,7 +78,7 @@ impl ByteRunAutomaton {
     }
 
     /// Returns the source automaton used to build this table.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         self.inner.automaton()
     }
 

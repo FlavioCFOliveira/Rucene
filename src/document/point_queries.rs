@@ -8,7 +8,7 @@
 //! [`LatLonDocValuesField`](crate::document::geo_fields::LatLonDocValuesField) or an
 //! [`XYDocValuesField`](crate::document::geo_fields::XYDocValuesField) writes instead.
 //!
-//! # Divergence from Lucene 10.5.0: the query hierarchy
+//! # Divergence from Lucene 10.6.1: the query hierarchy
 //!
 //! As in [`spatial_query`](crate::document::spatial_query), these types stop
 //! one step short of `Query`/`Weight`/`Scorer` and expose the
@@ -35,8 +35,8 @@ use crate::geo::Component2D;
 use crate::index::point_values::{IntersectVisitor, PointValues, Relation};
 use crate::index::{LeafReader, SortedNumericDocValues};
 use crate::search::{
-    ConstantScoreScorer, DefaultScorerSupplier, DocIdSetIterator, Scorer, ScorerSupplier,
-    TwoPhaseIterator, TwoPhaseIteratorAsDocIdSetIterator, NO_MORE_DOCS,
+    ConstantScoreScorer, ConstantScoreScorerSupplier, DocIdSetIterator, Scorer, ScorerIterator,
+    ScorerSupplier, TwoPhaseIterator, TwoPhaseIteratorAsDocIdSetIterator, NO_MORE_DOCS,
 };
 use crate::search::{IndexSearcher, Query, QueryVisitor, ScoreMode, Weight};
 use crate::util::doc_id_set::DocIdSetBuilder;
@@ -309,7 +309,7 @@ trait SortedNumericMatcher: std::fmt::Debug {
 /// The anonymous `TwoPhaseIterator` each doc-values query builds over the
 /// field's sorted-numeric values: the values are the approximation, the
 /// matcher is `matches()` and `match_cost` is `matchCost()`
-/// (`LatLonDocValuesBoxQuery.java:121-155`, `LatLonDocValuesQuery.java:173-271`,
+/// (`LatLonDocValuesBoxQuery.java:121-155`, `LatLonDocValuesQuery.java:176-274`,
 /// `XYDocValuesPointInGeometryQuery.java:112-132`).
 struct SortedNumericTwoPhaseIterator {
     values: Box<dyn SortedNumericDocValues>,
@@ -342,17 +342,22 @@ fn as_doc_id_set_iterator(two_phase: SortedNumericTwoPhaseIterator) -> Box<dyn D
 }
 
 /// The scorer supplier of the `ConstantScoreWeight` each doc-values query
-/// builds: `new DefaultScorerSupplier(new ConstantScoreScorer(boost,
-/// scoreMode, iterator))` (`LatLonDocValuesBoxQuery.java:156-157`,
-/// `LatLonDocValuesQuery.java:161-162`,
-/// `XYDocValuesPointInGeometryQuery.java:133-134`).
+/// builds: `ConstantScoreScorerSupplier.fromIterator(
+/// TwoPhaseIterator.asDocIdSetIterator(iterator), boost, scoreMode,
+/// context.reader().maxDoc())` in `LatLonDocValuesBoxQuery`,
+/// `LatLonDocValuesQuery` and `XYDocValuesPointInGeometryQuery`.
 fn two_phase_scorer_supplier(
     two_phase: SortedNumericTwoPhaseIterator,
     score_mode: ScoreMode,
     boost: f32,
+    max_doc: i32,
 ) -> Box<dyn ScorerSupplier> {
-    let scorer = ConstantScoreScorer::from_two_phase(boost, score_mode, Box::new(two_phase));
-    Box::new(DefaultScorerSupplier::new(Box::new(scorer)))
+    Box::new(ConstantScoreScorerSupplier::from_iterator(
+        ScorerIterator::TwoPhase(Box::new(two_phase)),
+        boost,
+        score_mode,
+        max_doc,
+    ))
 }
 
 /// Splits one packed location value into its two encoded coordinates.
@@ -591,7 +596,7 @@ impl LatLonDocValuesQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `LatLonDocValuesQuery.createWeight` builds
-    /// (`LatLonDocValuesQuery.java:137-163`): `None` when the leaf has no
+    /// (`LatLonDocValuesQuery.java:137-166`): `None` when the leaf has no
     /// values for the field.
     ///
     /// # Errors
@@ -610,6 +615,7 @@ impl LatLonDocValuesQuery {
             self.two_phase_iterator(values)?,
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 
@@ -783,7 +789,7 @@ impl LatLonDocValuesBoxQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `LatLonDocValuesBoxQuery.createWeight` builds
-    /// (`LatLonDocValuesBoxQuery.java:114-158`): `None` when the leaf has no
+    /// (`LatLonDocValuesBoxQuery.java:114-161`): `None` when the leaf has no
     /// values for the field.
     ///
     /// # Errors
@@ -802,6 +808,7 @@ impl LatLonDocValuesBoxQuery {
             self.two_phase_iterator(values),
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 
@@ -941,7 +948,7 @@ impl XYDocValuesPointInGeometryQuery {
 
     /// Equivalent to `scorerSupplier(LeafReaderContext)` of the
     /// `ConstantScoreWeight` `XYDocValuesPointInGeometryQuery.createWeight`
-    /// builds (`XYDocValuesPointInGeometryQuery.java:105-135`): `None` when
+    /// builds (`XYDocValuesPointInGeometryQuery.java:105-138`): `None` when
     /// the leaf has no values for the field.
     ///
     /// # Errors
@@ -960,6 +967,7 @@ impl XYDocValuesPointInGeometryQuery {
             self.two_phase_iterator(values),
             score_mode,
             boost,
+            reader.max_doc(),
         )))
     }
 
@@ -1125,7 +1133,7 @@ impl XYPointInGeometryQuery {
     }
 
     /// Returns the documents of `reader` this query matches: the iterator the
-    /// scorer of [`scorer_supplier`](Self::scorer_supplier)'s `get` wraps.
+    /// scorer of `scorer_supplier`'s `get` wraps.
     ///
     /// # Errors
     ///
@@ -1296,7 +1304,10 @@ impl XYPointInGeometryScorerSupplier {
                 XYPointInGeometryQuery::get_intersect_visitor(&mut result, self.tree.as_ref());
             self.values.intersect(&mut visitor)?;
         }
-        result.build()?.iterator()
+        result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 
@@ -1789,7 +1800,7 @@ impl LatLonPointDistanceQuery {
     }
 
     /// Returns the documents of `reader` this query matches: the iterator the
-    /// scorer of [`scorer_supplier`](Self::scorer_supplier)'s `get` wraps.
+    /// scorer of `scorer_supplier`'s `get` wraps.
     ///
     /// # Errors
     ///
@@ -1996,7 +2007,10 @@ impl LatLonPointDistanceScorerSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        result.build()?.iterator()
+        result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)
     }
 }
 
@@ -2253,7 +2267,7 @@ impl SpatialMatcher for LatLonDocValuesBoxQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesBoxQuery.java:160-163`).
+    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesBoxQuery.java:163-166`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2350,7 +2364,7 @@ impl SpatialMatcher for LatLonDocValuesQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesQuery.java:165-168`).
+    /// `DocValues.isCacheable(ctx, field)` (`LatLonDocValuesQuery.java:168-171`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2440,7 +2454,7 @@ impl SpatialMatcher for XYDocValuesPointInGeometryQuery {
         Ok(Some(self.scorer_supplier(reader, score_mode, boost)?))
     }
 
-    /// `DocValues.isCacheable(ctx, field)` (`XYDocValuesPointInGeometryQuery.java:137-140`).
+    /// `DocValues.isCacheable(ctx, field)` (`XYDocValuesPointInGeometryQuery.java:140-143`).
     fn spatial_is_cacheable(&self, ctx: &crate::index::LeafReaderContext) -> bool {
         crate::index::DocValues::is_cacheable(ctx, &[&self.field])
     }
@@ -2636,7 +2650,7 @@ mod scorer_supplier_tests {
     /// `LatLonDocValuesQuery` and `XYDocValuesPointInGeometryQuery` are
     /// `ConstantScoreScorer`s over a `TwoPhaseIterator`, with Lucene's match
     /// costs (`LatLonDocValuesBoxQuery.java:152-154`,
-    /// `LatLonDocValuesQuery.java:212-214`,
+    /// `LatLonDocValuesQuery.java:215-217`,
     /// `XYDocValuesPointInGeometryQuery.java:129-131`), and still match the
     /// same documents.
     #[test]
@@ -2684,15 +2698,24 @@ mod scorer_supplier_tests {
         }
     }
 
-    /// Point values that count the intersections run over them.
+    /// Point values that count the intersections run over them, and the
+    /// estimates, which start from their own tree.
     struct CountingPointValues {
         inner: Box<dyn PointValues>,
         intersections: Arc<AtomicUsize>,
+        estimates: Arc<AtomicUsize>,
+        fail_estimates: bool,
+        /// The values whose tree the estimates walk, when not `inner`.
+        estimated: Option<Box<dyn PointValues>>,
     }
 
     impl PointValues for CountingPointValues {
         fn point_tree(&self) -> Result<Box<dyn crate::index::point_values::PointTree>> {
-            self.inner.point_tree()
+            self.estimates.fetch_add(1, Ordering::SeqCst);
+            if self.fail_estimates {
+                return Err(std::io::Error::other("no tree").into());
+            }
+            self.estimated.as_ref().unwrap_or(&self.inner).point_tree()
         }
 
         fn intersect(&self, visitor: &mut dyn IntersectVisitor) -> Result<()> {
@@ -2735,6 +2758,10 @@ mod scorer_supplier_tests {
         core: IndexReaderCore,
         inner: Arc<dyn LeafReader>,
         intersections: Arc<AtomicUsize>,
+        estimates: Arc<AtomicUsize>,
+        fail_estimates: bool,
+        /// The leaf whose trees the estimates walk, when not `inner`.
+        estimated: Option<Arc<dyn LeafReader>>,
         /// A field whose `FieldInfo` reports a doc-values generation, as a
         /// doc-values update would leave it.
         updated_field: Option<&'static str>,
@@ -2742,10 +2769,22 @@ mod scorer_supplier_tests {
 
     impl CountingLeafReader {
         fn over(inner: Arc<dyn LeafReader>, updated_field: Option<&'static str>) -> Arc<Self> {
+            Self::with_estimates(inner, updated_field, false, None)
+        }
+
+        fn with_estimates(
+            inner: Arc<dyn LeafReader>,
+            updated_field: Option<&'static str>,
+            fail_estimates: bool,
+            estimated: Option<Arc<dyn LeafReader>>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 core: IndexReaderCore::new(),
                 inner,
                 intersections: Arc::new(AtomicUsize::new(0)),
+                estimates: Arc::new(AtomicUsize::new(0)),
+                fail_estimates,
+                estimated,
                 updated_field,
             })
         }
@@ -2872,10 +2911,17 @@ mod scorer_supplier_tests {
             self.inner.get_live_docs()
         }
         fn get_point_values(&self, field: &str) -> Result<Option<Box<dyn PointValues>>> {
+            let mut estimated = match &self.estimated {
+                Some(leaf) => leaf.get_point_values(field)?,
+                None => None,
+            };
             Ok(self.inner.get_point_values(field)?.map(|inner| {
                 Box::new(CountingPointValues {
                     inner,
                     intersections: Arc::clone(&self.intersections),
+                    estimates: Arc::clone(&self.estimates),
+                    fail_estimates: self.fail_estimates,
+                    estimated: estimated.take(),
                 }) as Box<dyn PointValues>
             }))
         }
@@ -2898,6 +2944,7 @@ mod scorer_supplier_tests {
         let class = query.java_class_name();
         let leaf = CountingLeafReader::over(leaves[0].leaf_reader(), None);
         let intersections = Arc::clone(&leaf.intersections);
+        let estimates = Arc::clone(&leaf.estimates);
         let context = leaf.context();
         let weight = query
             .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
@@ -2908,9 +2955,15 @@ mod scorer_supplier_tests {
             0,
             "{class}: scorerSupplier"
         );
+        assert_eq!(
+            estimates.load(Ordering::SeqCst),
+            0,
+            "{class}: no estimate before cost()"
+        );
         let cost = supplier.cost();
         assert!(cost > 0, "{class}: cost {cost}");
         assert_eq!(supplier.cost(), cost, "{class}: the estimate is memoised");
+        assert_eq!(estimates.load(Ordering::SeqCst), 1, "{class}: cost()");
         assert_eq!(intersections.load(Ordering::SeqCst), 0, "{class}: cost()");
         let mut scorer = supplier.get(i64::MAX).unwrap();
         assert_eq!(intersections.load(Ordering::SeqCst), 1, "{class}: get");
@@ -2941,6 +2994,121 @@ mod scorer_supplier_tests {
         );
     }
 
+    /// `PointRangeQuery` estimates in `cost()`, once, and `get` raises the I/O
+    /// error of an estimate, whether `cost()` or `get` itself ran it.
+    #[test]
+    fn a_point_range_estimates_lazily_and_raises_the_error_in_get() {
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        for i in 0..200 {
+            let mut doc = Document::new();
+            doc.add(crate::document::LongPoint::new("n", &[i]).unwrap());
+            writer.add_document(&doc).unwrap();
+        }
+        writer.commit().unwrap();
+        writer.close().unwrap();
+        let reader = directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+        let searcher = IndexSearcher::new(Arc::clone(&reader)).unwrap();
+        let leaf = Arc::clone(&reader).leaves().unwrap()[0].leaf_reader();
+        let query = crate::document::LongPoint::new_range_query("n", &[10], &[20]).unwrap();
+        for (fail, cost_first) in [(false, true), (true, true), (true, false)] {
+            let leaf = CountingLeafReader::with_estimates(Arc::clone(&leaf), None, fail, None);
+            let context = leaf.context();
+            let weight = query
+                .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
+                .unwrap();
+            let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
+            assert_eq!(leaf.estimates.load(Ordering::SeqCst), 0);
+            if cost_first {
+                supplier.cost();
+                if !fail {
+                    supplier.cost();
+                }
+                assert_eq!(leaf.estimates.load(Ordering::SeqCst), 1);
+            }
+            match supplier.get(i64::MAX) {
+                Ok(mut scorer) => {
+                    assert!(!fail, "the error of the estimate was lost");
+                    assert_eq!(docs(scorer.iterator()), (10..=20).collect::<Vec<_>>());
+                }
+                Err(error) => {
+                    assert!(fail && error.to_string().contains("no tree"), "{error}");
+                }
+            }
+            assert_eq!(leaf.estimates.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// rmp #774: a one-dimensional range gives its estimate to the builder,
+    /// which starts with a bit set when the estimate is above `maxDoc >>> 7`.
+    /// Without an estimate, or with two dimensions, only the documents that
+    /// the tree adds count.
+    ///
+    /// A tree never adds fewer documents than it estimates, so the estimate
+    /// comes from another index here: 3,000 documents, where the walk adds one
+    /// leaf of 512 and the threshold is 781.
+    #[test]
+    fn only_an_estimated_range_of_one_dimension_starts_with_a_bit_set() {
+        let leaf_of = |max_doc: i64, point: &dyn Fn(i64) -> Option<i64>| {
+            let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+            let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+            for i in 0..max_doc {
+                let mut doc = Document::new();
+                if let Some(value) = point(i) {
+                    doc.add(crate::document::LongPoint::new("one", &[value]).unwrap());
+                    doc.add(crate::document::LongPoint::new("two", &[value, value]).unwrap());
+                }
+                writer.add_document(&doc).unwrap();
+            }
+            writer.commit().unwrap();
+            writer.close().unwrap();
+            let reader = directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+            let leaves = Arc::clone(&reader).leaves().unwrap();
+            assert_eq!(leaves.len(), 1);
+            (reader, leaves[0].leaf_reader())
+        };
+        let (reader, inner) = leaf_of(100_000, &|i| (i % 20 == 0).then_some(i / 20));
+        let (_other, estimated) = leaf_of(3_000, &|_| Some(2_502));
+        let searcher = IndexSearcher::new(reader).unwrap();
+        let one = crate::document::LongPoint::new_range_query("one", &[2_500], &[2_504]).unwrap();
+        let two =
+            crate::document::LongPoint::new_range_query("two", &[2_500, 2_500], &[2_504, 2_504])
+                .unwrap();
+        for (query, estimate, bit_set) in [
+            (&one, true, true),
+            (&one, false, false),
+            (&two, true, false),
+        ] {
+            let leaf = CountingLeafReader::with_estimates(
+                Arc::clone(&inner),
+                None,
+                false,
+                Some(Arc::clone(&estimated)),
+            );
+            let context = leaf.context();
+            let weight = query
+                .create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)
+                .unwrap();
+            let mut supplier = weight.scorer_supplier(&context).unwrap().unwrap();
+            if estimate {
+                assert!(supplier.cost() > 781, "cost {}", supplier.cost());
+            }
+            let mut scorer = supplier.get(i64::MAX).unwrap();
+            let parts =
+                crate::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(&mut *scorer);
+            assert_eq!(
+                parts.iterators[0].bit_set.is_some(),
+                bit_set,
+                "{}: estimate {estimate}",
+                query.to_query_string("")
+            );
+            assert_eq!(
+                docs(scorer.iterator()),
+                [50_000, 50_020, 50_040, 50_060, 50_080]
+            );
+        }
+    }
+
     /// Regression for rmp #666 (round 2): a `SpatialQuery` subclass, here
     /// `LatLonPointQuery`, gets `SpatialQuery.getScorerSupplier`'s supplier,
     /// which walks the tree only in `get` and estimates `cost()` once
@@ -2963,9 +3131,9 @@ mod scorer_supplier_tests {
 
     /// Regression for rmp #665 (round 2): the weights of the three doc-values
     /// point queries answer `isCacheable` with `DocValues.isCacheable(ctx,
-    /// field)` (`LatLonDocValuesBoxQuery.java:160-163`,
-    /// `LatLonDocValuesQuery.java:165-168`,
-    /// `XYDocValuesPointInGeometryQuery.java:137-140`): not cacheable once
+    /// field)` (`LatLonDocValuesBoxQuery.java:163-166`,
+    /// `LatLonDocValuesQuery.java:168-171`,
+    /// `XYDocValuesPointInGeometryQuery.java:140-143`): not cacheable once
     /// the field carries doc-values updates.
     #[test]
     fn doc_values_point_queries_are_not_cacheable_over_updated_doc_values() {

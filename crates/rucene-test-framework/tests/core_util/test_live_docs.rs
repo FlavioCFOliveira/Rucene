@@ -7,7 +7,9 @@ use randomizedtesting::junit::Assert;
 use rucene::error::Result;
 use rucene::search::{DocIdSetIterator, NO_MORE_DOCS};
 use rucene::util::{Bits, DenseLiveDocs, FixedBitSet, LiveDocs, SparseFixedBitSet, SparseLiveDocs};
+use rucene_test_framework::util::java_exceptions::expect_throws;
 use rucene_test_framework::util::test_util::TestUtil;
+use rucene_test_framework::util::LuceneTestCase;
 
 use crate::core_support::{assert_equals, assert_equals_msg, class, random, test};
 
@@ -56,6 +58,27 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testFirstAndLastDocDeletion",
                 test_first_and_last_doc_deletion,
+            ),
+            test(
+                "testApplyMaskMatchesDefault",
+                test_apply_mask_matches_default,
+            ),
+            test(
+                "testApplyMaskWindowedOffsets",
+                test_apply_mask_windowed_offsets,
+            ),
+            test("testApplyMaskTailWindow", test_apply_mask_tail_window),
+            test(
+                "testApplyMaskNeverSetsBits",
+                test_apply_mask_never_sets_bits,
+            ),
+            test(
+                "testApplyMaskThrowsOnBitsBeyondLiveDocs",
+                test_apply_mask_throws_on_bits_beyond_live_docs,
+            ),
+            test(
+                "testApplyMaskOffsetBeyondMaxDoc",
+                test_apply_mask_offset_beyond_max_doc,
             ),
         ],
     )
@@ -729,5 +752,273 @@ fn test_first_and_last_doc_deletion() -> Result<()> {
     assert_equals(&(max_doc - 2), &dense_live.len());
     assert_equals(&1, &sparse_live[0]);
     assert_equals(&((max_doc - 2) as i32), &sparse_live[sparse_live.len() - 1]);
+    Ok(())
+}
+
+/// `DELETE_RATES`.
+const DELETE_RATES: [f64; 7] = [0.0, 0.001, 0.01, 0.05, 0.2, 0.5, 1.0];
+/// `CANDIDATE_RATES`.
+const CANDIDATE_RATES: [f64; 5] = [0.0, 0.001, 0.01, 0.5, 1.0];
+/// `WINDOWS`.
+const WINDOWS: [usize; 5] = [64, 128, 1024, 2048, 4096];
+
+/// `defaultApplyMask(Bits)`: wraps a `Bits` so that `applyMask` resolves to
+/// the default implementation, which is the specification that overrides must
+/// match.
+#[derive(Debug)]
+struct DefaultApplyMask<'a>(&'a dyn LiveDocs);
+
+impl Bits for DefaultApplyMask<'_> {
+    fn get(&self, index: usize) -> bool {
+        self.0.get(index)
+    }
+    fn length(&self) -> usize {
+        self.0.length()
+    }
+}
+
+/// `liveDocsViews(maxDoc, deleted, padding)`: a sparse and a dense view of the
+/// same deleted docs, over the same maxDoc.
+fn live_docs_views(
+    max_doc: usize,
+    deleted: &FixedBitSet,
+    padding: usize,
+) -> Result<[Box<dyn LiveDocs>; 2]> {
+    let mut sparse_set = SparseFixedBitSet::new(max_doc + padding)?;
+    let mut fixed_set = FixedBitSet::new(max_doc + padding);
+    fixed_set.set_range(0, max_doc);
+    for doc in (0..max_doc).filter(|&doc| deleted.get(doc)) {
+        sparse_set.set(doc);
+        fixed_set.clear(doc);
+    }
+    Ok([
+        Box::new(SparseLiveDocs::builder(sparse_set, max_doc).build()),
+        Box::new(DenseLiveDocs::builder(fixed_set, max_doc).build()),
+    ])
+}
+
+/// `randomBitSet(length, setRate)`.
+fn random_bit_set(length: usize, set_rate: f64) -> FixedBitSet {
+    let mut bit_set = FixedBitSet::new(length);
+    for i in 0..length {
+        if random().next_double() < set_rate {
+            bit_set.set(i);
+        }
+    }
+    bit_set
+}
+
+/// `fullWindow(window, maxDoc, offset)`: a fully set window of the given size,
+/// with the bits beyond maxDoc cleared.
+fn full_window(window: usize, max_doc: usize, offset: usize) -> FixedBitSet {
+    let mut bit_set = FixedBitSet::new(window);
+    bit_set.set_range(0, window);
+    let live = window.min(max_doc - offset);
+    if live < window {
+        bit_set.clear_range(live, window);
+    }
+    bit_set
+}
+
+/// `windowOffsets(maxDoc, window)`: aligned offsets sweeping the whole
+/// segment, plus a few offsets that are not word aligned.
+fn window_offsets(max_doc: usize, window: usize) -> Vec<usize> {
+    let mut offsets: Vec<usize> = (0..=max_doc).step_by(window).collect();
+    for _ in 0..3 {
+        let offset = TestUtil::next_int(&*random(), 0, max_doc as i32) as usize;
+        if offset & 0x3F != 0 {
+            offsets.push(offset);
+        }
+    }
+    offsets
+}
+
+/// `RATES[random().nextInt(RATES.length)]`.
+fn random_rate(rates: &[f64]) -> f64 {
+    rates[random().next_int_bound(rates.len() as i32) as usize]
+}
+
+/// `assertEquals(message, expected, actual)` over two `FixedBitSet`s.
+fn assert_same_bits(message: &str, expected: &FixedBitSet, actual: &FixedBitSet) {
+    Assert::assert_true_msg(message, expected == actual);
+}
+
+/// The two views' names in messages.
+const VIEWS: [&str; 2] = ["SparseLiveDocs", "DenseLiveDocs"];
+
+fn test_apply_mask_matches_default() -> Result<()> {
+    let iters = LuceneTestCase::at_least(100);
+    for _ in 0..iters {
+        // GIVEN
+        let max_doc = TestUtil::next_int(&*random(), 1, 20000) as usize;
+        let delete_rate = random_rate(&DELETE_RATES);
+        let candidate_rate = random_rate(&CANDIDATE_RATES);
+        let deleted = random_bit_set(max_doc, delete_rate);
+        let candidates = random_bit_set(max_doc, candidate_rate);
+
+        for (live_docs, view) in live_docs_views(max_doc, &deleted, 0)?.iter().zip(VIEWS) {
+            let mut expected = candidates.clone();
+            let mut actual = candidates.clone();
+
+            // WHEN
+            DefaultApplyMask(&**live_docs).apply_mask(&mut expected, 0)?;
+            live_docs.apply_mask(&mut actual, 0)?;
+
+            // THEN
+            assert_same_bits(view, &expected, &actual);
+        }
+    }
+    Ok(())
+}
+
+fn test_apply_mask_windowed_offsets() -> Result<()> {
+    let iters = LuceneTestCase::at_least(20);
+    for _ in 0..iters {
+        // GIVEN
+        let max_doc = TestUtil::next_int(&*random(), 1, 20000) as usize;
+        let delete_rate = random_rate(&DELETE_RATES);
+        let deleted = random_bit_set(max_doc, delete_rate);
+
+        for (live_docs, view) in live_docs_views(max_doc, &deleted, 0)?.iter().zip(VIEWS) {
+            for window in WINDOWS {
+                for offset in window_offsets(max_doc, window) {
+                    let mut expected = full_window(window, max_doc, offset);
+                    let mut actual = expected.clone();
+
+                    // WHEN
+                    DefaultApplyMask(&**live_docs).apply_mask(&mut expected, offset)?;
+                    live_docs.apply_mask(&mut actual, offset)?;
+
+                    // THEN
+                    assert_same_bits(
+                        &format!("{view} window={window}, offset={offset}"),
+                        &expected,
+                        &actual,
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn test_apply_mask_tail_window() -> Result<()> {
+    let window = 1024;
+    for max_doc in [63usize, 64, 65, 1023, 1024, 1025, 4095, 4096, 4097] {
+        // GIVEN
+        let deleted = random_bit_set(max_doc, 0.2);
+        let offset = max_doc - (max_doc % window);
+
+        for (live_docs, view) in live_docs_views(max_doc, &deleted, 0)?.iter().zip(VIEWS) {
+            let mut expected = full_window(window, max_doc, offset);
+            let mut actual = expected.clone();
+
+            // WHEN
+            DefaultApplyMask(&**live_docs).apply_mask(&mut expected, offset)?;
+            live_docs.apply_mask(&mut actual, offset)?;
+
+            // THEN
+            assert_same_bits(&format!("{view} maxDoc={max_doc}"), &expected, &actual);
+            let live_in_tail = (offset..max_doc.min(offset + window))
+                .filter(|&doc| live_docs.get(doc))
+                .count();
+            assert_equals_msg(
+                Some(&format!("live docs in the tail window of {view}")),
+                &live_in_tail,
+                &actual.cardinality(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn test_apply_mask_never_sets_bits() -> Result<()> {
+    let iters = LuceneTestCase::at_least(20);
+    for _ in 0..iters {
+        // GIVEN
+        let max_doc = TestUtil::next_int(&*random(), 1, 20000) as usize;
+        let delete_rate = random_rate(&DELETE_RATES);
+        let candidate_rate = random_rate(&CANDIDATE_RATES);
+        let deleted = random_bit_set(max_doc, delete_rate);
+        let before = random_bit_set(max_doc, candidate_rate);
+
+        for (live_docs, view) in live_docs_views(max_doc, &deleted, 0)?.iter().zip(VIEWS) {
+            let mut after = before.clone();
+
+            // WHEN
+            live_docs.apply_mask(&mut after, 0)?;
+
+            // THEN
+            assert_equals_msg(
+                Some(&format!("applyMask must only clear bits on {view}")),
+                &0,
+                &FixedBitSet::and_not_count(&after, &before),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn test_apply_mask_throws_on_bits_beyond_live_docs() -> Result<()> {
+    // GIVEN
+    let max_doc = 1000;
+    let deleted = random_bit_set(max_doc, 0.2);
+
+    for live_docs in &live_docs_views(max_doc, &deleted, 0)? {
+        let mut bit_set = FixedBitSet::new(max_doc + 64);
+        bit_set.set(max_doc);
+
+        // WHEN
+        let e = expect_throws("java.lang.IllegalArgumentException", || {
+            live_docs.apply_mask(&mut bit_set, 0)
+        });
+
+        // THEN
+        assert_equals(
+            &Some("Some bits are set beyond the end of live docs"),
+            &e.message(),
+        );
+    }
+
+    // The default implementation does not throw when the backing bit set
+    // extends beyond maxDoc, so it silently reads bits that are not part of
+    // the Bits instance. The overrides are stricter on purpose: this is what
+    // FixedBitSet#applyMask has always done.
+    for live_docs in &live_docs_views(max_doc, &deleted, 64)? {
+        let mut bit_set = FixedBitSet::new(max_doc + 64);
+        bit_set.set(max_doc);
+        DefaultApplyMask(&**live_docs).apply_mask(&mut bit_set, 0)?;
+    }
+    Ok(())
+}
+
+fn test_apply_mask_offset_beyond_max_doc() -> Result<()> {
+    // GIVEN
+    let max_doc = 1000;
+    let offset = max_doc + TestUtil::next_int(&*random(), 1, 4096) as usize;
+    let deleted = random_bit_set(max_doc, 0.2);
+
+    for (live_docs, view) in live_docs_views(max_doc, &deleted, 0)?.iter().zip(VIEWS) {
+        let mut empty = FixedBitSet::new(2048);
+        let mut non_empty = FixedBitSet::new(2048);
+        non_empty.set(0);
+
+        // WHEN
+        live_docs.apply_mask(&mut empty, offset)?;
+        let e = expect_throws("java.lang.IllegalArgumentException", || {
+            live_docs.apply_mask(&mut non_empty, offset)
+        });
+
+        // THEN
+        assert_equals_msg(
+            Some(&format!("no bits may be set on {view}")),
+            &0,
+            &empty.cardinality(),
+        );
+        assert_equals(
+            &Some("Some bits are set beyond the end of live docs"),
+            &e.message(),
+        );
+    }
     Ok(())
 }

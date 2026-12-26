@@ -19,7 +19,6 @@
 //! `org.apache.lucene.analysis.icu.segmentation.ICUTokenizerFactory`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use icu4j::lang::u_character::UCharacter;
@@ -32,6 +31,7 @@ use rucene::analysis::{Tokenizer, TokenizerLogic};
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::internal::hppc::IntObjectHashMap;
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 use rucene_analysis_common::jdk::io::{
     BufferedReader, CodingErrorAction, InputStreamReader, SyncInputStream,
@@ -114,7 +114,7 @@ impl ICUTokenizerFactory {
     /// colon (`substring(0, -1)`); the `IllegalArgumentException` of an
     /// unknown script code (`UCharacter.getPropertyValueEnum`); and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let mut tailored = IntObjectHashMap::new();
         let rulefiles_arg = AbstractAnalysisFactory::get(args, RULEFILES);
@@ -210,7 +210,7 @@ impl ICUTokenizerFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

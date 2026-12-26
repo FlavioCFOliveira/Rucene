@@ -119,15 +119,17 @@ impl Lock for CheckedLock {
         // Java: `try (Lock l = lock) { l.ensureValid(); verify(MSG_LOCK_RELEASED); }`
         // — the body runs first, then the resource is closed, and a failure in
         // the body wins over a failure in `close`.
-        let body = (|| {
-            lock.ensure_valid()?;
-            self.channel
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .verify(MSG_LOCK_RELEASED)
-        })();
-        let closed = lock.close();
-        body.and(closed)
+        crate::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                lock.ensure_valid()?;
+                self.channel
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .verify(MSG_LOCK_RELEASED)
+            },
+            |()| lock.close(),
+        )
     }
 }
 

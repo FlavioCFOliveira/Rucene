@@ -46,7 +46,7 @@ const NORM_DATA: &str = "the embedded normalization data loads";
 /// Equivalent to `com.ibm.icu.impl.UCharacterProperty` (reads
 /// `uprops.icu`; the nested `LayoutProps` reads `ulayout.icu`). Java's
 /// anonymous `BinaryProperty`/`IntProperty` subclasses are the
-/// [`BinaryProperty`]/[`IntProperty`] kinds.
+/// `BinaryProperty`/`IntProperty` kinds.
 #[derive(Debug)]
 pub struct UCharacterProperty {
     /// `m_trie_`: trie data.

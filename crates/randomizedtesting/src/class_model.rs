@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ClassModel`
-//! (randomizedtesting 2.8.1, `ClassModel.java`).
+//! (randomizedtesting 2.9.2, `ClassModel.java`).
 
 use std::sync::Arc;
 
@@ -106,7 +106,7 @@ impl std::hash::Hash for MethodModel {
     /// parameter types, the fields `equals` compares
     /// (`same_signature`).
     ///
-    /// **Divergence from randomizedtesting 2.8.1.** Java sums
+    /// **Divergence from randomizedtesting 2.9.2.** Java sums
     /// `element.getName().hashCode()` and `31 * c.hashCode()` per parameter
     /// class, where `Class.hashCode()` is the JVM identity hash, so the value
     /// changes from run to run and no port can reproduce it. The port hashes

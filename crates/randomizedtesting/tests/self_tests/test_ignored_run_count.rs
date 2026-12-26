@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestIgnoredRunCount`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `Result`'s run count
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `Result`'s run count
 //! for ignored tests.
 
 use std::sync::{Arc, LazyLock};

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.UncaughtExceptionError`
-//! (randomizedtesting 2.8.1, `UncaughtExceptionError.java`).
+//! (randomizedtesting 2.9.2, `UncaughtExceptionError.java`).
 
 use crate::jdk::exception::Throwable;
 

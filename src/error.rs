@@ -45,6 +45,12 @@ pub enum LuceneErrorKind {
         /// `getResourceDescription()` (`CorruptIndexException.java:62-65`);
         /// `None` where the caller composed the message itself.
         resource_description: Option<String>,
+        /// The segment whose `.si` file could not be read, when this is the
+        /// `CorruptSegmentInfoException` subclass
+        /// (`CorruptSegmentInfoException.getSegmentName()`); `None` for a
+        /// plain `CorruptIndexException`. Build one with
+        /// [`LuceneError::corrupt_segment_info`].
+        segment_name: Option<String>,
         /// The cause, Java's `getCause()`.
         #[source]
         cause: Option<Arc<LuceneError>>,
@@ -98,7 +104,9 @@ pub enum LuceneErrorKind {
     #[error("{0}")]
     IndexNotFound(String),
 
-    /// A requested document, field, or term was not found.
+    /// A file or resource was not found.
+    ///
+    /// Equivalent to `java.io.FileNotFoundException`.
     #[error("not found: {0}")]
     NotFound(String),
 
@@ -125,7 +133,7 @@ pub enum LuceneErrorKind {
     /// Equivalent to `java.lang.IllegalStateException`, whose optional cause —
     /// for example the tragedy of `new IllegalStateException("this writer hit
     /// an unrecoverable error; cannot commit", tragedy.get())`
-    /// (`IndexWriter.java:3760-3761`) — is `cause`, which
+    /// (`IndexWriter.java:3823-3824`) — is `cause`, which
     /// [`std::error::Error::source`] returns as Java's `getCause()` does.
     /// Build one with [`LuceneError::illegal_state`] or
     /// [`LuceneError::illegal_state_with_cause`].
@@ -316,7 +324,7 @@ pub enum LuceneErrorKind {
     ///
     /// Equivalent to `java.lang.AssertionError`. Java's `AssertionError` is an
     /// `Error`, which `IndexWriter` records as its tragic exception and closes
-    /// on (for example `IndexWriter.java:3858-3863`); the writer does the same
+    /// on (for example `IndexWriter.java:3921-3926`); the writer does the same
     /// with this variant. A release build never raises it, as Java without
     /// `-ea` never throws `AssertionError` from an `assert`.
     #[error("assertion failed: {0}")]
@@ -327,7 +335,7 @@ pub enum LuceneErrorKind {
     /// Equivalent to `org.apache.lucene.util.ThreadInterruptedException`, the
     /// `RuntimeException` Lucene's waits throw when the `Object.wait` they
     /// block in throws `InterruptedException` (for example
-    /// `IndexWriter.doWait()`, `IndexWriter.java:5647-5651`). It displays
+    /// `IndexWriter.doWait()`, `IndexWriter.java:5993-5997`). It displays
     /// exactly its message, Java's `getMessage()`; see
     /// [`InterruptHandle`](crate::util::InterruptHandle) for how a thread is
     /// interrupted.
@@ -624,6 +632,12 @@ impl LuceneError {
     }
 }
 
+/// `Class.getSimpleName()` of the class of binary name `class`: what follows
+/// the package and, for a nested class, its enclosing class.
+fn simple_class_name(class: &'static str) -> &'static str {
+    class.rsplit(['.', '$']).next().unwrap_or(class)
+}
+
 /// `Throwable.toString()` of an [`LuceneErrorKind::Unchecked`].
 fn unchecked_to_string(class: &str, message: &Option<String>) -> String {
     match message {
@@ -810,14 +824,25 @@ impl LuceneErrorKind {
     /// The simple name of the Java exception class this error stands for, what
     /// `getClass().getSimpleName()` prints.
     ///
-    /// **Divergence from Lucene 10.5.0.** [`LuceneErrorKind::IndexFormatNotSupported`],
-    /// [`LuceneErrorKind::NotFound`], [`LuceneErrorKind::ResourceLimit`],
-    /// [`LuceneErrorKind::Cancelled`] and [`LuceneErrorKind::Other`] are this port's
-    /// own variants, each standing for several Java classes, so no single
-    /// Java name exists for them; they report the variant's name.
+    /// For [`LuceneErrorKind::Io`] it is the simple name of the class
+    /// [`java_class_of`](crate::store::java_nio_file::java_class_of) answers
+    /// (`EOFException`, `NoSuchFileException`, …).
+    ///
+    /// [`LuceneErrorKind::IndexFormatNotSupported`],
+    /// [`LuceneErrorKind::ResourceLimit`],
+    /// [`LuceneErrorKind::Cancelled`] and [`LuceneErrorKind::Other`] stand for
+    /// no Java class and report the variant's name: a site that raises what
+    /// Lucene raises builds the Java class, with [`LuceneError::unchecked`]
+    /// when no variant stands for it.
     pub fn java_simple_name(&self) -> &'static str {
         match self {
-            Self::Io(_) => "IOException",
+            Self::Io(error) => {
+                simple_class_name(crate::store::java_nio_file::java_static_class_of(error))
+            }
+            Self::CorruptIndex {
+                segment_name: Some(_),
+                ..
+            } => "CorruptSegmentInfoException",
             Self::CorruptIndex { .. } => "CorruptIndexException",
             Self::IndexFormatTooOld { .. } => "IndexFormatTooOldException",
             Self::IndexFormatTooNew { .. } => "IndexFormatTooNewException",
@@ -836,7 +861,7 @@ impl LuceneErrorKind {
             Self::AssertionError(_) => "AssertionError",
             Self::ThreadInterrupted(_) => "ThreadInterruptedException",
             Self::IndexFormatNotSupported(_) => "IndexFormatNotSupported",
-            Self::NotFound(_) => "NotFound",
+            Self::NotFound(_) => "FileNotFoundException",
             Self::ResourceLimit(_) => "ResourceLimit",
             Self::TooManyClauses(_) => "TooManyClauses",
             Self::TooManyNestedClauses(_) => "TooManyNestedClauses",
@@ -846,11 +871,8 @@ impl LuceneErrorKind {
             Self::MaxBytesLengthExceeded(_) => "MaxBytesLengthExceededException",
             Self::Cancelled => "Cancelled",
             Self::Other(_) => "Other",
-            Self::Unchecked { class, .. } => class.rsplit('.').next().unwrap_or(class),
-            Self::Throwable(throwable) => {
-                let class = throwable.java_class();
-                class.rsplit('.').next().unwrap_or(class)
-            }
+            Self::Unchecked { class, .. } => simple_class_name(class),
+            Self::Throwable(throwable) => simple_class_name(throwable.java_class()),
         }
     }
 
@@ -903,26 +925,26 @@ impl LuceneErrorKind {
     /// same cause.
     ///
     /// Used where Java keeps a reference to a `Throwable` that is also thrown,
-    /// such as `IndexWriter.tragedy` (`IndexWriter.java:5847-5859`): a
+    /// such as `IndexWriter.tragedy` (`IndexWriter.java:6193-6205`): a
     /// [`LuceneError`] has a single owner, so the writer keeps this copy.
-    /// [`LuceneErrorKind::Io`] and the lock variants' I/O sources are rebuilt from
-    /// their kind and rendered message, which is all a `java.io.IOException`
-    /// carries besides its own cause.
+    /// [`LuceneErrorKind::Io`] and the lock variants' I/O sources keep their
+    /// Java class, file fields, suppressed exceptions and cause (see
+    /// [`java_nio_file::duplicate`](crate::store::java_nio_file::duplicate)).
     pub fn duplicate(&self) -> Self {
-        fn io(error: &std::io::Error) -> std::io::Error {
-            std::io::Error::new(error.kind(), error.to_string())
-        }
+        use crate::store::java_nio_file::duplicate as io;
         match self {
             Self::Io(error) => Self::Io(io(error)),
             Self::CorruptIndex {
                 message,
                 original_message,
                 resource_description,
+                segment_name,
                 cause,
             } => Self::CorruptIndex {
                 message: message.clone(),
                 original_message: original_message.clone(),
                 resource_description: resource_description.clone(),
+                segment_name: segment_name.clone(),
                 cause: cause.clone(),
             },
             Self::IndexFormatNotSupported(m) => Self::IndexFormatNotSupported(m.clone()),
@@ -1017,6 +1039,7 @@ impl LuceneErrorKind {
             original_message: message.clone(),
             message,
             resource_description: None,
+            segment_name: None,
             cause: None,
         }
     }
@@ -1026,7 +1049,10 @@ impl LuceneErrorKind {
         match self {
             Self::Io(e) => crate::store::java_nio_file::java_to_string(e),
             Self::CorruptIndex { message, .. } => {
-                format!("org.apache.lucene.index.CorruptIndexException: {message}")
+                format!(
+                    "org.apache.lucene.index.{}: {message}",
+                    self.java_simple_name()
+                )
             }
             Self::IndexFormatTooOld { .. } => {
                 format!("org.apache.lucene.index.IndexFormatTooOldException: {self}")
@@ -1037,6 +1063,7 @@ impl LuceneErrorKind {
             Self::IndexNotFound(m) => {
                 format!("org.apache.lucene.index.IndexNotFoundException: {m}")
             }
+            Self::NotFound(m) => format!("java.io.FileNotFoundException: {m}"),
             Self::LockObtainFailed { message, .. } => {
                 format!("org.apache.lucene.store.LockObtainFailedException: {message}")
             }
@@ -1052,7 +1079,7 @@ impl LuceneErrorKind {
     }
 }
 
-/// Renders `IndexFormatTooOld` exactly as Lucene 10.5.0 does, across both of its
+/// Renders `IndexFormatTooOld` exactly as Lucene 10.6.1 does, across both of its
 /// constructor shapes.
 fn format_too_old(
     resource_description: &str,
@@ -1181,6 +1208,7 @@ impl LuceneError {
             ),
             original_message: message.as_ref().to_string(),
             resource_description: Some(resource_description.as_ref().to_string()),
+            segment_name: None,
             cause: None,
         })
     }
@@ -1190,11 +1218,12 @@ impl LuceneError {
     /// Equivalent to `new CorruptIndexException(String, String, Throwable)`
     /// and, with `Objects.toString(input)` as the description, to the
     /// `DataInput` and `DataOutput` forms with a cause
-    /// (`CorruptIndexException.java:41-60`).
+    /// (`CorruptIndexException.java:41-60`). A cause that is held elsewhere
+    /// too, as Java's reference is, is passed as its shared handle.
     pub fn corrupt_index_with_cause(
         message: impl AsRef<str>,
         resource_description: impl AsRef<str>,
-        cause: LuceneError,
+        cause: impl Into<Arc<LuceneError>>,
     ) -> Self {
         Self::from(LuceneErrorKind::CorruptIndex {
             message: format!(
@@ -1204,8 +1233,46 @@ impl LuceneError {
             ),
             original_message: message.as_ref().to_string(),
             resource_description: Some(resource_description.as_ref().to_string()),
-            cause: Some(Arc::new(cause)),
+            segment_name: None,
+            cause: Some(cause.into()),
         })
+    }
+
+    /// Creates a `CorruptIndex` error naming the segment whose `.si` file
+    /// could not be read, because it is missing or corrupt, while the commit
+    /// point that references it parsed far enough to name the segment.
+    ///
+    /// Equivalent to `new org.apache.lucene.index.CorruptSegmentInfoException(String
+    /// segmentName, String message, DataInput input, Throwable cause)`, a
+    /// subclass of `CorruptIndexException`: every match on
+    /// [`LuceneErrorKind::CorruptIndex`] matches it too, and
+    /// [`corrupt_segment_name`](Self::corrupt_segment_name) tells it apart.
+    pub fn corrupt_segment_info(
+        segment_name: impl Into<String>,
+        message: impl AsRef<str>,
+        resource_description: impl AsRef<str>,
+        cause: LuceneError,
+    ) -> Self {
+        let mut error = Self::corrupt_index_with_cause(message, resource_description, cause);
+        if let LuceneErrorKind::CorruptIndex {
+            segment_name: name, ..
+        } = &mut error.kind
+        {
+            *name = Some(segment_name.into());
+        }
+        error
+    }
+
+    /// Returns the segment whose `.si` file could not be read, when this error
+    /// is a `CorruptSegmentInfoException`; `None` for every other error.
+    ///
+    /// Equivalent to
+    /// `org.apache.lucene.index.CorruptSegmentInfoException#getSegmentName`.
+    pub fn corrupt_segment_name(&self) -> Option<&str> {
+        match &self.kind {
+            LuceneErrorKind::CorruptIndex { segment_name, .. } => segment_name.as_deref(),
+            _ => None,
+        }
     }
 
     /// Returns whether Java would throw `self` as an `EOFException`, a
@@ -1732,5 +1799,30 @@ mod tests {
         assert_eq!(composed.original_message(), Some("whole"));
         assert_eq!(composed.resource_description(), None);
         assert_eq!(LuceneError::illegal_state("x").original_message(), None);
+    }
+
+    /// `getClass().getSimpleName()` of the exception an I/O error stands for:
+    /// the class it carries, `EOFException` for an unexpected end of file, and
+    /// `IOException` for any other.
+    #[test]
+    fn an_io_error_is_named_by_its_java_class() {
+        use crate::store::java_nio_file::JavaIoException;
+        let named = |class: &'static str| {
+            LuceneError::from(JavaIoException::new(class, None).into_io_error()).java_simple_name()
+        };
+        assert_eq!(named("java.io.EOFException"), "EOFException");
+        assert_eq!(
+            named("java.nio.file.NoSuchFileException"),
+            "NoSuchFileException"
+        );
+        assert_eq!(
+            named("java.nio.channels.ClosedChannelException"),
+            "ClosedChannelException"
+        );
+        assert_eq!(named("java.io.IOException"), "IOException");
+        let kind =
+            |kind| LuceneError::from(std::io::Error::new(kind, "read past EOF")).java_simple_name();
+        assert_eq!(kind(std::io::ErrorKind::UnexpectedEof), "EOFException");
+        assert_eq!(kind(std::io::ErrorKind::Other), "IOException");
     }
 }

@@ -285,7 +285,7 @@ fn test_late_interaction_query(_f: &mut RescoreTopN) -> Result<()> {
                             corpus.push(value);
                             doc.add(KnnFloatVectorField::with_euclidean(
                                 KNN_FIELD,
-                                &random_float_vector(dim, &*random()),
+                                random_float_vector(dim, &*random()),
                             )?);
                             doc.add(IntField::new("has_li_vector", 1, Store::YES));
                         }

@@ -146,6 +146,11 @@ impl Similarity for ExampleSimilarityProvider {
         "org.apache.lucene.search.TestSimilarityProvider$ExampleSimilarityProvider"
     }
 
+    /// `ExampleSimilarityProvider extends PerFieldSimilarityWrapper`.
+    fn as_per_field_similarity_wrapper(&self) -> Option<&dyn PerFieldSimilarityWrapper> {
+        Some(self)
+    }
+
     fn compute_norm(&self, state: &FieldInvertState) -> Result<i64> {
         per_field_compute_norm(self, state)
     }
@@ -225,4 +230,14 @@ impl Similarity for Sim2 {
     ) -> Box<dyn SimScorer + 'a> {
         Box::new(ConstantSimScorer(10.0))
     }
+}
+
+/// `sim instanceof PerFieldSimilarityWrapper` (`IDFValueSource.java:63-72`)
+/// holds for `ExampleSimilarityProvider`: the cast answers the similarity itself.
+#[test]
+fn example_similarity_provider_is_a_per_field_similarity_wrapper() {
+    let sim = ExampleSimilarityProvider::default();
+    let seen = Similarity::as_per_field_similarity_wrapper(&sim)
+        .expect("ExampleSimilarityProvider extends PerFieldSimilarityWrapper");
+    assert!(std::ptr::addr_eq(seen, &sim));
 }

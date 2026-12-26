@@ -1,7 +1,7 @@
-//! The kNN scorers the vector readers hand out, against Lucene 10.5.0.
+//! The kNN scorers the vector readers hand out, against Lucene 10.6.1.
 //!
 //! * **rmp #221 — exact search.** `AbstractKnnVectorQuery.exactSearch`
-//!   (`AbstractKnnVectorQuery.java:222-226`) scores a segment through
+//!   (`AbstractKnnVectorQuery.java:278-282`) scores a segment through
 //!   `FloatVectorValues.scorer` / `ByteVectorValues.scorer` and
 //!   `VectorScorer.bulk`. It runs when a filter accepts at most `perLeafTopK`
 //!   documents of a segment. The searches below use such filters on dense and
@@ -20,7 +20,7 @@
 //!   `Lucene99ScalarQuantizedVectorScorer` and `ScalarQuantizedVectorScorer`
 //!   score `LegacyQuantizedByteVectorValues` through their `FlatVectorsScorer`
 //!   methods (`Lucene99ScalarQuantizedVectorScorer.java:50-80`,
-//!   `ScalarQuantizedVectorScorer.java:61-102`). Lucene 10.5.0's core reaches
+//!   `ScalarQuantizedVectorScorer.java:62-102`). Lucene 10.6.1's core reaches
 //!   that branch only from the 9.9 format's reader, which lives in
 //!   `backward-codecs`; the production entry point it calls is
 //!   `FlatVectorScorerUtil.getLucene99ScalarQuantizedVectorsScorer()`. The
@@ -28,8 +28,8 @@
 //!   values — unpacked, and four-bit packed behind a slice — and compare every
 //!   score and every `ordToDoc` with Lucene's (`KnnScorerFixture legacy`).
 //!
-//! The oracle is run from source on the Lucene 10.5.0 jar (`java -cp
-//! lucene-core-10.5.0.jar KnnScorerFixture.java <case>`).
+//! The oracle is run from source on the Lucene 10.6.1 jar (`java -cp
+//! lucene-core-10.6.1.jar KnnScorerFixture.java <case>`).
 
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
@@ -84,15 +84,7 @@ use rucene::util::{Bits, BytesRef};
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `KnnScorerFixture <args>` and returns the lines it printed whose first
@@ -335,28 +327,28 @@ fn exact_document(i: i32) -> Document {
         )
         .unwrap(),
     );
-    doc.add(KnnFloatVectorField::with_euclidean("f", &[f, 1.0 + 0.5 * f]).unwrap());
+    doc.add(KnnFloatVectorField::with_euclidean("f", [f, 1.0 + 0.5 * f]).unwrap());
     doc.add(
-        KnnFloatVectorField::new("c", &[1.0 + f, 2.0], VectorSimilarityFunction::COSINE).unwrap(),
+        KnnFloatVectorField::new("c", [1.0 + f, 2.0], VectorSimilarityFunction::COSINE).unwrap(),
     );
     doc.add(
         KnnFloatVectorField::new(
             "m",
-            &[0.25 * f, 1.0 - 0.1 * f],
+            [0.25 * f, 1.0 - 0.1 * f],
             VectorSimilarityFunction::MAXIMUM_INNER_PRODUCT,
         )
         .unwrap(),
     );
     if i % 2 == 0 {
-        doc.add(KnnFloatVectorField::with_euclidean("s", &[f, 2.0 - f]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("s", [f, 2.0 - f]).unwrap());
     }
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[i as i8 as u8, (2 * i + 1) as i8 as u8]).unwrap(),
+        KnnByteVectorField::with_euclidean("b", [i as i8 as u8, (2 * i + 1) as i8 as u8]).unwrap(),
     );
     doc.add(
         KnnByteVectorField::new(
             "bd",
-            &[(3 - i) as i8 as u8, (i + 1) as i8 as u8],
+            [(3 - i) as i8 as u8, (i + 1) as i8 as u8],
             VectorSimilarityFunction::DOT_PRODUCT,
         )
         .unwrap(),
@@ -490,7 +482,7 @@ fn exact_knn_searches_and_scorers_match_lucene() {
     let rust = rucene_exact();
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -518,9 +510,9 @@ fn a_field_with_no_vector_in_the_segment_has_no_scorer_as_in_lucene() {
     for i in 0..4 {
         let mut doc = Document::new();
         doc.add(StringField::new("id", format!("doc-{i}"), Store::NO).unwrap());
-        doc.add(KnnFloatVectorField::with_euclidean("f", &[i as f32, 1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("f", [i as f32, 1.0]).unwrap());
         if i == 0 {
-            doc.add(KnnFloatVectorField::with_euclidean("e", &[1.0, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("e", [1.0, 1.0]).unwrap());
         }
         writer.add_document(&doc).unwrap();
     }
@@ -556,7 +548,7 @@ fn a_field_with_no_vector_in_the_segment_has_no_scorer_as_in_lucene() {
     assert!(java.contains("noscorer 0 e"), "{java}");
     assert_eq!(
         out, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -599,11 +591,9 @@ fn quantized_format_searches_and_scorers_match_lucene() {
             .unwrap(),
         );
         doc.add(IntPoint::new("rank", &[d]).unwrap());
-        doc.add(
-            KnnFloatVectorField::with_euclidean("qd", &[f * 0.5, 3.0 - f * 0.25, 1.0]).unwrap(),
-        );
+        doc.add(KnnFloatVectorField::with_euclidean("qd", [f * 0.5, 3.0 - f * 0.25, 1.0]).unwrap());
         if sq_has_q(d) {
-            doc.add(KnnFloatVectorField::with_euclidean("q", &[f, 0.5 * f, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("q", [f, 0.5 * f, 2.0]).unwrap());
         }
         writer.add_document(&doc).unwrap();
     }
@@ -651,7 +641,7 @@ fn quantized_format_searches_and_scorers_match_lucene() {
     }
     assert_eq!(
         out, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -669,7 +659,7 @@ fn sparse_document(d: i32) -> Document {
     document.add(StringField::new("id", format!("doc-{d}"), Store::NO).unwrap());
     document.add(IntPoint::new("rank", &[d]).unwrap());
     if d % 2 == 1 {
-        document.add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, &[d as f32, 0.0]).unwrap());
+        document.add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, [d as f32, 0.0]).unwrap());
     }
     document
 }
@@ -872,7 +862,7 @@ fn readers_built_per_search(doc_count: i32) -> (u64, u64, usize) {
     for d in 0..doc_count {
         let mut doc = Document::new();
         if scaling_has_vector(d) {
-            doc.add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, &[d as f32, 0.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean(VECTOR_FIELD, [d as f32, 0.0]).unwrap());
         }
         writer.add_document(&doc).unwrap();
     }
@@ -1199,7 +1189,7 @@ fn the_lucene99_quantized_read_path_scores_as_lucene() {
     rust.push_str(&rucene_legacy_scores("hnsw", &hnsw));
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 
@@ -1298,7 +1288,7 @@ fn the_memory_segment_quantized_path_reads_the_mapped_nodes() {
     }
     assert_eq!(
         rust, java,
-        "Rucene (left) and Lucene 10.5.0 (right) disagree"
+        "Rucene (left) and Lucene 10.6.1 (right) disagree"
     );
 }
 

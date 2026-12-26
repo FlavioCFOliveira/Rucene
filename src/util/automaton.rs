@@ -4,9 +4,9 @@
 //! code points or over UTF-8 bytes. It is what backs `RegexpQuery`, `WildcardQuery`,
 //! `FuzzyQuery` and `PrefixQuery`: the byte ranges produced here decide which terms
 //! of the on-disk terms dictionary a query matches, so the construction is
-//! reproduced from Apache Lucene Core 10.5.0 without simplification.
+//! reproduced from Apache Lucene Core 10.6.1 without simplification.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`Automata`] | `Automata` |
 //! | [`Automaton`] | `Automaton` |
@@ -14,7 +14,7 @@
 //! | [`AutomatonProvider`] | `AutomatonProvider` |
 //! | [`ByteRunAutomaton`] | `ByteRunAutomaton` |
 //! | [`ByteRunnable`] | `ByteRunnable` |
-//! | [`CaseFolding`] | `CaseFolding` |
+//! | [`CaseExpansion`] | `CaseExpansion` |
 //! | [`CharacterRunAutomaton`] | `CharacterRunAutomaton` |
 //! | [`CompiledAutomaton`] | `CompiledAutomaton` |
 //! | [`AutomatonType`] | `CompiledAutomaton.AUTOMATON_TYPE` |
@@ -60,7 +60,7 @@ pub mod automata;
 pub mod automaton;
 pub mod automaton_provider;
 pub mod byte_run_automaton;
-pub mod case_folding;
+pub mod case_expansion;
 pub mod character_run_automaton;
 pub mod compiled_automaton;
 pub mod finite_strings_iterator;
@@ -86,7 +86,7 @@ pub use automaton::{
 };
 pub use automaton_provider::AutomatonProvider;
 pub use byte_run_automaton::ByteRunAutomaton;
-pub use case_folding::CaseFolding;
+pub use case_expansion::CaseExpansion;
 pub use character_run_automaton::CharacterRunAutomaton;
 pub use compiled_automaton::{AutomatonType, CompiledAutomaton};
 pub use finite_strings_iterator::FiniteStringsIterator;

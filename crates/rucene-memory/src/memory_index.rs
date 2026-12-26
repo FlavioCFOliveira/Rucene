@@ -328,7 +328,7 @@ impl SliceReader {
 // ---------------------------------------------------------------------------
 
 /// The `RecyclingByteBlockAllocator` Java hands to `new ByteBlockPool(...)`
-/// (`MemoryIndex.java:309-310`).
+/// (`MemoryIndex.java:459`).
 ///
 /// Java's `RecyclingByteBlockAllocator` extends `ByteBlockPool.Allocator`;
 /// Rucene's implements the sibling trait
@@ -1215,7 +1215,7 @@ impl MemoryIndex {
             // first time we add doc values for this field:
             let fi = &info.field_info;
             // Java passes `hasPayloads()` as the `omitNorms` argument
-            // (`MemoryIndex.java:548-549`); kept as is.
+            // (`MemoryIndex.java:841-842`); kept as is.
             let new_info = FieldInfo::new_full(
                 fi.name.clone(),
                 fi.number,
@@ -1368,10 +1368,11 @@ impl MemoryIndex {
         position_increment_gap: i32,
         offset_gap: i32,
     ) -> Result<()> {
-        let result = self.store_terms_inner(info, stream, position_increment_gap, offset_gap);
-        let closed = stream.close();
-        result?;
-        closed
+        rucene::util::IOUtils::try_with_resource(
+            stream,
+            |stream| self.store_terms_inner(info, stream, position_increment_gap, offset_gap),
+            |stream| stream.close(),
+        )
     }
 
     fn store_terms_inner(

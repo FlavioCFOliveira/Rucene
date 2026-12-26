@@ -18,7 +18,9 @@
 //! * A declaration replaces reflection: what the runner observes is what the
 //!   suite declares, so a declaration must state the Java modifiers and
 //!   types for the runner's validation, ordering and messages to match
-//!   Java's.
+//!   Java's. A type is declared by its name; the public types of `java.base`
+//!   are known by theirs ([`jdk_class`]), and any other a method names is
+//!   given to [`Method::type_declared_as`].
 //! * An annotation is a Rust value implementing [`JavaAnnotation`]; its
 //!   type is an [`AnnotationType`] constant, and `Class.getAnnotation`
 //!   is [`Class::get_annotation`] (which includes `@Inherited` annotations
@@ -36,9 +38,10 @@
 //!   [`Display`](std::fmt::Display).
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, Weak};
 
 use super::exception::{self, Throwable};
 pub use crate::annotations::AnnotationType;
@@ -335,6 +338,8 @@ pub struct Method {
     parameter_types: Vec<String>,
     exception_types: Vec<String>,
     annotations: Vec<AnnotationRef>,
+    /// The declarations of the types named above that are not the JDK's.
+    types: Vec<Arc<Class>>,
     body: MethodBody,
 }
 
@@ -356,6 +361,7 @@ impl Method {
             parameter_types: Vec::new(),
             exception_types: Vec::new(),
             annotations: Vec::new(),
+            types: Vec::new(),
             body: MethodBody::Abstract,
         }
     }
@@ -376,6 +382,26 @@ impl Method {
     pub fn params(mut self, types: &[&str]) -> Method {
         self.parameter_types = types.iter().map(|s| s.to_string()).collect();
         self
+    }
+
+    /// Declares the class a return or parameter type of this method names,
+    /// for [`type_class`](Self::type_class). The public types of `java.base`
+    /// need no declaration.
+    pub fn type_declared_as(mut self, class: &Arc<Class>) -> Method {
+        self.types.push(Arc::clone(class));
+        self
+    }
+
+    /// The class a return or parameter type of this method names: one given
+    /// to [`type_declared_as`](Self::type_declared_as), or a public type of
+    /// `java.base`. `None` for a primitive type, an array and a class nothing
+    /// declares.
+    pub fn type_class(&self, name: &str) -> Option<Arc<Class>> {
+        self.types
+            .iter()
+            .find(|class| class.name == name)
+            .cloned()
+            .or_else(|| jdk_class(name))
     }
 
     /// Sets the `throws` clause.
@@ -939,6 +965,7 @@ pub struct Class {
     name: String,
     modifiers: i32,
     superclass: Option<Arc<Class>>,
+    interfaces: Vec<Arc<Class>>,
     annotations: Vec<AnnotationRef>,
     methods: Vec<Arc<Method>>,
     fields: Vec<Arc<Field>>,
@@ -950,14 +977,19 @@ pub struct Class {
 
 impl fmt::Debug for Class {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "class {}", self.name)
+        fmt::Display::fmt(self, f)
     }
 }
 
 impl fmt::Display for Class {
-    /// `Class.toString()`: `class <name>`.
+    /// `Class.toString()`: `class <name>`, or `interface <name>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "class {}", self.name)
+        let kind = if self.is_interface() {
+            "interface"
+        } else {
+            "class"
+        };
+        write!(f, "{kind} {}", self.name)
     }
 }
 
@@ -981,6 +1013,29 @@ impl Class {
     /// `getSuperclass()`: `None` for a class extending `Object`.
     pub fn superclass(&self) -> Option<&Arc<Class>> {
         self.superclass.as_ref()
+    }
+
+    /// `getInterfaces()`: the interfaces the class declares it implements, or
+    /// the interface that it extends.
+    pub fn interfaces(&self) -> &[Arc<Class>] {
+        &self.interfaces
+    }
+
+    /// `isInterface()`.
+    pub fn is_interface(&self) -> bool {
+        self.modifiers & modifier::INTERFACE != 0
+    }
+
+    /// `isAssignableFrom(other)`: whether this is `Object`, `other` itself, or
+    /// one of its superclasses or superinterfaces.
+    pub fn is_assignable_from(&self, other: &Class) -> bool {
+        self.name == "java.lang.Object"
+            || self.name == other.name
+            || other
+                .superclass
+                .iter()
+                .chain(&other.interfaces)
+                .any(|parent| self.is_assignable_from(parent))
     }
 
     /// `getPackage().getName()`.
@@ -1093,6 +1148,38 @@ impl Class {
     }
 }
 
+/// The declaration of a public type of `java.base`, without its members:
+/// `Class.forName(name)`. `None` for any other name.
+///
+/// `data/java_base_types.tsv` lists each type of JDK 25 with its kind (`I` an
+/// interface, `A` an abstract class, `C` another), its superclass, empty for
+/// `Object`, and its interfaces.
+pub fn jdk_class(name: &str) -> Option<Arc<Class>> {
+    static TYPES: LazyLock<HashMap<&str, [&str; 3]>> = LazyLock::new(|| {
+        include_str!("data/java_base_types.tsv")
+            .lines()
+            .map(|line| {
+                let mut columns = line.split('\t');
+                let mut next = || columns.next().unwrap_or("");
+                (next(), [next(), next(), next()])
+            })
+            .collect()
+    });
+    let &[kind, superclass, interfaces] = TYPES.get(name)?;
+    let mut class = Class::builder(name).modifiers(match kind {
+        "I" => modifier::PUBLIC | modifier::INTERFACE | modifier::ABSTRACT,
+        "A" => modifier::PUBLIC | modifier::ABSTRACT,
+        _ => modifier::PUBLIC,
+    });
+    if let Some(superclass) = jdk_class(superclass) {
+        class = class.extends(&superclass);
+    }
+    for interface in interfaces.split(',').filter_map(jdk_class) {
+        class = class.implements(&interface);
+    }
+    Some(class.build())
+}
+
 /// Declares a [`Class`].
 pub struct ClassBuilder {
     class: Class,
@@ -1107,6 +1194,7 @@ impl Class {
                 name: name.into(),
                 modifiers: modifier::PUBLIC,
                 superclass: None,
+                interfaces: Vec::new(),
                 annotations: Vec::new(),
                 methods: Vec::new(),
                 fields: Vec::new(),
@@ -1128,6 +1216,12 @@ impl ClassBuilder {
     /// `extends superclass`.
     pub fn extends(mut self, superclass: &Arc<Class>) -> ClassBuilder {
         self.class.superclass = Some(Arc::clone(superclass));
+        self
+    }
+
+    /// `implements interface` (`extends`, for an interface).
+    pub fn implements(mut self, interface: &Arc<Class>) -> ClassBuilder {
+        self.class.interfaces.push(Arc::clone(interface));
         self
     }
 

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.SeedUtils`
-//! (randomizedtesting 2.8.1, `SeedUtils.java`).
+//! (randomizedtesting 2.9.2, `SeedUtils.java`).
 
 use crate::jdk::exception::illegal_argument;
 use crate::randomness::Randomness;

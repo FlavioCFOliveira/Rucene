@@ -13,7 +13,7 @@ use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
 ///
 /// Equivalent to the `final class org.apache.lucene.search.ConjunctionUtils`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java threads two parallel lists — the
+/// **Divergence from Lucene 10.6.1.** Java threads two parallel lists — the
 /// iterators and the two-phase iterators — through the builders, because the
 /// approximation of a two-phase iterator can be referenced from both. Rust
 /// cannot own an approximation apart from its iterator, so the two lists become
@@ -115,11 +115,9 @@ impl ConjunctionUtils {
     /// Adds an iterator.
     ///
     /// Equivalent to `ConjunctionUtils.addIterator(DocIdSetIterator,
-    /// List<DocIdSetIterator>, List<TwoPhaseIterator>)`. Java additionally
-    /// flattens nested conjunctions and unwraps two-phase iterators hidden
-    /// behind an erased iterator; see the
-    /// [`conjunction_disi`] module for why
-    /// this port cannot.
+    /// List<DocIdSetIterator>, List<TwoPhaseIterator>)`: nested conjunctions
+    /// are flattened and two-phase iterators are unwrapped; see the
+    /// [`conjunction_disi`] module.
     pub fn add_iterator(iterator: Box<dyn DocIdSetIterator>, members: &mut Vec<ConjunctionMember>) {
         conjunction_disi::add_iterator(iterator, members);
     }

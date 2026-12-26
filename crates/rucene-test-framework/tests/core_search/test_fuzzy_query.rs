@@ -756,10 +756,10 @@ impl QueryVisitor for MatchingVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
         self.visited = true;
-        let a = automaton();
+        let a = automaton().expect("the query has a run automaton");
         assert_matches(&a, "blob");
         assert_matches(&a, "bolb");
         assert_matches(&a, "blobby");

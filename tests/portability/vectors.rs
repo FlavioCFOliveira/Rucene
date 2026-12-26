@@ -2,7 +2,7 @@
 //!
 //! Every test drives the same document table through Rucene's indexing chain
 //! and through a Java harness that indexes the identical documents with Apache
-//! Lucene Core 10.5.0, then asserts three ways:
+//! Lucene Core 10.6.1, then asserts three ways:
 //!
 //! 1. the `.vec`, `.vemf`, `.vem` and `.vex` files the two sides write are
 //!    **byte for byte identical**;
@@ -604,7 +604,7 @@ fn read_with_rucene(
 ) -> Vec<String> {
     let directory: Arc<dyn Directory> = Arc::new(FSDirectory::open(dir).expect("directory"));
     let context = &*DEFAULT_IO_CONTEXT;
-    let read_state = SegmentReadState::new(&*directory, segment_info, field_infos, context);
+    let read_state = SegmentReadState::new(directory.clone(), segment_info, field_infos, context);
     let codec = ensure_codec();
     if !field_infos.iter().any(|info| info.vector_dimension != 0) {
         return Vec::new();

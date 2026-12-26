@@ -1,12 +1,12 @@
-# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.5.0, JDK 25): TestGeoPointSuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.6.1, JDK 25): TestGeoPointSuiteDraws, next random().nextLong() after each test and the class
 DEADBEEF	#class	next	-1102110927425240565
 DEADBEEF	#counts	run=42 fail=0 assume=2	-
-DEADBEEF	testAllLatEqual	next	-1122761941511730802
-DEADBEEF	testAllLonEqual	next	-3427746355301839105
-DEADBEEF	testBoxBasics	next	-6903827776152708800
+DEADBEEF	testAllLatEqual	next	6771672426725765937
+DEADBEEF	testAllLonEqual	next	887403624974821487
+DEADBEEF	testBoxBasics	next	-6913472342196970087
 DEADBEEF	testBoxInvalidCoordinates	next	2289958836970433107
 DEADBEEF	testBoxNull	next	4234411800243799393
-DEADBEEF	testDistanceBasics	next	-3177932468446072514
+DEADBEEF	testDistanceBasics	next	7961003995520950344
 DEADBEEF	testDistanceIllegal	next	7053712622106662301
 DEADBEEF	testDistanceInf	next	-9075246639758851313
 DEADBEEF	testDistanceNaN	next	3537421145518672377
@@ -17,37 +17,37 @@ DEADBEEF	testIndexExtremeValues	next	-1911868745898686410
 DEADBEEF	testIndexInfValues	next	-4664233150302792411
 DEADBEEF	testIndexNaNValues	next	-4006751091444545148
 DEADBEEF	testIndexOutOfRangeValues	next	-6431148131320948115
-DEADBEEF	testLowCardinality	next	90048087271105853
-DEADBEEF	testMultiPolygonBasics	next	-1422478796534672787
+DEADBEEF	testLowCardinality	next	-3169899833373754377
+DEADBEEF	testMultiPolygonBasics	next	-6535383752837324436
 DEADBEEF	testMultiValued	next	-105582729655293076
-DEADBEEF	testNarrowPolygonCloseToNorthPole	next	4095117847301582666
-DEADBEEF	testPolygonBasics	next	-2508041382339498516
-DEADBEEF	testPolygonHole	next	7728976356640009058
-DEADBEEF	testPolygonHoleExcludes	next	-5148677276402062143
+DEADBEEF	testNarrowPolygonCloseToNorthPole	next	2478291917538015791
+DEADBEEF	testPolygonBasics	next	-1788047442154033659
+DEADBEEF	testPolygonHole	next	-6617871177177995243
+DEADBEEF	testPolygonHoleExcludes	next	-5051540688501694881
 DEADBEEF	testPolygonNullField	next	9000292079704441678
-DEADBEEF	testRandomBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+DEADBEEF	testRandomBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
 DEADBEEF	testRandomDistance	next	-2568018029378312959
-DEADBEEF	testRandomDistanceHuge	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-DEADBEEF	testRandomMedium	next	2952029327514486574
-DEADBEEF	testRandomTiny	next	6713431147464153311
-DEADBEEF	testRectBoundariesAreInclusive	next	-4003413675431113489
-DEADBEEF	testSamePointManyTimes	next	5247194243578821093
+DEADBEEF	testRandomDistanceHuge	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+DEADBEEF	testRandomMedium	next	3647640867128728182
+DEADBEEF	testRandomTiny	next	-4466287699483710684
+DEADBEEF	testRectBoundariesAreInclusive	next	1268357368019643438
+DEADBEEF	testSamePointManyTimes	next	390009749083372871
 DEADBEEF	testSmallSetDateline	next	-3721246835792064775
 DEADBEEF	testSmallSetDistance	next	-2954212526827683704
 DEADBEEF	testSmallSetDistanceDateline	next	-8579617399207700626
 DEADBEEF	testSmallSetDistanceNotEmpty	next	4761149210913079882
-DEADBEEF	testSmallSetHugeDistance	next	6887082010335718007
+DEADBEEF	testSmallSetHugeDistance	next	928767992286058821
 DEADBEEF	testSmallSetMultiValued	next	-8559263466795385882
-DEADBEEF	testSmallSetPoly	next	6172686608395410724
+DEADBEEF	testSmallSetPoly	next	-3132575173722449535
 DEADBEEF	testSmallSetPolyWholeMap	next	7141831622192099691
 DEADBEEF	testSmallSetRect	next	-7418827894457996220
 DEADBEEF	testSmallSetTinyDistance	next	-7680331304719348218
-DEADBEEF	testSmallSetWholeMap	next	-6610530592897052853
+DEADBEEF	testSmallSetWholeMap	next	6616246748792108574
 1	#class	next	-4858577266716027640
 1	#counts	run=42 fail=0 assume=2	-
-1	testAllLatEqual	next	-4503841409920657974
-1	testAllLonEqual	next	-6587650076990727801
-1	testBoxBasics	next	7718587727438354739
+1	testAllLatEqual	next	-4337878726440982073
+1	testAllLonEqual	next	-8340868104516904449
+1	testBoxBasics	next	5239262918891664272
 1	testBoxInvalidCoordinates	next	5093958461400373975
 1	testBoxNull	next	-103972710543681555
 1	testDistanceBasics	next	-435763148860715570
@@ -61,25 +61,25 @@ DEADBEEF	testSmallSetWholeMap	next	-6610530592897052853
 1	testIndexInfValues	next	-6278468595311808372
 1	testIndexNaNValues	next	5676376477451274156
 1	testIndexOutOfRangeValues	next	-5549637878133542249
-1	testLowCardinality	next	9135226790999775448
-1	testMultiPolygonBasics	next	7623232402804195269
+1	testLowCardinality	next	-492250340156459370
+1	testMultiPolygonBasics	next	8574082884096116908
 1	testMultiValued	next	-4489150927180625003
-1	testNarrowPolygonCloseToNorthPole	next	8784994845739465616
-1	testPolygonBasics	next	2685520844312579059
-1	testPolygonHole	next	3000445480989364812
-1	testPolygonHoleExcludes	next	-8743332022338204666
+1	testNarrowPolygonCloseToNorthPole	next	243245868746587593
+1	testPolygonBasics	next	5455899612871748438
+1	testPolygonHole	next	-8154187994800530673
+1	testPolygonHoleExcludes	next	-1931956961150458311
 1	testPolygonNullField	next	6108579286532891613
-1	testRandomBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-1	testRandomDistance	next	4631726767515004912
-1	testRandomDistanceHuge	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-1	testRandomMedium	next	3556477021123344988
-1	testRandomTiny	next	-8034430606465325460
-1	testRectBoundariesAreInclusive	next	-1124249473575861433
-1	testSamePointManyTimes	next	-2940462450801084041
+1	testRandomBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+1	testRandomDistance	next	-5837679438307102422
+1	testRandomDistanceHuge	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+1	testRandomMedium	next	6026118957917306362
+1	testRandomTiny	next	3940314579808782892
+1	testRectBoundariesAreInclusive	next	4467265943139873109
+1	testSamePointManyTimes	next	-2684388182019913323
 1	testSmallSetDateline	next	3623886508921829032
 1	testSmallSetDistance	next	-3162539429104776857
 1	testSmallSetDistanceDateline	next	6102270088242654416
-1	testSmallSetDistanceNotEmpty	next	8909444209500449091
+1	testSmallSetDistanceNotEmpty	next	1413857615602611710
 1	testSmallSetHugeDistance	next	-1481326922884513179
 1	testSmallSetMultiValued	next	-2693893107938684153
 1	testSmallSetPoly	next	4624724397135628131
@@ -89,12 +89,12 @@ DEADBEEF	testSmallSetWholeMap	next	-6610530592897052853
 1	testSmallSetWholeMap	next	7077891455181237118
 C0FFEE	#class	next	-5650779007555401759
 C0FFEE	#counts	run=42 fail=0 assume=2	-
-C0FFEE	testAllLatEqual	next	2888014934161249696
-C0FFEE	testAllLonEqual	next	7259260441268150766
-C0FFEE	testBoxBasics	next	-6070260721965542065
+C0FFEE	testAllLatEqual	next	1531970485242310411
+C0FFEE	testAllLonEqual	next	3695913100864112942
+C0FFEE	testBoxBasics	next	516456230521643683
 C0FFEE	testBoxInvalidCoordinates	next	5628113262146289333
 C0FFEE	testBoxNull	next	-5537550484466276710
-C0FFEE	testDistanceBasics	next	2844210688825848282
+C0FFEE	testDistanceBasics	next	-5077415685518454166
 C0FFEE	testDistanceIllegal	next	-1988757397761697421
 C0FFEE	testDistanceInf	next	-118618170684766485
 C0FFEE	testDistanceNaN	next	3233953311521809973
@@ -105,29 +105,29 @@ C0FFEE	testIndexExtremeValues	next	4881152738587253202
 C0FFEE	testIndexInfValues	next	-5143125525052619184
 C0FFEE	testIndexNaNValues	next	5611176308937756028
 C0FFEE	testIndexOutOfRangeValues	next	-7335983366086628408
-C0FFEE	testLowCardinality	next	5870192145459463935
+C0FFEE	testLowCardinality	next	-9139360286781207558
 C0FFEE	testMultiPolygonBasics	next	7704017996149297759
-C0FFEE	testMultiValued	next	3079935415835119710
-C0FFEE	testNarrowPolygonCloseToNorthPole	next	7788197236724720808
-C0FFEE	testPolygonBasics	next	7440356703421726077
-C0FFEE	testPolygonHole	next	608142575434385449
-C0FFEE	testPolygonHoleExcludes	next	6496125848227297379
+C0FFEE	testMultiValued	next	-6261179506211684142
+C0FFEE	testNarrowPolygonCloseToNorthPole	next	1538433126932837019
+C0FFEE	testPolygonBasics	next	-1118815224519998779
+C0FFEE	testPolygonHole	next	5705675685537731904
+C0FFEE	testPolygonHoleExcludes	next	3157892007512380247
 C0FFEE	testPolygonNullField	next	3578735072866608618
-C0FFEE	testRandomBig	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
+C0FFEE	testRandomBig	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
 C0FFEE	testRandomDistance	next	-6192793651737066852
-C0FFEE	testRandomDistanceHuge	A	'nightly' test group is disabled (@org.apache.lucene.tests.util.LuceneTestCase.Nightly())
-C0FFEE	testRandomMedium	next	1349211692115571886
-C0FFEE	testRandomTiny	next	-5037206546871171461
+C0FFEE	testRandomDistanceHuge	A	'nightly' test group is not enabled (annotation: @org.apache.lucene.tests.util.LuceneTestCase.Nightly(), sys property: tests.nightly)
+C0FFEE	testRandomMedium	next	4619583454059403686
+C0FFEE	testRandomTiny	next	-2677303881583347349
 C0FFEE	testRectBoundariesAreInclusive	next	-1432523219477268710
-C0FFEE	testSamePointManyTimes	next	-678718035925681393
+C0FFEE	testSamePointManyTimes	next	3483482382883821484
 C0FFEE	testSmallSetDateline	next	-1897026199706625189
 C0FFEE	testSmallSetDistance	next	5115510619360314405
-C0FFEE	testSmallSetDistanceDateline	next	399852337760521346
+C0FFEE	testSmallSetDistanceDateline	next	-3936706517337043627
 C0FFEE	testSmallSetDistanceNotEmpty	next	2268641967439256604
 C0FFEE	testSmallSetHugeDistance	next	-3263278873776513435
 C0FFEE	testSmallSetMultiValued	next	-3438907243347494306
-C0FFEE	testSmallSetPoly	next	-8775422087007494213
+C0FFEE	testSmallSetPoly	next	8421821306993725686
 C0FFEE	testSmallSetPolyWholeMap	next	-5144966032034205275
 C0FFEE	testSmallSetRect	next	-1020087960979491231
 C0FFEE	testSmallSetTinyDistance	next	-5282450317524943084
-C0FFEE	testSmallSetWholeMap	next	2762383412912637083
+C0FFEE	testSmallSetWholeMap	next	2001485081698942111

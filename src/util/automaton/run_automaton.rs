@@ -4,13 +4,14 @@
 use crate::error::{LuceneError, Result};
 use crate::util::{Accountable, FixedBitSet, RamUsageEstimator};
 
-use super::automaton::{append_char_string, Automaton, Transition};
+use super::automaton::{append_char_string, throw_array_index, Automaton, Transition};
+use std::sync::Arc;
 
 /// A runnable automaton accepting a byte array as input.
 ///
 /// Equivalent to `org.apache.lucene.util.automaton.ByteRunnable`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene names the two methods `getSize()` and `run(byte[], int, int)`. This port
 /// keeps the pre-existing Rucene names [`ByteRunnable::size`] and
@@ -58,7 +59,8 @@ pub trait ByteRunnable {
 /// implementation inheritance.
 #[derive(Clone, Debug)]
 pub struct RunAutomaton {
-    automaton: Automaton,
+    /// Shared with whoever built this table, as the Java reference is.
+    automaton: Arc<Automaton>,
     alphabet_size: i32,
     size: i32,
     accept: FixedBitSet,
@@ -77,7 +79,11 @@ impl RunAutomaton {
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) if the automaton is not
     /// deterministic.
-    pub fn new(a: Automaton, alphabet_size: i32) -> Result<Self> {
+    pub fn new(a: impl Into<Arc<Automaton>>, alphabet_size: i32) -> Result<Self> {
+        Self::from_shared(a.into(), alphabet_size)
+    }
+
+    fn from_shared(a: Arc<Automaton>, alphabet_size: i32) -> Result<Self> {
         if !a.is_deterministic() {
             return Err(LuceneError::illegal_argument(
                 "Automaton must be deterministic".to_string(),
@@ -145,7 +151,7 @@ impl RunAutomaton {
     }
 
     /// Returns the source automaton used to build this table.
-    pub fn automaton(&self) -> &Automaton {
+    pub fn automaton(&self) -> &Arc<Automaton> {
         &self.automaton
     }
 
@@ -189,13 +195,24 @@ impl RunAutomaton {
     /// Returns `-1` if no such state is obtained. (If the original [`Automaton`] had
     /// no dead states, `-1` is returned here if and only if a dead state is entered
     /// in an equivalent automaton with a total transition function.)
+    ///
+    /// # Panics
+    ///
+    /// With Java's `ArrayIndexOutOfBoundsException` for a state that does not
+    /// exist, such as the `-1` a previous call returned.
     pub fn step(&self, state: i32, c: i32) -> i32 {
         debug_assert!(c < self.alphabet_size);
-        if c as usize >= self.classmap.len() {
-            self.transitions[state as usize * self.points.len() + self.get_char_class(c) as usize]
+        let class = if c as usize >= self.classmap.len() {
+            self.get_char_class(c)
         } else {
-            self.transitions
-                [state as usize * self.points.len() + self.classmap[c as usize] as usize]
+            self.classmap[c as usize]
+        };
+        let index = state
+            .wrapping_mul(self.points.len() as i32)
+            .wrapping_add(class);
+        match self.transitions.get(index as usize) {
+            Some(&next) => next,
+            None => throw_array_index(index, self.transitions.len()),
         }
     }
 }

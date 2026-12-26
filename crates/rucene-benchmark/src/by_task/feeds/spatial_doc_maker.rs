@@ -49,7 +49,7 @@ static SPATIAL_STRATEGY_CACHE: LazyLock<Mutex<HashMap<i32, Arc<dyn SpatialStrate
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The anonymous `AbstractMap<String, String>` of
-/// `makeSpatialStrategy(Config)` (`SpatialDocMaker.java:72-85`): a `Map`
+/// `makeSpatialStrategy(Config)` (`SpatialDocMaker.java:73-85`): a `Map`
 /// view of `Config` that prefixes keys with "spatial.". `get` reads the
 /// configuration when called, so a by-round value is the one of the round
 /// current at that read; `entrySet()` (and with it `AbstractMap`'s
@@ -389,9 +389,16 @@ impl DocMakerClass for SpatialDocMaker {
         Ok(())
     }
 
-    fn make_document(&self) -> Result<Document> {
+    fn make_document(&self) -> Result<Arc<Document>> {
         let doc_state = self.inner.get_doc_state()?;
-        let mut doc = self.inner.make_document()?;
+        let made = self.inner.make_document()?;
+        // Java adds the spatial fields to the reused document, which the next
+        // `makeDocument` clears; here that document is shared with the doc
+        // state, so they go to a document holding its fields.
+        let mut doc = Document::new();
+        for f in made.get_fields() {
+            doc.add_shared(Arc::clone(f));
+        }
 
         // Set SPATIAL_FIELD from body
         let name = jdk::lock(&doc_state)
@@ -416,10 +423,10 @@ impl DocMakerClass for SpatialDocMaker {
                 doc.add_shared(f);
             }
         }
-        Ok(doc)
+        Ok(Arc::new(doc))
     }
 
-    fn make_document_of_size(&self, _size: i32) -> Result<Document> {
+    fn make_document_of_size(&self, _size: i32) -> Result<Arc<Document>> {
         // TODO consider abusing the 'size' notion to number of shapes per document
         Err(LuceneError::unchecked_with_message(
             "java.lang.UnsupportedOperationException",

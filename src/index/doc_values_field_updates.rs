@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use std::sync::Arc;
+
 use crate::error::{LuceneError, Result};
 use crate::index::doc_values::{BinaryDocValues, DocValuesIterator, NumericDocValues};
 use crate::index::DocValuesType;
@@ -33,7 +35,7 @@ const SHIFT: u32 = 1;
 
 /// The values of the numeric subclass: a `PagedGrowableWriter` when the value
 /// range is not known up front, a `PagedMutable` sized for it otherwise
-/// (`NumericDocValuesFieldUpdates.java:66-84`).
+/// (`NumericDocValuesFieldUpdates.java:66-93`).
 enum NumericValues {
     Growable(PagedGrowableWriter),
     Fixed(PagedMutable),
@@ -58,13 +60,6 @@ impl NumericValues {
         match self {
             Self::Growable(values) => *values = resized(values, size),
             Self::Fixed(values) => *values = resized(values, size),
-        }
-    }
-
-    fn copy(&self) -> Self {
-        match self {
-            Self::Growable(values) => Self::Growable(resized(values, values.size())),
-            Self::Fixed(values) => Self::Fixed(resized(values, values.size())),
         }
     }
 
@@ -133,7 +128,7 @@ pub struct DocValuesFieldUpdates {
     /// Maximum document ID for this segment.
     max_doc: i32,
     /// Packed doc entries, `(doc << SHIFT) | hasValueMask`, in a `PagedMutable`
-    /// of `bitsRequired(maxDoc - 1) + SHIFT` bits (`DocValuesFieldUpdates.java:252-262`).
+    /// of `bitsRequired(maxDoc - 1) + SHIFT` bits (`DocValuesFieldUpdates.java:256-266`).
     docs: PagedMutable,
     /// The subclass's own arrays.
     values: Values,
@@ -141,6 +136,9 @@ pub struct DocValuesFieldUpdates {
     size: usize,
     /// Whether `finish()` has been called.
     finished: bool,
+    /// Whether any document's value was reset (removed); such a buffer cannot
+    /// take the sparse incremental path.
+    any_reset: bool,
     /// The subclass state when this instance is
     /// `NumericDocValuesFieldUpdates.SingleValueNumericDocValuesFieldUpdates`;
     /// see [`new_single_value_numeric`](Self::new_single_value_numeric).
@@ -152,14 +150,14 @@ pub struct DocValuesFieldUpdates {
 ///
 /// Equivalent to
 /// `org.apache.lucene.index.NumericDocValuesFieldUpdates.SingleValueNumericDocValuesFieldUpdates`
-/// (`NumericDocValuesFieldUpdates.java:136-235`), which
+/// (`NumericDocValuesFieldUpdates.java:145-250`), which
 /// `FrozenBufferedUpdates.applyDocValuesUpdates` builds instead of the general
 /// packed form when the buffered updates of a field carry a single value
-/// (`FrozenBufferedUpdates.java:284-298`): the value is kept once, and the
+/// (`FrozenBufferedUpdates.java:284-304`): the value is kept once, and the
 /// documents in a sparse bitset, with a second bitset marking the documents
 /// whose last update was a reset.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class extends
+/// **Divergence from Lucene 10.6.1.** Java's class extends
 /// `DocValuesFieldUpdates`; this port's [`DocValuesFieldUpdates`] is one
 /// concrete type — it already stands for both `NumericDocValuesFieldUpdates`
 /// and `BinaryDocValuesFieldUpdates` — so the subclass's own state is this
@@ -246,15 +244,20 @@ impl DocValuesFieldUpdates {
     /// Creates a new, empty update buffer of a numeric field whose value range
     /// is not known, or of a binary field.
     ///
+    /// A sorted-numeric update sets one value per document, so it shares the
+    /// numeric buffer and only keeps its own type
+    /// (`NumericDocValuesFieldUpdates(long, String, DocValuesType, int)`).
+    ///
     /// Equivalent to `new NumericDocValuesFieldUpdates(long delGen, String
-    /// field, int maxDoc)` for [`DocValuesType::NUMERIC`]
-    /// (`NumericDocValuesFieldUpdates.java:69-74`) and to `new
+    /// field, int maxDoc)` for [`DocValuesType::NUMERIC`] and
+    /// [`DocValuesType::SORTED_NUMERIC`]
+    /// (`NumericDocValuesFieldUpdates.java:69-78`) and to `new
     /// BinaryDocValuesFieldUpdates(long delGen, String field, int maxDoc)` for
     /// [`DocValuesType::BINARY`] (`BinaryDocValuesFieldUpdates.java:76-81`).
     ///
     /// # Panics
     ///
-    /// Panics if `dv_type` is neither of the two, or `max_doc` is not
+    /// Panics if `dv_type` is none of the three, or `max_doc` is not
     /// positive, where Java's constructors throw.
     pub fn new(
         max_doc: i32,
@@ -263,7 +266,7 @@ impl DocValuesFieldUpdates {
         dv_type: DocValuesType,
     ) -> Self {
         let values = match dv_type {
-            DocValuesType::NUMERIC => Values::Numeric {
+            DocValuesType::NUMERIC | DocValuesType::SORTED_NUMERIC => Values::Numeric {
                 values: NumericValues::Growable(
                     PagedGrowableWriter::new(1, PAGE_SIZE, 1, PackedInts::DEFAULT)
                         .expect("INVARIANT: one 1-bit value is a legal paged writer"),
@@ -278,7 +281,7 @@ impl DocValuesFieldUpdates {
                 values: BytesRefBuilder::new(),
             },
             other => unreachable!(
-                "INVARIANT: only numeric and binary updates exist (no subclass for {other:?})"
+                "INVARIANT: only numeric, sorted-numeric and binary updates exist (no subclass for {other:?})"
             ),
         };
         Self::with_values(max_doc, del_gen, field, dv_type, values)
@@ -289,9 +292,9 @@ impl DocValuesFieldUpdates {
     ///
     /// Equivalent to `new NumericDocValuesFieldUpdates(long delGen, String
     /// field, long minValue, long maxValue, int maxDoc)`
-    /// (`NumericDocValuesFieldUpdates.java:76-84`), which
+    /// (`NumericDocValuesFieldUpdates.java:80-93`), which
     /// `FrozenBufferedUpdates.applyDocValuesUpdates` builds for buffered
-    /// updates of more than one value (`FrozenBufferedUpdates.java:291-298`):
+    /// updates of more than one value (`FrozenBufferedUpdates.java:296-304`):
     /// the values are stored as `value - minValue` in a `PagedMutable` of
     /// `unsignedBitsRequired(maxValue - minValue)` bits.
     ///
@@ -301,6 +304,33 @@ impl DocValuesFieldUpdates {
     pub fn new_numeric_with_range(
         del_gen: i64,
         field: impl Into<String>,
+        min_value: i64,
+        max_value: i64,
+        max_doc: i32,
+    ) -> Self {
+        Self::new_numeric_with_range_of_type(
+            del_gen,
+            field,
+            DocValuesType::NUMERIC,
+            min_value,
+            max_value,
+            max_doc,
+        )
+    }
+
+    /// [`new_numeric_with_range`](Self::new_numeric_with_range) for a numeric
+    /// or sorted-numeric field, as `dv_type` says.
+    ///
+    /// Equivalent to `new NumericDocValuesFieldUpdates(long delGen, String
+    /// field, DocValuesType type, long minValue, long maxValue, int maxDoc)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max_doc` is not positive.
+    pub fn new_numeric_with_range_of_type(
+        del_gen: i64,
+        field: impl Into<String>,
+        dv_type: DocValuesType,
         min_value: i64,
         max_value: i64,
         max_doc: i32,
@@ -317,11 +347,11 @@ impl DocValuesFieldUpdates {
             ),
             min_value,
         };
-        Self::with_values(max_doc, del_gen, field, DocValuesType::NUMERIC, values)
+        Self::with_values(max_doc, del_gen, field, dv_type, values)
     }
 
     /// The base class constructor, `DocValuesFieldUpdates(int maxDoc, long
-    /// delGen, String field, DocValuesType type)` (`DocValuesFieldUpdates.java:252-262`).
+    /// delGen, String field, DocValuesType type)` (`DocValuesFieldUpdates.java:256-266`).
     fn with_values(
         max_doc: i32,
         del_gen: i64,
@@ -343,6 +373,7 @@ impl DocValuesFieldUpdates {
             values,
             size: 0,
             finished: false,
+            any_reset: false,
             single_value: None,
         }
     }
@@ -359,13 +390,28 @@ impl DocValuesFieldUpdates {
         max_doc: i32,
         value: i64,
     ) -> Self {
-        let mut updates = Self::with_values(
-            max_doc,
+        Self::new_single_value_numeric_of_type(
             del_gen,
             field,
             DocValuesType::NUMERIC,
-            Values::SingleValue,
-        );
+            max_doc,
+            value,
+        )
+    }
+
+    /// [`new_single_value_numeric`](Self::new_single_value_numeric) for a
+    /// numeric or sorted-numeric field, as `dv_type` says.
+    ///
+    /// Equivalent to `new SingleValueNumericDocValuesFieldUpdates(long delGen,
+    /// String field, DocValuesType type, int maxDoc, long value)`.
+    pub fn new_single_value_numeric_of_type(
+        del_gen: i64,
+        field: impl Into<String>,
+        dv_type: DocValuesType,
+        max_doc: i32,
+        value: i64,
+    ) -> Self {
+        let mut updates = Self::with_values(max_doc, del_gen, field, dv_type, Values::SingleValue);
         updates.single_value = Some(SingleValueNumericDocValuesFieldUpdates::new(max_doc, value));
         updates
     }
@@ -424,7 +470,7 @@ impl DocValuesFieldUpdates {
             return Err(LuceneError::unsupported_operation(String::new()));
         }
         // `NumericDocValuesFieldUpdates.add(int, long)`
-        // (`NumericDocValuesFieldUpdates.java:97-100`).
+        // (`NumericDocValuesFieldUpdates.java:106-109`).
         let idx = self.add_internal(doc, HAS_VALUE_MASK)? as i64;
         if let Values::Numeric { values, min_value } = &mut self.values {
             values.set(idx, value.wrapping_sub(*min_value));
@@ -445,7 +491,7 @@ impl DocValuesFieldUpdates {
     pub fn add_binary(&mut self, doc: i32, value: &BytesRef) -> Result<()> {
         // `SingleValueNumericDocValuesFieldUpdates.add(int, BytesRef)` and
         // `NumericDocValuesFieldUpdates.add(int, BytesRef)` throw
-        // `UnsupportedOperationException` (`NumericDocValuesFieldUpdates.java:87-89`).
+        // `UnsupportedOperationException` (`NumericDocValuesFieldUpdates.java:96-98`).
         if self.single_value.is_some() || !matches!(self.values, Values::Binary { .. }) {
             return Err(LuceneError::unsupported_operation(String::new()));
         }
@@ -469,7 +515,7 @@ impl DocValuesFieldUpdates {
     /// and returns its index.
     ///
     /// Equivalent to `DocValuesFieldUpdates.add(int)`
-    /// (`DocValuesFieldUpdates.java:366-368`), `addInternal(doc,
+    /// (`DocValuesFieldUpdates.java:376-378`), `addInternal(doc,
     /// HAS_VALUE_MASK)`; package private in Java, `pub` for
     /// `TestDocValuesFieldUpdates`.
     ///
@@ -489,9 +535,10 @@ impl DocValuesFieldUpdates {
     /// As `add_internal`.
     ///
     pub fn reset(&mut self, doc: i32) -> Result<()> {
+        self.any_reset = true;
         // `SingleValueNumericDocValuesFieldUpdates.reset(int)` marks the
         // document in both bitsets instead of recording an entry; it asserts
-        // nothing about `doc` (`NumericDocValuesFieldUpdates.java:170-177`).
+        // nothing about `doc` (`NumericDocValuesFieldUpdates.java:184-192`).
         if let Some(single) = self.single_value.as_mut() {
             single.reset(doc, self.max_doc);
             return Ok(());
@@ -499,8 +546,16 @@ impl DocValuesFieldUpdates {
         self.add_internal(doc, HAS_NO_VALUE_MASK).map(|_| ())
     }
 
+    /// Returns whether this buffer removed any document's value, as opposed to
+    /// only setting values.
+    ///
+    /// Equivalent to `DocValuesFieldUpdates.anyReset()`.
+    pub fn any_reset(&self) -> bool {
+        self.any_reset
+    }
+
     /// Equivalent to `DocValuesFieldUpdates.addInternal(int, long)`
-    /// (`DocValuesFieldUpdates.java:370-388`): the structures grow only when
+    /// (`DocValuesFieldUpdates.java:380-398`): the structures grow only when
     /// they are full, through `grow(size + 1)`.
     ///
     /// # Errors
@@ -508,7 +563,7 @@ impl DocValuesFieldUpdates {
     /// `IllegalState("already finished")` once [`finish`](Self::finish) ran,
     /// and `IllegalState("cannot support more than Integer.MAX_VALUE
     /// doc/value entries")` when the buffer already holds `Integer.MAX_VALUE`
-    /// entries (`DocValuesFieldUpdates.java:371-380`).
+    /// entries (`DocValuesFieldUpdates.java:381-390`).
     ///
     /// # Panics
     ///
@@ -693,64 +748,22 @@ impl DocValuesFieldUpdates {
     ///
     /// Equivalent to `DocValuesFieldUpdates.iterator()`.
     pub fn iterator(&self) -> DocValuesFieldUpdatesIterator<'_> {
-        // `SingleValueNumericDocValuesFieldUpdates.iterator()` iterates its
-        // bitset with a `BitSetIterator(bitSet, maxDoc)` and, unlike the base
-        // class, does not call `ensureFinished()`.
-        if let Some(single) = self.single_value.as_ref() {
-            return DocValuesFieldUpdatesIterator::single_value(single, self.max_doc, self.del_gen);
-        }
-        // `ensureFinished()`: `IllegalStateException("call finish first")`.
-        assert!(
-            self.finished,
-            "java.lang.IllegalStateException: call finish first"
-        );
-        DocValuesFieldUpdatesIterator::new(self.size, &self.docs, &self.values, self.del_gen)
+        DocValuesFieldUpdatesIterator::new(UpdatesHandle::Borrowed(self))
     }
 
-    /// Creates a deep copy of this update buffer, suitable for carrying into
-    /// a merge.
-    ///
-    /// Equivalent to `DocValuesFieldUpdates.clone()`.
-    pub fn clone_for_merge(&self) -> Self {
-        Self {
-            field: self.field.clone(),
-            dv_type: self.dv_type,
-            del_gen: self.del_gen,
-            max_doc: self.max_doc,
-            docs: resized(&self.docs, self.docs.size()),
-            values: match &self.values {
-                Values::Numeric { values, min_value } => Values::Numeric {
-                    values: values.copy(),
-                    min_value: *min_value,
-                },
-                Values::Binary {
-                    offsets,
-                    lengths,
-                    values,
-                } => {
-                    let mut copy = BytesRefBuilder::new();
-                    copy.copy_bytes(values.bytes(), 0, values.length());
-                    Values::Binary {
-                        offsets: resized(offsets, offsets.size()),
-                        lengths: resized(lengths, lengths.size()),
-                        values: copy,
-                    }
-                }
-                Values::SingleValue => Values::SingleValue,
-            },
-            size: self.size,
-            finished: true,
-            single_value: self.single_value.clone(),
-        }
+    /// [`iterator`](Self::iterator) for a caller that outlives the borrow of
+    /// the updates: the iterator shares them, as a Java iterator does.
+    pub(crate) fn shared_iterator(self: &Arc<Self>) -> DocValuesFieldUpdatesIterator<'static> {
+        DocValuesFieldUpdatesIterator::new(UpdatesHandle::Shared(Arc::clone(self)))
     }
 }
 
 impl Accountable for DocValuesFieldUpdates {
     /// Equivalent to `ramBytesUsed()` of the concrete subclass:
-    /// `NumericDocValuesFieldUpdates.java:129-134`,
+    /// `NumericDocValuesFieldUpdates.java:138-143`,
     /// `BinaryDocValuesFieldUpdates.java:135-143` and
-    /// `NumericDocValuesFieldUpdates.java:190-194`, each adding its own arrays
-    /// to the base class's `DocValuesFieldUpdates.java:411-418`.
+    /// `NumericDocValuesFieldUpdates.java:205-209`, each adding its own arrays
+    /// to the base class's `DocValuesFieldUpdates.java:421-428`.
     fn ram_bytes_used(&self) -> i64 {
         let base = self.docs.ram_bytes_used()
             + RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
@@ -784,22 +797,33 @@ impl Accountable for DocValuesFieldUpdates {
     }
 }
 
+/// The updates an iterator reads: Java's iterators hold a reference to them.
+enum UpdatesHandle<'a> {
+    Borrowed(&'a DocValuesFieldUpdates),
+    Shared(Arc<DocValuesFieldUpdates>),
+}
+
+impl std::ops::Deref for UpdatesHandle<'_> {
+    type Target = DocValuesFieldUpdates;
+
+    fn deref(&self) -> &DocValuesFieldUpdates {
+        match self {
+            Self::Borrowed(updates) => updates,
+            Self::Shared(updates) => updates,
+        }
+    }
+}
+
 /// An iterator over documents and their updated values.
 ///
 /// Only documents with updates are returned, in increasing docID order.  When
 /// the same docID appears multiple times, only the final update is yielded.
 ///
-/// Equivalent to `DocValuesFieldUpdates.Iterator`.
+/// Equivalent to `DocValuesFieldUpdates.Iterator`. Over a
+/// [`SingleValueNumericDocValuesFieldUpdates`] it is the anonymous iterator
+/// over a `BitSetIterator(bitSet, maxDoc)` that class returns.
 pub struct DocValuesFieldUpdatesIterator<'a> {
-    /// The bitsets and value of a
-    /// [`SingleValueNumericDocValuesFieldUpdates`], whose iterator is the
-    /// anonymous `DocValuesFieldUpdates.Iterator` over a
-    /// `BitSetIterator(bitSet, maxDoc)` that it returns.
-    single: Option<(&'a SingleValueNumericDocValuesFieldUpdates, i32)>,
-    size: usize,
-    docs: Option<&'a PagedMutable>,
-    values: Option<&'a Values>,
-    del_gen: i64,
+    updates: UpdatesHandle<'a>,
     idx: usize,
     doc: i32,
     has_value: bool,
@@ -810,22 +834,16 @@ pub struct DocValuesFieldUpdatesIterator<'a> {
 }
 
 impl<'a> DocValuesFieldUpdatesIterator<'a> {
-    fn new(size: usize, docs: &'a PagedMutable, values: &'a Values, del_gen: i64) -> Self {
-        Self::with_arrays(size, Some(docs), Some(values), del_gen)
-    }
-
-    fn with_arrays(
-        size: usize,
-        docs: Option<&'a PagedMutable>,
-        values: Option<&'a Values>,
-        del_gen: i64,
-    ) -> Self {
+    fn new(updates: UpdatesHandle<'a>) -> Self {
+        // `SingleValueNumericDocValuesFieldUpdates.iterator()`, unlike the base
+        // class, does not call `ensureFinished()`:
+        // `IllegalStateException("call finish first")`.
+        assert!(
+            updates.single_value.is_some() || updates.finished,
+            "java.lang.IllegalStateException: call finish first"
+        );
         Self {
-            single: None,
-            size,
-            docs,
-            values,
-            del_gen,
+            updates,
             idx: 0,
             doc: -1,
             has_value: false,
@@ -835,23 +853,9 @@ impl<'a> DocValuesFieldUpdatesIterator<'a> {
         }
     }
 
-    /// The iterator of a [`SingleValueNumericDocValuesFieldUpdates`]: its
-    /// set bits below `max_doc`, each with the one value, and a value only
-    /// where the document's last update was not a reset.
-    fn single_value(
-        single: &'a SingleValueNumericDocValuesFieldUpdates,
-        max_doc: i32,
-        del_gen: i64,
-    ) -> Self {
-        let mut iterator = Self::with_arrays(0, None, None, del_gen);
-        iterator.single = Some((single, max_doc));
-        iterator.current_long = single.value;
-        iterator
-    }
-
     /// Returns the delGen of this packet.
     pub fn del_gen(&self) -> i64 {
-        self.del_gen
+        self.updates.del_gen
     }
 
     /// Returns `true` if the current document has a value (not a reset).
@@ -868,7 +872,7 @@ impl<'a> DocValuesFieldUpdatesIterator<'a> {
     /// `java.lang.UnsupportedOperationException` on a binary iterator
     /// (`BinaryDocValuesFieldUpdates.java:68-70`).
     pub fn long_value(&self) -> i64 {
-        if let Some((single, _)) = self.single {
+        if let Some(single) = self.updates.single_value.as_ref() {
             return single.value;
         }
         assert!(
@@ -885,7 +889,7 @@ impl<'a> DocValuesFieldUpdatesIterator<'a> {
     /// # Panics
     ///
     /// `java.lang.UnsupportedOperationException` on a numeric iterator
-    /// (`NumericDocValuesFieldUpdates.java:216-219`).
+    /// (`NumericDocValuesFieldUpdates.java:231-234`).
     pub fn binary_value(&self) -> BytesRef {
         assert!(
             self.current_is_binary,
@@ -901,10 +905,11 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
     }
 
     fn next_doc(&mut self) -> Result<i32> {
-        if let Some((single, max_doc)) = self.single {
+        let updates: &DocValuesFieldUpdates = &self.updates;
+        if let Some(single) = updates.single_value.as_ref() {
             // `BitSetIterator.nextDoc()`, which is `advance(doc + 1)`.
             let target = self.doc + 1;
-            self.doc = if target >= max_doc {
+            self.doc = if target >= updates.max_doc {
                 NO_MORE_DOCS
             } else {
                 BitSet::next_set_bit(&single.bit_set, target)
@@ -917,20 +922,17 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
                     .is_none_or(|has_no_value| !has_no_value.get(self.doc as usize));
             return Ok(self.doc);
         }
-        if self.idx >= self.size {
+        if self.idx >= updates.size {
             self.doc = NO_MORE_DOCS;
             return Ok(NO_MORE_DOCS);
         }
-        let (Some(docs), Some(values)) = (self.docs, self.values) else {
-            self.doc = NO_MORE_DOCS;
-            return Ok(NO_MORE_DOCS);
-        };
+        let (docs, values) = (&updates.docs, &updates.values);
         // `DocValuesFieldUpdates.AbstractIterator.nextDoc()`
-        // (`DocValuesFieldUpdates.java:436-460`).
+        // (`DocValuesFieldUpdates.java:446-470`).
         let mut long_doc = docs.get(self.idx as i64);
         self.idx += 1;
         // Scan forward to the last update for this doc.
-        while self.idx < self.size {
+        while self.idx < updates.size {
             let next = docs.get(self.idx as i64);
             if ((long_doc as u64) >> SHIFT) != ((next as u64) >> SHIFT) {
                 break;
@@ -969,13 +971,14 @@ impl<'a> DocIdSetIterator for DocValuesFieldUpdatesIterator<'a> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
-    /// The packed iterator's cost is its entry count; the single-value one is
-    /// a `BitSetIterator(bitSet, maxDoc)`, whose cost is `maxDoc`.
+    /// The final `Iterator.cost()` throws `UnsupportedOperationException`.
+    ///
+    /// # Panics
+    ///
+    /// Always: `cost` returns no `Result`, so the unchecked exception is raised
+    /// as a panic payload.
     fn cost(&self) -> i64 {
-        match self.single {
-            Some((_, max_doc)) => i64::from(max_doc),
-            None => self.size as i64,
-        }
+        std::panic::panic_any(LuceneError::unsupported_operation(String::new()))
     }
 }
 
@@ -1024,14 +1027,10 @@ impl<'a> MergedIterator<'a> {
         }
     }
 
-    fn single(mut it: DocValuesFieldUpdatesIterator<'a>) -> Self {
-        // Pre-advance to the first doc, consistent with `merge`.
-        let doc = it.next_doc().unwrap_or(NO_MORE_DOCS);
-        if doc == NO_MORE_DOCS {
-            return Self::empty();
-        }
+    /// Java returns the only sub itself, which this view forwards to.
+    fn single(it: DocValuesFieldUpdatesIterator<'a>) -> Self {
         Self {
-            subs: vec![MergedSub { it, doc }],
+            subs: vec![MergedSub { it, doc: -1 }],
             doc: -1,
             top_idx: 0,
             merged: false,
@@ -1078,21 +1077,30 @@ impl<'a> MergedIterator<'a> {
 
     /// Returns `true` if the current document has a value.
     pub fn has_value(&self) -> bool {
-        if self.top_idx < self.subs.len() {
-            self.subs[self.top_idx].it.has_value()
-        } else {
-            false
+        self.top().has_value()
+    }
+
+    /// `queue.top()`, which `longValue()`, `binaryValue()` and `hasValue()`
+    /// dereference (`DocValuesFieldUpdates.java:221-240`).
+    ///
+    /// # Panics
+    ///
+    /// With Java's `NullPointerException` when every sub is exhausted.
+    fn top(&self) -> &DocValuesFieldUpdatesIterator<'a> {
+        match self.subs.get(self.top_idx) {
+            Some(sub) => &sub.it,
+            None => std::panic::panic_any(LuceneError::null_pointer()),
         }
     }
 
     /// Returns the long value of the current top sub-iterator.
     pub fn long_value(&self) -> i64 {
-        self.subs[self.top_idx].it.long_value()
+        self.top().long_value()
     }
 
     /// Returns the binary value of the current top sub-iterator.
     pub fn binary_value(&self) -> BytesRef {
-        self.subs[self.top_idx].it.binary_value()
+        self.top().binary_value()
     }
 }
 
@@ -1102,6 +1110,13 @@ impl<'a> DocIdSetIterator for MergedIterator<'a> {
     }
 
     fn next_doc(&mut self) -> Result<i32> {
+        if !self.merged {
+            self.doc = match self.subs.first_mut() {
+                Some(sub) => sub.it.next_doc()?,
+                None => NO_MORE_DOCS,
+            };
+            return Ok(self.doc);
+        }
         loop {
             if self.subs.is_empty() {
                 self.doc = NO_MORE_DOCS;
@@ -1173,8 +1188,14 @@ impl<'a> DocIdSetIterator for MergedIterator<'a> {
         Err(LuceneError::unsupported_operation(String::new()))
     }
 
+    /// The final `Iterator.cost()` throws `UnsupportedOperationException`.
+    ///
+    /// # Panics
+    ///
+    /// Always: `cost` returns no `Result`, so the unchecked exception is raised
+    /// as a panic payload.
     fn cost(&self) -> i64 {
-        self.subs.iter().map(|s| s.it.cost()).sum()
+        std::panic::panic_any(LuceneError::unsupported_operation(String::new()))
     }
 }
 
@@ -1265,6 +1286,14 @@ pub struct IteratorBinaryDocValues<I> {
 }
 
 impl<I: FieldUpdatesIterator> DocIdSetIterator for IteratorBinaryDocValues<I> {
+    /// The anonymous class declares no `toString()`, so
+    /// `java.lang.Object.toString()` applies
+    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn java_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$1",
+        )
+    }
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }
@@ -1299,6 +1328,14 @@ pub struct IteratorNumericDocValues<I> {
 }
 
 impl<I: FieldUpdatesIterator> DocIdSetIterator for IteratorNumericDocValues<I> {
+    /// The anonymous class declares no `toString()`, so
+    /// `java.lang.Object.toString()` applies
+    /// ([`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in)).
+    fn java_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.index.DocValuesFieldUpdates$Iterator$2",
+        )
+    }
     fn doc_id(&self) -> i32 {
         self.iterator.doc_id()
     }
@@ -1489,7 +1526,7 @@ mod tests {
     /// (`AbstractPagedMutable.java:142-156`) on every array: one that is
     /// already long enough is left alone, and otherwise it becomes
     /// `size + max(size >> 3, 3)` entries. The arrays start with one entry
-    /// (`DocValuesFieldUpdates.java:261`, `NumericDocValuesFieldUpdates.java:72`).
+    /// (`DocValuesFieldUpdates.java:265`, `NumericDocValuesFieldUpdates.java:76`).
     #[test]
     fn grow_follows_lucenes_paged_mutable_growth() {
         let mut updates = DocValuesFieldUpdates::new(1_000, -1, "f", DocValuesType::NUMERIC);
@@ -1573,7 +1610,7 @@ mod census_gap_tests {
 
     /// G-110: a buffer already holding `Integer.MAX_VALUE` entries refuses
     /// another with `IllegalStateException("cannot support more than
-    /// Integer.MAX_VALUE doc/value entries")` (`DocValuesFieldUpdates.java:376-379`),
+    /// Integer.MAX_VALUE doc/value entries")` (`DocValuesFieldUpdates.java:386-389`),
     /// an error rather than a panic. The count is set directly: the entries
     /// themselves would take gigabytes.
     #[test]
@@ -1618,6 +1655,70 @@ mod iterator_doc_values_tests {
             &mut merged,
             2
         )));
+    }
+
+    /// The exception `f` throws, raised as a panic payload.
+    fn thrown<T>(f: impl FnOnce() -> T) -> LuceneError {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(_) => panic!("Java throws here"),
+            Err(payload) => *payload
+                .downcast::<LuceneError>()
+                .expect("an exception payload"),
+        }
+    }
+
+    /// `DocValuesFieldUpdates.Iterator.cost()` is final and throws
+    /// `UnsupportedOperationException` (`DocValuesFieldUpdates.java:60-62`),
+    /// for one buffer's iterator, for the sub `mergedIterator` hands back
+    /// alone, and for the merged view of several.
+    #[test]
+    fn iterator_cost_is_unsupported() {
+        let buffer = |del_gen| {
+            let mut updates = DocValuesFieldUpdates::new(10, del_gen, "n", DocValuesType::NUMERIC);
+            updates.add_long(2, 20).unwrap();
+            updates.finish().unwrap();
+            updates
+        };
+        let (first, second) = (buffer(1), buffer(2));
+        for error in [
+            thrown(|| first.iterator().cost()),
+            thrown(|| merged_iterator(vec![first.iterator()]).cost()),
+            thrown(|| merged_iterator(vec![first.iterator(), second.iterator()]).cost()),
+        ] {
+            assert!(
+                matches!(&error.kind, LuceneErrorKind::UnsupportedOperation { .. }),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// The merged view reads `queue.top()` in every value getter; an exhausted
+    /// queue has none, so `hasValue()` throws `NullPointerException` as
+    /// `longValue()` does (`DocValuesFieldUpdates.java:221-240`).
+    #[test]
+    fn exhausted_merged_iterator_has_no_top_to_ask() {
+        let buffer = |del_gen| {
+            let mut updates = DocValuesFieldUpdates::new(10, del_gen, "n", DocValuesType::NUMERIC);
+            updates.add_long(2, 20 + del_gen).unwrap();
+            updates.finish().unwrap();
+            updates
+        };
+        let (first, second) = (buffer(1), buffer(2));
+        let mut merged = merged_iterator(vec![first.iterator(), second.iterator()]);
+        assert_eq!(merged.next_doc().unwrap(), 2);
+        assert!(merged.has_value());
+        assert_eq!(merged.long_value(), 22);
+        assert_eq!(merged.next_doc().unwrap(), NO_MORE_DOCS);
+        for error in [
+            thrown(|| merged.has_value()),
+            thrown(|| merged.long_value() != 0),
+        ] {
+            assert!(
+                matches!(&error.kind, LuceneErrorKind::Unchecked { class, .. }
+                    if *class == "java.lang.NullPointerException"),
+                "{error:?}"
+            );
+        }
     }
 
     /// #594: `Iterator.asNumericDocValues(it)` forwards `nextDoc`/`docID`/

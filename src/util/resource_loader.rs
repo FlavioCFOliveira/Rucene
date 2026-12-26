@@ -1,6 +1,6 @@
 //! Resource and class loading ported from `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`ResourceLoader`] | `ResourceLoader` |
 //! | [`ResourceLoaderAware`] | `ResourceLoaderAware` |
@@ -10,7 +10,7 @@
 //! | [`ClassLoader`] / [`ClassLoaderUtils`] | `ClassLoaderUtils` |
 //! | [`ServiceProvider`] | one line of a `META-INF/services` file |
 //!
-//! # Divergences from Lucene 10.5.0
+//! # Divergences from Lucene 10.6.1
 //!
 //! Java's `ResourceLoader` does two things: it opens a named byte stream, and
 //! it looks a class up by name and instantiates it. The first has an exact Rust
@@ -192,7 +192,8 @@ impl ClasspathResourceLoader {
         }
     }
 
-    /// Creates a loader that resolves relative names below `prefix`.
+    /// Creates a loader that resolves relative names below `prefix`, and a name
+    /// with a leading `/` from the root, without that `/`.
     ///
     /// Equivalent to `new ClasspathResourceLoader(Class)`, which resolves
     /// resources relative to that class's package.
@@ -209,9 +210,13 @@ impl ClasspathResourceLoader {
 
 impl ResourceLoader for ClasspathResourceLoader {
     fn open_resource(&self, resource: &str) -> Result<Box<dyn Read + Send>> {
-        let key = match (&self.prefix, resource.starts_with('/')) {
-            (Some(prefix), false) => format!("{prefix}/{resource}"),
-            _ => resource.to_string(),
+        // `Class.getResourceAsStream` looks from the root for a name with a
+        // leading `/`, which it removes, and below the class's package for any
+        // other. `ClassLoader.getResourceAsStream` takes the name as it is.
+        let key = match (&self.prefix, resource.strip_prefix('/')) {
+            (Some(_), Some(absolute)) => absolute.to_string(),
+            (Some(prefix), None) => format!("{prefix}/{resource}"),
+            (None, _) => resource.to_string(),
         };
         match self.resources.get(&key) {
             Some(bytes) => Ok(Box::new(Cursor::new(bytes.as_ref().clone()))),
@@ -464,7 +469,7 @@ impl ClassLoader {
 
 /// Helpers for investigating parent/child relationships between class loaders.
 ///
-/// Port of `org.apache.lucene.util.ClassLoaderUtils`, which Lucene 10.5.0
+/// Port of `org.apache.lucene.util.ClassLoaderUtils`, which Lucene 10.6.1
 /// declares as an interface holding a single static method.
 pub struct ClassLoaderUtils;
 

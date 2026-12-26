@@ -1,6 +1,6 @@
 //! The KNN-vectors half of the per-segment indexing pipeline.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`VectorValuesConsumer`] | `org.apache.lucene.index.VectorValuesConsumer` |
 //!
@@ -39,7 +39,7 @@
 //! Every other consumer in the chain creates its codec writer at flush time,
 //! inside the call that owns the `SegmentWriteState`. This one cannot: Lucene
 //! creates it on the **first vector field of the first document that has one**
-//! (`IndexingChain.initializeFieldInfo`, `IndexingChain.java:1375-1382`),
+//! (`IndexingChain.initializeFieldInfo`, `IndexingChain.java:1384-1391`),
 //! because the per-field writer the chain must hand the vectors to comes from
 //! the codec writer itself. Two consequences follow, and both are observable:
 //!
@@ -196,12 +196,15 @@ impl VectorValuesConsumer {
         let Some(writer) = self.writer.as_mut() else {
             return Ok(());
         };
-        let outcome = writer
-            .flush(max_doc, sort_map)
-            .and_then(|()| writer.finish());
         // `finally { IOUtils.close(writer); }` (`VectorValuesConsumer.java:74-80`).
-        crate::util::IOUtils::close([Some(|| writer.close())])?;
-        outcome
+        crate::util::IOUtils::try_finally(
+            writer,
+            |writer| {
+                writer.flush(max_doc, sort_map)?;
+                writer.finish()
+            },
+            |writer| writer.close(),
+        )
     }
 
     /// Closes the writer, discarding any failure.
@@ -247,7 +250,7 @@ impl VectorValuesConsumer {
     /// `init_knn_vectors_writer` sets it to the
     /// writer.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `KnnVectorsWriter` implements
+    /// **Divergence from Lucene 10.6.1.** Java's `KnnVectorsWriter` implements
     /// `Accountable`, so the writer *is* the value returned. In this crate
     /// [`KnnVectorsWriter`] declares `ram_bytes_used` itself rather than
     /// inheriting it, and Rust cannot view a `dyn KnnVectorsWriter` as a
@@ -287,9 +290,7 @@ impl crate::util::Accountable for VectorValuesConsumer {
     /// `StoredFieldsConsumer.accountable` / `TermVectorsConsumer.accountable` /
     /// `VectorValuesConsumer.getAccountable()`, each of which holds the segment
     /// writer when there is one and `Accountable.NULL_ACCOUNTABLE` when there is
-    /// not. Implementing the trait on the consumer itself lets
-    /// `IndexingChain.getChildResources()` borrow it, which a `Box<dyn
-    /// Accountable>` view could not offer.
+    /// not.
     fn ram_bytes_used(&self) -> i64 {
         VectorValuesConsumer::ram_bytes_used(self)
     }

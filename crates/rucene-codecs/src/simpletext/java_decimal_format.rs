@@ -770,7 +770,7 @@ impl ParsedNumber {
     }
 
     /// `BigInteger.valueOf(origin).add(((BigDecimal) number).toBigIntegerExact()).longValue()`
-    /// (`SimpleTextDocValuesReader.java:303-311`).
+    /// (`SimpleTextDocValuesReader.java:307-315`).
     ///
     /// # Errors
     ///

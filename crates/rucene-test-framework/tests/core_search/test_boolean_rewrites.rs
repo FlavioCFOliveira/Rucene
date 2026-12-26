@@ -497,7 +497,40 @@ fn test_duplicate_must_or_filter_with_must_not() -> Result<()> {
         0,
     )?;
 
-    assert_rewrite(&searcher, &match_none(), &q2)
+    assert_rewrite(&searcher, &match_none(), &q2)?;
+
+    // Test Filter BoostQuery+ConstantScoreQuery with MustNot
+    let bq3 = bq(
+        &[
+            (
+                boost(boost(csq(tq("foo", "bar")), 2.0)?, 5.0)?,
+                Occur::FILTER,
+            ),
+            // other terms
+            (tq("foo", "baz"), Occur::MUST),
+            (tq("foo", "bad"), Occur::SHOULD),
+            //
+            (tq("foo", "bar"), Occur::MUST_NOT),
+        ],
+        0,
+    )?;
+
+    assert_rewrite(&searcher, &match_none(), &bq3)?;
+
+    // Test Must BoostQuery+ConstantScoreQuery with MustNot
+    let bq4 = bq(
+        &[
+            (boost(boost(csq(tq("foo", "bar")), 2.0)?, 5.0)?, Occur::MUST),
+            // other terms
+            (tq("foo", "baz"), Occur::MUST),
+            (tq("foo", "bad"), Occur::SHOULD),
+            //
+            (tq("foo", "bar"), Occur::MUST_NOT),
+        ],
+        0,
+    )?;
+
+    assert_rewrite(&searcher, &match_none(), &bq4)
 }
 
 // MatchAllQuery as MUST_NOT clause cannot return anything

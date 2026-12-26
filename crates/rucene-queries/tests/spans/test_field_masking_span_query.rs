@@ -19,6 +19,7 @@
 
 use std::any::Any;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use randomizedtesting::jdk::reflect::Class;
@@ -29,10 +30,13 @@ use rucene::error::Result;
 use rucene::index::directory_reader::DirectoryReader;
 use rucene::index::{IndexReader, Term};
 use rucene::search::doc_id_set_iterator::NO_MORE_DOCS;
-use rucene::search::index_searcher::IndexSearcher;
+use rucene::search::index_searcher::{IndexSearcher, IndexSearcherOverrides};
 use rucene::search::query::Query;
 use rucene::search::query_visitor::{term_collector, QueryVisitor};
 use rucene::search::score_mode::ScoreMode;
+use rucene::search::similarities::{
+    BM25Similarity, CollectionStatistics, SimScorer, Similarity, TermStatistics,
+};
 use rucene::search::weight::Weight;
 use rucene_queries::spans::field_masking_span_query::FieldMaskingSpanQuery;
 use rucene_queries::spans::span_near_query::SpanNearQuery;
@@ -95,6 +99,18 @@ pub fn class_def() -> Arc<Class> {
             test("testNoop0", test_noop0),
             test("testNoop1", test_noop1),
             test("testSimple1", test_simple1),
+            test("testMaskingFieldNotIndexed", test_masking_field_not_indexed),
+            test(
+                "testMaskingFieldNotIndexedUsesTermFieldStats",
+                test_masking_field_not_indexed_uses_term_field_stats,
+            ),
+            test(
+                "testMaskingFieldNotIndexedNoFieldStats",
+                test_masking_field_not_indexed_no_field_stats,
+            ),
+            // Not in Java's class: the statistics are read only for a term
+            // that exists (`SpanWeight.buildSimWeight`).
+            test("absentTermsReadNoStats", test_absent_terms_read_no_stats),
             test("testSimple2", test_simple2),
             test("testSpans0", test_spans0),
             test("testSpans1", test_spans1),
@@ -404,6 +420,190 @@ fn assume_tfidf() {
         "Broken scoring: LUCENE-3723",
         searcher().get_similarity().as_tfidf_similarity().is_some(),
     );
+}
+
+fn test_masking_field_not_indexed() -> Result<()> {
+    let searcher = searcher();
+    Assert::assert_true(searcher.collection_statistics("missing")?.is_none());
+    let q1 = mask(&stq("first", "james"), "missing");
+    let q2 = mask(&stq("last", "jones"), "missing");
+
+    // SpanNearQuery only matches in segments that index its field
+    check(
+        Arc::new(SpanNearQuery::new(vec![Arc::clone(&q1), q2], -1, false)?),
+        &[],
+    )?;
+
+    let q3 = mask(&stq("first", "bob"), "missing");
+    let or: Arc<dyn SpanQuery> = Arc::new(SpanOrQuery::new(vec![q1, q3])?);
+    check(Arc::clone(&or), &[0, 1, 2, 3])?;
+
+    let top_docs = searcher.search(or as Arc<dyn Query>, 10)?;
+    Assert::assert_equals(4i64, top_docs.total_hits.value());
+    for score_doc in &top_docs.score_docs {
+        Assert::assert_true(score_doc.score > 0.0);
+    }
+    Ok(())
+}
+
+fn test_masking_field_not_indexed_uses_term_field_stats() -> Result<()> {
+    let similarity = Arc::new(RecordingSimilarity::default());
+    let mut s = IndexSearcher::new(Arc::clone(searcher().get_index_reader()))?;
+    s.set_similarity(Arc::clone(&similarity) as Arc<dyn Similarity>);
+    s.create_weight(s.rewrite(masked_james_or_bob()?)?, ScoreMode::COMPLETE, 1.0)?;
+
+    let first = s.collection_statistics("first")?.expect("first is indexed");
+    assert_eq!(
+        similarity.recorded(),
+        Some(CollectionStatistics::new(
+            "missing",
+            first.max_doc(),
+            first.doc_count(),
+            first.sum_total_term_freq(),
+            first.sum_doc_freq(),
+        )?)
+    );
+    Ok(())
+}
+
+fn test_masking_field_not_indexed_no_field_stats() -> Result<()> {
+    let similarity = Arc::new(RecordingSimilarity::default());
+    let mut s = IndexSearcher::new(Arc::clone(searcher().get_index_reader()))?;
+    s.set_overrides(Arc::new(NoFieldStats));
+    s.set_similarity(Arc::clone(&similarity) as Arc<dyn Similarity>);
+    s.create_weight(s.rewrite(masked_james_or_bob()?)?, ScoreMode::COMPLETE, 1.0)?;
+
+    // james: docFreq=3, totalTermFreq=3; bob: docFreq=1, totalTermFreq=1
+    assert_eq!(
+        similarity.recorded(),
+        Some(CollectionStatistics::new(
+            "missing",
+            i64::from(s.get_index_reader().max_doc()),
+            3,
+            4,
+            4,
+        )?)
+    );
+    Ok(())
+}
+
+/// A query none of whose terms exists reads no collection statistics and has
+/// no hits, masked or not; one that has a term reads those of its own field.
+fn test_absent_terms_read_no_stats() -> Result<()> {
+    let count_reads = |q: Arc<dyn SpanQuery>| -> Result<(usize, i64)> {
+        let counter = Arc::new(CountingStats::default());
+        let mut s = IndexSearcher::new(Arc::clone(searcher().get_index_reader()))?;
+        s.set_overrides(Arc::clone(&counter) as Arc<dyn IndexSearcherOverrides>);
+        let hits = s.search(q as Arc<dyn Query>, 10)?.total_hits.value();
+        Ok((counter.reads.load(Ordering::Relaxed), hits))
+    };
+    assert_eq!((0, 0), count_reads(stq("first", "nobody"))?);
+    assert_eq!((0, 0), count_reads(mask(&stq("first", "nobody"), "last"))?);
+    assert_eq!(
+        (0, 0),
+        count_reads(mask(&stq("first", "nobody"), "missing"))?
+    );
+    assert_eq!(
+        (0, 0),
+        count_reads(Arc::new(SpanOrQuery::new(vec![
+            stq("first", "nobody"),
+            stq("first", "noone"),
+        ])?))?
+    );
+    assert_eq!((1, 1), count_reads(stq("first", "bob"))?);
+    // "missing", then "first".
+    assert_eq!((2, 1), count_reads(mask(&stq("first", "bob"), "missing"))?);
+    Ok(())
+}
+
+fn masked_james_or_bob() -> Result<Arc<dyn Query>> {
+    Ok(Arc::new(SpanOrQuery::new(vec![
+        mask(&stq("first", "james"), "missing"),
+        mask(&stq("first", "bob"), "missing"),
+    ])?))
+}
+
+/// The anonymous `IndexSearcher` of `testMaskingFieldNotIndexedNoFieldStats`,
+/// whose `collectionStatistics` returns `null`.
+#[derive(Debug)]
+struct NoFieldStats;
+
+impl IndexSearcherOverrides for NoFieldStats {
+    fn collection_statistics(
+        &self,
+        _searcher: &IndexSearcher,
+        _field: &str,
+    ) -> Result<Option<CollectionStatistics>> {
+        Ok(None)
+    }
+}
+
+/// Counts the `collectionStatistics` calls.
+#[derive(Debug, Default)]
+struct CountingStats {
+    reads: AtomicUsize,
+}
+
+impl IndexSearcherOverrides for CountingStats {
+    fn collection_statistics(
+        &self,
+        searcher: &IndexSearcher,
+        field: &str,
+    ) -> Result<Option<CollectionStatistics>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        searcher.super_collection_statistics(field)
+    }
+}
+
+/// `RecordingSimilarity`: a `BM25Similarity` that keeps the collection
+/// statistics it was given.
+#[derive(Debug, Default)]
+struct RecordingSimilarity {
+    collection_stats: Mutex<Option<CollectionStatistics>>,
+}
+
+impl RecordingSimilarity {
+    fn recorded(&self) -> Option<CollectionStatistics> {
+        self.collection_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+impl Similarity for RecordingSimilarity {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.queries.spans.TestFieldMaskingSpanQuery$RecordingSimilarity"
+    }
+
+    fn scorer<'a>(
+        &'a self,
+        boost: f32,
+        collection_stats: &CollectionStatistics,
+        term_stats: &[TermStatistics],
+    ) -> Box<dyn SimScorer + 'a> {
+        *self
+            .collection_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(collection_stats.clone());
+        Arc::new(BM25Similarity::default()).scorer_owned(boost, collection_stats, term_stats)
+    }
+
+    fn scorer_owned(
+        self: Arc<Self>,
+        boost: f32,
+        collection_stats: &CollectionStatistics,
+        term_stats: &[TermStatistics],
+    ) -> Box<dyn SimScorer + Send + Sync + 'static>
+    where
+        Self: 'static,
+    {
+        *self
+            .collection_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(collection_stats.clone());
+        Arc::new(BM25Similarity::default()).scorer_owned(boost, collection_stats, term_stats)
+    }
 }
 
 fn test_simple2() -> Result<()> {

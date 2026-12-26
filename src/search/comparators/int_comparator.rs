@@ -180,6 +180,10 @@ impl SlotComparator for IntComparator {
         self.base.disable_skipping();
     }
 
+    fn disable_leaf_skipping(&mut self, leaf: &mut NumericLeafState) {
+        leaf.disable_skipping();
+    }
+
     fn set_bottom(&mut self, leaf: &mut NumericLeafState, slot: i32) -> Result<()> {
         self.bottom = self.values[slot as usize];
         self.base.set_bottom(
@@ -326,5 +330,9 @@ impl LeafFieldComparator for IntLeafComparator {
 
     fn set_hits_threshold_reached(&mut self) -> Result<()> {
         self.inner.set_hits_threshold_reached()
+    }
+
+    fn disable_skipping(&mut self) {
+        self.inner.disable_skipping();
     }
 }

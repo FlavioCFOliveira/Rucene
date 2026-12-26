@@ -26,7 +26,7 @@ use crate::util::Constants;
 /// obtain the singleton for the current runtime; see the [module docs](super)
 /// for which implementations exist in this port.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **Trait, not an abstract class.** Java hides the constructor so that only
 ///   classes in the same package can extend `VectorizationProvider`; Rust has
@@ -107,7 +107,7 @@ pub(crate) fn note_new_posting_decoding_util() {
 /// enforces it in `ensureCaller()` with a `StackWalker`, throwing
 /// `IllegalCallerException` for anybody else.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Rust has no stack walker that can report the *caller's* type, so the list
 /// itself is documentation; [`ensure_caller`] enforces the rule against the
@@ -154,11 +154,11 @@ const TEST_DIR: &str = "tests/";
 pub const UPPER_JAVA_FEATURE_VERSION_SYSPROP: &str =
     "org.apache.lucene.vectorization.upperJavaFeatureVersion";
 
-/// The highest Java feature version Lucene 10.5.0 ships support for.
+/// The highest Java feature version Lucene 10.6.1 ships support for.
 ///
 /// Equivalent to the private
 /// `VectorizationProvider.DEFAULT_UPPER_JAVA_FEATURE_VERSION`.
-pub const DEFAULT_UPPER_JAVA_FEATURE_VERSION: i32 = 26;
+pub const DEFAULT_UPPER_JAVA_FEATURE_VERSION: i32 = 27;
 
 /// The warning Lucene logs when the runtime is not a HotSpot VM.
 const NOT_HOTSPOT_VM_WARNING: &str =
@@ -197,7 +197,7 @@ pub fn get_upper_java_feature_version() -> i32 {
 /// The setting that stands in for the JVM option `--add-modules
 /// jdk.incubator.vector`: `rucene.vectorization.addVectorModule`.
 ///
-/// **Divergence from Lucene 10.5.0, declared.** Java enables its Panama
+/// **Divergence from Lucene 10.6.1, declared.** Java enables its Panama
 /// vectorization provider when the JVM is HotSpot and the
 /// `jdk.incubator.vector` module was added to the boot layer at launch; a Java
 /// launch without the module runs the scalar provider. A Rust binary has
@@ -228,7 +228,7 @@ pub fn vector_module_added() -> bool {
 /// unnamed — for `jdk.incubator.vector`, so that [`lookup`] can refuse the
 /// Panama provider when the JVM was launched without it.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// A Rust binary has no module layer. The module counts as present exactly
 /// when [`ADD_VECTOR_MODULE_SYSPROP`] is set to `true`, the port's form of
@@ -294,7 +294,7 @@ fn is_valid_caller_file(file: &str, crate_root_prefix: &str) -> bool {
 /// comparison is then made against [`VALID_CALLER_FILES`] rather than against
 /// class names. The caller's path must be rucene's own source path, whichever
 /// form the compiler gives it (workspace-relative or absolute, see
-/// [`CRATE_ROOT_PREFIX`]), so the check also holds when rucene is a dependency
+/// `CRATE_ROOT_PREFIX`), so the check also holds when rucene is a dependency
 /// of another workspace.
 ///
 /// # Errors
@@ -348,23 +348,25 @@ pub fn get_instance() -> Arc<dyn VectorizationProvider> {
 /// Selects the provider that matches the current runtime.
 ///
 /// Equivalent to the package-private `VectorizationProvider.lookup(boolean)`
-/// (`VectorizationProvider.java:145-218`), which Lucene exposes for its own
+/// (`VectorizationProvider.java:146-218`), which Lucene exposes for its own
 /// tests. The gates run in Java's order, each falling back to
 /// [`DefaultVectorizationProvider`] with Java's warning:
 ///
 /// 1. `Constants.IS_HOTSPOT_VM` —
 ///    [`HotspotVMOptions::is_hotspot_vm`] (declared `false` in a Rust binary),
 ///    or [`ADD_VECTOR_MODULE_SYSPROP`];
-/// 2. `Constants.IS_JVMCI_VM` — [`Constants::is_jvmci_vm`];
+/// 2. `Constants.IS_JVMCI_VM` — [`Constants::is_jvmci_vm`]. Java applies this
+///    gate only below Java 25; a Rust binary has neither a JVMCI compiler nor a
+///    Java feature version, so the gate is kept without that condition;
 /// 3. the readability of `jdk.incubator.vector` — [`lookup_vector_module`];
 /// 4. outside `test_mode`, `Constants.IS_CLIENT_VM` —
 ///    [`Constants::is_client_vm`] (the `tests.vectorsize` /
 ///    `tests.forceintegervectors` half of this gate is not ported, see
 ///    [`PanamaVectorConstants`](super::PanamaVectorConstants));
 /// 5. the Panama provider's constructor, which refuses a preferred vector
-///    size below 128 bits (`PanamaVectorizationProvider.java:75`).
+///    size below 128 bits (`PanamaVectorizationProvider.java:80`).
 ///
-/// **Divergence from Lucene 10.5.0, declared.** Java's first gate refuses
+/// **Divergence from Lucene 10.6.1, declared.** Java's first gate refuses
 /// the Panama provider on any VM that is not HotSpot. A Rust binary is not
 /// one, so here the gate also passes when [`ADD_VECTOR_MODULE_SYSPROP`] is
 /// `true`, the setting that stands in for adding the vector module (see
@@ -424,6 +426,14 @@ fn new_panama_provider() -> Arc<dyn VectorizationProvider> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #757: `DEFAULT_UPPER_JAVA_FEATURE_VERSION` of Lucene 10.6.1
+    /// (`VectorizationProvider.java`), when the setting is absent.
+    #[test]
+    fn upper_java_feature_version_defaults_to_27() {
+        assert!(std::env::var_os(UPPER_JAVA_FEATURE_VERSION_SYSPROP).is_none());
+        assert_eq!(get_upper_java_feature_version(), 27);
+    }
 
     /// `THIS_FILE_IN_CRATE` names this file, so the prefix derivation holds.
     #[test]

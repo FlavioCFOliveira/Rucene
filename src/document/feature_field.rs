@@ -73,7 +73,7 @@ pub fn encode_feature_value(feature_value: f32) -> i32 {
 ///
 /// Equivalent to the `FeatureField.FeatureFunction` hierarchy.
 ///
-/// **Divergence from Lucene 10.5.0.** Java models the four functions as
+/// **Divergence from Lucene 10.6.1.** Java models the four functions as
 /// subclasses of the package-private `abstract static class FeatureFunction`
 /// (`FeatureField.java:252-262`), each supplying a `SimScorer` and an
 /// `Explanation`. Because the class is package-private, no code outside
@@ -447,7 +447,7 @@ impl FeatureField {
     /// (`FeatureField.java:108, 112-114`), which Java never freezes: a field
     /// built on it is therefore validated by `IndexingChain` for every
     /// document, since only a frozen type takes the validated-type shortcut
-    /// (`IndexingChain.java:1819-1825`). Every field holds this one object,
+    /// (`IndexingChain.java:1828-1834`). Every field holds this one object,
     /// as Java's fields do, so it has no frozen identity either.
     fn field_type_static() -> &'static Arc<FieldType> {
         static TYPE: std::sync::OnceLock<Arc<FieldType>> = std::sync::OnceLock::new();
@@ -1009,7 +1009,7 @@ impl SimpleFieldComparatorImpl for FeatureComparator {
     /// it fails, and the postings become `null`, which is what the absent
     /// branch does here.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java offers the previous segment's
+    /// **Divergence from Lucene 10.6.1.** Java offers the previous segment's
     /// postings for reuse; here they belonged to the previous segment's leaf
     /// comparator, which is gone, so nothing is offered. Reuse only saves an
     /// allocation: the postings returned read the same values.
@@ -1100,6 +1100,10 @@ impl SegmentCacheable for FeatureDoubleValuesSource {
 }
 
 impl DoubleValuesSource for FeatureDoubleValuesSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.document.FeatureDoubleValuesSource"
+    }
+
     /// Equivalent to
     /// `FeatureDoubleValuesSource.getValues(LeafReaderContext, DoubleValues)`.
     ///

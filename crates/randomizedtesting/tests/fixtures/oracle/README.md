@@ -1,13 +1,22 @@
 # randomizedtesting oracle harness
 
-Java programs that run randomizedtesting 2.8.1 and JDK 25 on fixed inputs and
+Java programs that run randomizedtesting and JDK 25 on fixed inputs and
 write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
 
-* **Rebuild everything:** `./regenerate.sh` (JDK 25; jars from `~/.m2` or
-  `$M2_REPO`: randomizedtesting-runner 2.8.1, junit 4.13.1,
-  hamcrest-core 1.3). It compiles every `src/**/*.java`, runs each class in
-  `oracles.txt` with the output directory as its argument, copies the
-  `*.tsv` files to `tests/fixtures/` and the JDK data lists to `src/jdk/data/`.
+* **Rebuild:** `./regenerate.sh [LUCENE_VERSION] [ORACLE...]` (JDK 25; jars
+  from `~/.m2` or `$M2_REPO`; checkouts of both projects at the release tags of
+  the version, in `$LUCENE_SRC` and `$RANDOMIZEDTESTING_SRC`: the header of the
+  script lists them all, and a missing one is an error). The version is one of
+  `tests/jvm_fixture/mod.rs`, which gives the randomizedtesting version that
+  goes with it and the default. It compiles every `src/**/*.java`, runs each
+  class in `oracles.txt` (or only the named ones) with the output directory as
+  its argument, copies the `*.tsv` files to `tests/fixtures/` and the JDK data
+  lists to `src/jdk/data/`.
+* **Versions of the committed fixtures:** Lucene 10.6.1 and randomizedtesting
+  2.9.2 (`./regenerate.sh 10.6.1`), except `../time_zone_hours.tsv`, which
+  follows the tzdata release of the JDK that wrote it and matches the tables of
+  `src/jdk/data/` (2026e). A file whose new output differs only in identity hash
+  codes, thread ids or set order was left as it was.
 * **Format:** tab-separated rows, `#` comment lines. A sequence of values is
   `OracleSupport.Rec`: an FNV-1a 64-bit digest over the little-endian bytes
   of each value (`int`/`long` as is, `float`/`double` by raw bits, `boolean`
@@ -22,7 +31,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   into the directory it receives, list it in `oracles.txt`, and add the Rust
   test module that reads the new files.
 * **Lucene oracles:** the classes under `src/org/apache/lucene/` drive
-  Lucene 10.5.0 (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
+  Lucene (`lucene-core`, `lucene-codecs`, `lucene-test-framework`, on
   Hamcrest 2.2) for the other crates of the workspace. Each writes its files
   into `<out>/<crate>/`; `regenerate.sh` copies the `*.tsv` files to
   `crates/<crate>/tests/fixtures/` and the JDK data lists to
@@ -46,7 +55,8 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   settings and `dictionaryOnHeap`) or the byte-vector fields (`kind` `knn`)
   to the format, and records `crates/rucene-codecs/tests/fixtures/<prefix>_files.tsv`,
   `_reads.tsv` (`SimpleTextReadOracle.dump`), `_enum.tsv` (ords, term states
-  and intersections; `postings` only), `_errors.tsv` (three corruptions of each
+  and intersections; `postings` only), `_enum_da.tsv` (the same trace from a JVM
+  without assertions, when `_enum.tsv` holds an `AssertionError`), `_errors.tsv` (three corruptions of each
   given extension) and `_spi.tsv`. The `UniformSplit` formats also write a
   `shared` case (`writeShared`: terms that occur in several fields, every
   postings index option, three batches with deletions, `forceMerge(1)`) into
@@ -98,19 +108,18 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   `base_test_check_index_suites.rs` and
   `threaded_indexing_and_searching_suites.rs`. Further arguments after the
   output directory name the files to write (all of them when there are none).
-* **Merge-timing alternatives (`base_doc_values_draws.tsv`):** a background
+* **Serial merges (`base_doc_values_draws.tsv`):** a background
   `ConcurrentMergeScheduler` merge races `getReader()` in Lucene itself, so
-  some draws depend on merge timing. `shadow/` holds a copy of Lucene
-  10.5.0's `ConcurrentMergeScheduler` whose `doMerge` first waits
-  `rucene.oracle.mergeDelayMs` milliseconds when that system property is
-  positive (unset, it is Lucene's class); `regenerate.sh` compiles it apart
-  and puts it on `BaseFormatSuitesOracle`'s class path alone. After the
-  baseline run of each seed, the oracle runs the suite at the delays of
-  `MERGE_DELAYS_MS`, then each test whose draw changed alone at every
-  `FINE_DELAY_STEP_MS` up to `FINE_DELAY_MAX_MS`, and writes each other
-  `next` value as an `alt` row (`<seed>\t<method>\talt\t<value>`);
-  `tests/suite_draws/mod.rs` (`accept_alternatives`) accepts a Rust value
-  only if it is the baseline or one of them.
+  some draws depend on the time a merge takes. `shadow/` holds a copy of
+  Lucene 10.6.1's `ConcurrentMergeScheduler` that, with the system property
+  `rucene.oracle.serialMerges`, runs each merge on the calling thread (without
+  it, it is Lucene's class); `regenerate.sh` compiles it apart and puts it on
+  `BaseFormatSuitesOracle`'s class path alone. The Rust test does the same
+  with `LuceneTestCase::set_merge_scheduler_hook`.
+* **Caching policy (`threaded_draws.tsv`):** `TestThreadedSuiteDraws` installs
+  a `QueryCachingPolicy` without draws, because
+  `LuceneTestCase.MAYBE_CACHE_POLICY` draws once per segment searched and the
+  segments of a near-real-time reader depend on the indexing threads.
 * **The test codecs:** `org.apache.lucene.tests.codecs.TestCodecsOracle`
   writes `crates/rucene-test-framework/tests/fixtures/testcodecs_*.tsv`: the
   `nocfs` and `cfs` corpus of `SimpleTextOracle.writeCorpus` (public for it)
@@ -126,13 +135,17 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   into `rucene-test-framework/`: `tc_bloom_*` (`TestBloomFilteredLucenePostings`),
   `tc_rot13_*` and `tc_strot13_*` (the two Rot13 `UniformSplit` formats, with
   their `shared` case) and `tc_mockrandom_s{1,2,3}_*` (`new
-  MockRandomPostingsFormat(new Random(seed))`, a new one per corpus); the
+  MockRandomPostingsFormat(new Random(seed))`, a new one per corpus), with
+  `_enum_da.tsv` (from a JVM without assertions) for those whose `_enum.tsv`
+  holds an `AssertionError`; the
   blockterms formats reuse `rucene-codecs`' `fixedgap_*`, `vargap_fixed_*` and
   `vargap_docfreq_*`. `RAMOnlyPostingsFormat` cannot write the corpus (offsets,
   `DOCS` fields): `testcodecs_ramonly_corpus.tsv` records each root cause,
   and `_files.tsv`, `_reads.tsv` (`TestCodecsOracle.ramOnlyTrace`) and
   `_enum.tsv` the `ramonly` index of `writeRamOnly`, written and read in the
-  oracle's JVM with the instance found by name. `testcodecs_rot13_flags.tsv`
+  oracle's JVM with the instance found by name. `testcodecs_misuse_da.tsv`,
+  `testcodecs_ramonly_reads_da.tsv` and `testcodecs_ramonly_corpus_da.tsv` hold
+  the same rows from a JVM without assertions, for a release build. `testcodecs_rot13_flags.tsv`
   holds the Rot13 encoding flags, `testcodecs_spi.tsv` the 20 entries of the
   crate's service files. The Rust side is
   `crates/rucene-test-framework/tests/test_codecs_oracle.rs`, which includes
@@ -394,9 +407,7 @@ write the fixtures (`../*.tsv`) the crate's parity tests (`src/tests/`) read.
   sorted listener events (`S` started, `F` failure with the exception class
   and the first line of its message, `A` assumption failure with its message,
   `I` ignored; method `null` for a suite-level event). `regenerate.sh`
-  compiles those classes from `$LUCENE_SRC` (a checkout of tag
-  `releases/lucene/10.5.0`); without it the oracle writes nothing and the
-  committed fixture stays. The Rust side is `assert_framework_outcomes` in
+  compiles those classes from `$LUCENE_SRC`. The Rust side is `assert_framework_outcomes` in
   `crates/rucene-test-framework/tests/oracle_support/mod.rs`, called by
   `lucene_util_tests.rs`, `lucene_index_tests.rs`, `lucene_search_tests.rs`,
   `lucene_search_explanation_tests.rs`, `lucene_store_tests.rs` and

@@ -14,8 +14,10 @@ use crate::index::codec_reader::CodecReader;
 use crate::index::segment_info::SegmentCommitInfo;
 use crate::index::segment_infos::SegmentInfos;
 use crate::index::segment_reader::SegmentReader;
-use crate::util::java_fmt::{double_to_string, format_fixed};
-use crate::util::{Bits, InfoStream};
+use crate::util::java_collections::java_identity_hash_code_stand_in;
+use crate::util::java_fmt::{double_to_string, float_to_string, format_fixed};
+use crate::util::java_math;
+use crate::util::{Bits, IOUtils, InfoStream, Thrown};
 
 /// Why a merge is being considered.
 ///
@@ -157,8 +159,8 @@ pub type MergeReaderWrapper =
 /// `None` result means the doc IDs are left alone. The third argument is
 /// Java's `executor`, "an executor that can be used to parallelize the
 /// reordering logic", which `IndexWriter` takes from
-/// `MergeScheduler.getIntraMergeExecutor(merge)` (`IndexWriter.java:3547-3551`,
-/// `:5327-5343`); `None` stands for the `null` Java documents for a scheduler
+/// `MergeScheduler.getIntraMergeExecutor(merge)` (`IndexWriter.java:3599-3603`,
+/// `:5669-5685`); `None` stands for the `null` Java documents for a scheduler
 /// that supports no concurrency.
 pub type MergeReorderer = Arc<
     dyn Fn(
@@ -193,11 +195,26 @@ pub type MergeFinishedHook = Arc<
 /// Runs just before a merge is applied to the writer's `SegmentInfos`.
 ///
 /// Equivalent to overriding `MergePolicy.OneMerge.onMergeComplete()`, whose base
-/// implementation does nothing; only the point-in-time merge
-/// `IndexWriter.preparePointInTimeMerge` prepares installs one. As with
+/// implementation does nothing; the override of the point-in-time merge
+/// `IndexWriter.preparePointInTimeMerge` prepares is a hook of its own. As with
 /// [`MergeFinishedHook`], the merge is handed to the hook so it can read the
 /// merged segment the writer has just built.
 pub type MergeCompleteHook = Arc<dyn Fn(&OneMerge) -> Result<()> + Send + Sync>;
+
+/// The writer's own [`MergeCompleteHook`], of a point-in-time merge.
+///
+/// It runs under the writer's lock, whose state it receives, so that what it
+/// records and the commit of the merge are one step for a thread that stops
+/// collecting merges under that lock.
+pub(crate) type PointInTimeMergeCompleteHook = Arc<
+    dyn Fn(&OneMerge, &mut crate::index::index_writer::WriterState) -> Result<()> + Send + Sync,
+>;
+
+/// The lock and condition a merge paused by its rate limiter waits on:
+/// `OneMergeProgress.pauseLock` and `pausing`. An
+/// [`InterruptHandle`](crate::util::InterruptHandle) notifies the condition
+/// too, which is why it is shared.
+pub(crate) type PauseSignal = (Mutex<()>, Arc<std::sync::Condvar>);
 
 /// The completion of a [`OneMerge`]: Java's `mergeCompleted`, the
 /// `CompletableFuture<Boolean>` that `OneMerge.close(success, ...)` completes
@@ -208,14 +225,29 @@ pub type MergeCompleteHook = Arc<dyn Fn(&OneMerge) -> Result<()> + Send + Sync>;
 /// waiter blocks on the condition variable until the value is set, as
 /// `CompletableFuture.get` blocks until the future is completed; nothing
 /// polls.
+///
+/// The waits are those of `CompletableFuture`: [`join`](Self::join) ignores an
+/// interrupt, [`get`](Self::get) and [`get_until`](Self::get_until) end with
+/// it, through [`wait_interruptibly`](crate::util::wait_interruptibly).
 #[derive(Debug, Default)]
 struct MergeCompletion {
     /// `None` while the future is not done; the value it was completed with
     /// afterwards.
     value: Mutex<Option<bool>>,
     /// Signalled, to every waiter, when [`value`](Self::value) is set.
-    done: std::sync::Condvar,
+    /// An [`InterruptHandle`](crate::util::InterruptHandle) notifies it too,
+    /// which is why it is shared.
+    done: Arc<std::sync::Condvar>,
 }
+
+/// The longest stretch of a timed wait on
+/// [`wait_interruptibly`](crate::util::wait_interruptibly).
+///
+/// A timed call of that function can miss a notification until its own timeout
+/// (see its documentation), so a wait of seconds is made of calls this short,
+/// and its condition is checked after each.
+pub(crate) const INTERRUPTIBLE_WAIT_STRETCH: std::time::Duration =
+    std::time::Duration::from_millis(10);
 
 impl MergeCompletion {
     /// Locks the value. Every critical section only reads or sets an
@@ -245,7 +277,8 @@ impl MergeCompletion {
         *self.value()
     }
 
-    /// `CompletableFuture.get()`: blocks until the future is done.
+    /// `CompletableFuture.join()`: blocks until the future is done, whether or
+    /// not the thread is interrupted.
     fn join(&self) {
         let value = self.value();
         let _done = self
@@ -254,22 +287,51 @@ impl MergeCompletion {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
 
-    /// `CompletableFuture.get(timeout, unit)`: blocks until the future is
-    /// done or `deadline` passes, and returns whether it is done.
-    fn join_until(&self, deadline: std::time::Instant) -> bool {
+    /// `CompletableFuture.get()`: blocks until the future is done or the
+    /// thread is interrupted. A future already done is returned without a look
+    /// at the interrupt status.
+    ///
+    /// # Errors
+    ///
+    /// `ThreadInterruptedException`, in which Lucene's callers wrap the
+    /// `InterruptedException`, when the thread is interrupted.
+    fn get(&self) -> Result<()> {
         let mut value = self.value();
         while value.is_none() {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            value = self
-                .done
-                .wait_timeout(value, deadline - now)
-                .map(|(value, _)| value)
-                .unwrap_or_else(|poisoned| poisoned.into_inner().0);
+            let (reacquired, waited) = crate::util::wait_interruptibly(&self.done, value, None)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            value = reacquired;
+            waited.map_err(crate::error::LuceneError::thread_interrupted)?;
         }
-        true
+        Ok(())
+    }
+
+    /// `CompletableFuture.get(timeout, unit)`: blocks until the future is
+    /// done, `deadline` passes or the thread is interrupted, and returns
+    /// whether it is done. A future already done is returned without a look at
+    /// the interrupt status; otherwise an interrupt comes before the timeout,
+    /// even when the deadline has passed.
+    ///
+    /// # Errors
+    ///
+    /// As [`get`](Self::get).
+    fn get_until(&self, deadline: std::time::Instant) -> Result<bool> {
+        let mut value = self.value();
+        while value.is_none() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let (reacquired, waited) = crate::util::wait_interruptibly(
+                &self.done,
+                value,
+                Some(remaining.min(INTERRUPTIBLE_WAIT_STRETCH)),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            value = reacquired;
+            waited.map_err(crate::error::LuceneError::thread_interrupted)?;
+            if value.is_none() && remaining.is_zero() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -280,7 +342,7 @@ impl MergeCompletion {
 /// ([`merge_readers`](Self::get_merge_reader)), the abort flag and the pause
 /// lock the rate limiter drives, and the completion the caller awaits.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * Java's `OneMerge` is one object every holder shares. It is `Clone` here,
 ///   and every field a holder may change after the policy built it lives
@@ -321,8 +383,8 @@ pub struct OneMerge {
     /// Equivalent to `OneMerge.maxNumSegments`. Java mutates the field of the
     /// one `OneMerge` object the writer, the scheduler's merge thread and the
     /// policy's `MergeSpecification` all hold: `forceMerge` marks pending and
-    /// running merges (`IndexWriter.java:2229-2237`) and the merge thread
-    /// reads the value back when it finishes (`IndexWriter.java:4877-4883`).
+    /// running merges (`IndexWriter.java:2282-2289`) and the merge thread
+    /// reads the value back when it finishes (`IndexWriter.java:5220-5225`).
     /// `OneMerge` is `Clone` here, so the value is shared through an `Arc`, as
     /// [`merge_start_ns`](Self::merge_start_ns) is; read it with
     /// [`max_num_segments`](Self::max_num_segments) and set it with
@@ -349,7 +411,7 @@ pub struct OneMerge {
     /// the [`MergeRateLimiter`](crate::index::merge_scheduler::MergeRateLimiter)
     /// built for this merge, so that [`set_aborted`](Self::set_aborted) wakes a
     /// paused merge, as `OneMergeProgress.abort()` does.
-    pause_signal: Arc<(Mutex<()>, std::sync::Condvar)>,
+    pause_signal: Arc<PauseSignal>,
     /// The nanoseconds this merge spent paused, per reason.
     ///
     /// Equivalent to `OneMergeProgress.pauseTimesNS` (`MergePolicy.java:94,
@@ -381,7 +443,7 @@ pub struct OneMerge {
     /// Equivalent to `OneMerge.info`. Java sets and mutates it on the one
     /// `OneMerge` object the policy's `MergeSpecification` also holds, so the
     /// specification — and the `MergeObserver` over it — renders the merged
-    /// segment's name (`MergePolicy.java:357-359`) and returns it from
+    /// segment's name (`MergePolicy.java:358-359`) and returns it from
     /// `getMergeInfo()`. `OneMerge` is `Clone` here, so the slot is shared
     /// through an `Arc<Mutex<_>>`, as [`error`](Self::get_error) is.
     info: Arc<Mutex<Option<SegmentCommitInfo>>>,
@@ -392,7 +454,7 @@ pub struct OneMerge {
     /// Equivalent to `OneMerge.mergeStartNS`, a `volatile long` the writer sets
     /// in `mergeInit`/`addIndexesReaderMerge` and `ConcurrentMergeScheduler`
     /// reads from its own reference to the same `OneMerge` (`isBacklog`,
-    /// `updateMergeThreads`; `ConcurrentMergeScheduler.java:420, 822`).
+    /// `updateMergeThreads`; `ConcurrentMergeScheduler.java:394,, 823`).
     /// `OneMerge` is `Clone` here and the scheduler holds a clone, so the
     /// value is shared through an `Arc`, as [`aborted`](Self::is_aborted) is;
     /// read it with [`merge_start_ns`](Self::merge_start_ns).
@@ -433,12 +495,16 @@ pub struct OneMerge {
     /// Equivalent to overriding `OneMerge.onMergeComplete()`; see
     /// [`MergeCompleteHook`].
     on_merge_complete: Option<MergeCompleteHook>,
+    /// The `onMergeComplete()` of the merge `IndexWriter.preparePointInTimeMerge`
+    /// wraps this one in (`IndexWriter.java:4074-4087`), which runs under the
+    /// writer's lock; see [`PointInTimeMergeCompleteHook`].
+    on_point_in_time_merge_complete: Option<PointInTimeMergeCompleteHook>,
     /// When set, [`init_merge_readers`](Self::init_merge_readers) opens the
     /// readers only the first time it is called.
     ///
     /// Equivalent to the `onlyOnce` `AtomicBoolean` of the anonymous `OneMerge`
     /// subclass `IndexWriter.preparePointInTimeMerge` installs
-    /// (`IndexWriter.java:4025-4036`): that merge pulls its readers as
+    /// (`IndexWriter.java:4008,4089-4099`): that merge pulls its readers as
     /// point-in-time readers while the writer's lock is held, so the later
     /// `initMergeReaders` call `mergeMiddle` makes must not open a second set.
     init_merge_readers_once: Option<Arc<AtomicBool>>,
@@ -533,7 +599,7 @@ impl OneMerge {
             merge_gen: 0,
             is_external: false,
             aborted: Arc::new(AtomicBool::new(false)),
-            pause_signal: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
+            pause_signal: Arc::new(PauseSignal::default()),
             pause_times_ns: Arc::new(Default::default()),
             merged: Arc::new(MergeCompletion::default()),
             error: Arc::new(Mutex::new(None)),
@@ -545,6 +611,7 @@ impl OneMerge {
             reorder: None,
             merge_finished: None,
             on_merge_complete: None,
+            on_point_in_time_merge_complete: None,
             init_merge_readers_once: None,
             set_merge_info_override: None,
             init_merge_readers_override: None,
@@ -596,7 +663,7 @@ impl OneMerge {
             merge_gen: 0,
             is_external: false,
             aborted: Arc::new(AtomicBool::new(false)),
-            pause_signal: Arc::new((Mutex::new(()), std::sync::Condvar::new())),
+            pause_signal: Arc::new(PauseSignal::default()),
             pause_times_ns: Arc::new(Default::default()),
             merged: Arc::new(MergeCompletion::default()),
             error: Arc::new(Mutex::new(None)),
@@ -608,6 +675,7 @@ impl OneMerge {
             reorder: None,
             merge_finished: None,
             on_merge_complete: None,
+            on_point_in_time_merge_complete: None,
             init_merge_readers_once: None,
             set_merge_info_override: None,
             init_merge_readers_override: None,
@@ -657,7 +725,7 @@ impl OneMerge {
         // point-in-time merge wrapper puts in front of `super.initMergeReaders`.
         // The writer claims it and opens every reader under one hold of its
         // lock, before any merge thread can take the merge
-        // (`IndexWriter.java:3940-4072`); a later caller therefore finds the
+        // (`IndexWriter.java:4003-4135`); a later caller therefore finds the
         // readers in place, or a merge the failed claim aborted.
         if let Some(once) = self.init_merge_readers_once.as_ref() {
             if once
@@ -677,24 +745,27 @@ impl OneMerge {
         );
         debug_assert!(!self.has_finished(), "merge is already done");
         let mut readers = Vec::with_capacity(self.segments.len());
-        let mut outcome = Ok(());
-        for info in &self.segments {
-            // Hold onto the "live" reader; we will use this to commit merged
-            // deletes.
-            match reader_factory(info) {
-                Ok(reader) => readers.push(reader),
-                Err(err) => {
-                    outcome = Err(err);
-                    break;
+        crate::util::IOUtils::try_finally(
+            &mut readers,
+            |readers| {
+                for info in &self.segments {
+                    // Hold onto the "live" reader; we will use this to commit
+                    // merged deletes.
+                    readers.push(reader_factory(info)?);
                 }
-            }
-        }
-        // Assign whatever was opened, so an exception still leaves the readers
-        // reachable for closing.
-        if let Ok(mut guard) = self.merge_readers.lock() {
-            *guard = readers;
-        }
-        outcome
+                Ok(())
+            },
+            // `finally { this.mergeReaders = List.copyOf(readers); }`
+            // (`MergePolicy.java:468-472`): whatever was opened is assigned,
+            // so an exception still leaves the readers reachable for closing.
+            |readers| {
+                *self
+                    .merge_readers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = std::mem::take(readers);
+                Ok(())
+            },
+        )
     }
 
     /// Returns the merge readers, or an empty list when they were not opened.
@@ -703,8 +774,8 @@ impl OneMerge {
     pub fn get_merge_reader(&self) -> Vec<MergeReader> {
         self.merge_readers
             .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Releases the merge readers and returns them, so the caller can close
@@ -714,10 +785,12 @@ impl OneMerge {
     /// boolean, IOConsumer<MergeReader>)`, which clears `mergeReaders` and then
     /// applies the consumer to every reader it held.
     pub fn take_merge_readers(&self) -> Vec<MergeReader> {
-        self.merge_readers
-            .lock()
-            .map(|mut guard| std::mem::take(&mut *guard))
-            .unwrap_or_default()
+        std::mem::take(
+            &mut *self
+                .merge_readers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Installs the hook that wraps each reader just before it is merged.
@@ -796,7 +869,7 @@ impl OneMerge {
     /// if any.
     ///
     /// A wrapping `OneMerge` calls the `mergeFinished` of the merge it wraps
-    /// (`IndexWriter.java:4006`); since the wrapper here is the same merge with
+    /// (`IndexWriter.java:4069`); since the wrapper here is the same merge with
     /// a new hook, it reads the old one first so that it can still call it.
     pub(crate) fn merge_finished_hook(&self) -> Option<MergeFinishedHook> {
         self.merge_finished.clone()
@@ -831,14 +904,29 @@ impl OneMerge {
         self.on_merge_complete = Some(hook);
     }
 
-    /// Returns the hook installed by
-    /// [`set_on_merge_complete`](Self::set_on_merge_complete), if any.
+    /// Installs the writer's own hook; see [`PointInTimeMergeCompleteHook`].
+    pub(crate) fn set_on_point_in_time_merge_complete(
+        &mut self,
+        hook: PointInTimeMergeCompleteHook,
+    ) {
+        self.on_point_in_time_merge_complete = Some(hook);
+    }
+
+    /// Runs the hook installed by
+    /// [`set_on_point_in_time_merge_complete`](Self::set_on_point_in_time_merge_complete),
+    /// if any, for a caller holding the writer's lock.
     ///
-    /// A wrapping `OneMerge` calls the `onMergeComplete` of the merge it wraps
-    /// (`IndexWriter.java:4022`); since the wrapper here is the same merge with
-    /// a new hook, it reads the old one first so that it can still call it.
-    pub(crate) fn on_merge_complete_hook(&self) -> Option<MergeCompleteHook> {
-        self.on_merge_complete.clone()
+    /// # Errors
+    ///
+    /// Propagates whatever the installed hook raises.
+    pub(crate) fn on_point_in_time_merge_complete(
+        &self,
+        state: &mut crate::index::index_writer::WriterState,
+    ) -> Result<()> {
+        match &self.on_point_in_time_merge_complete {
+            Some(hook) => hook(self, state),
+            None => Ok(()),
+        }
     }
 
     /// Reports that the merged segment is about to be applied to the writer's
@@ -900,7 +988,7 @@ impl OneMerge {
     /// Marks this merge as part of a forced merge down to `max_num_segments`.
     ///
     /// Equivalent to assigning `OneMerge.maxNumSegments`
-    /// (`IndexWriter.java:2229-2237, 4979`). Every clone of this merge observes
+    /// (`IndexWriter.java:2282-2289, 5320`). Every clone of this merge observes
     /// the new value, as every holder of Java's single object does — in
     /// particular the merge thread already running it.
     pub fn set_max_num_segments(&self, max_num_segments: i32) {
@@ -911,7 +999,7 @@ impl OneMerge {
     /// Records when the merge started.
     ///
     /// Equivalent to assigning `OneMerge.mergeStartNS`
-    /// (`IndexWriter.java:3575, 5017`). Every clone of this merge observes the
+    /// (`IndexWriter.java:3629, 5739`). Every clone of this merge observes the
     /// new value, as every holder of Java's single object does.
     pub fn set_merge_start_ns(&self, merge_start_ns: i64) {
         self.merge_start_ns.store(merge_start_ns, Ordering::Release);
@@ -923,7 +1011,7 @@ impl OneMerge {
     /// `ConcurrentMergeScheduler` builds the merge's
     /// [`MergeRateLimiter`](crate::index::merge_scheduler::MergeRateLimiter)
     /// over it, as Java builds the limiter over `merge.getMergeProgress()`
-    /// (`ConcurrentMergeScheduler.java:719`), so a paused merge sees the abort.
+    /// (`ConcurrentMergeScheduler.java:720`), so a paused merge sees the abort.
     pub(crate) fn aborted_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.aborted)
     }
@@ -947,7 +1035,7 @@ impl OneMerge {
     /// value it was cloned from.
     ///
     /// Equivalent to Java's identity comparison of two `OneMerge` references
-    /// (`mergeThread.merge != merge`, `ConcurrentMergeScheduler.java:808`):
+    /// (`mergeThread.merge != merge`, `ConcurrentMergeScheduler.java:809`):
     /// clones share their abort flag, so its address identifies the merge.
     pub fn is_same_merge(&self, other: &OneMerge) -> bool {
         Arc::ptr_eq(&self.aborted, &other.aborted)
@@ -968,7 +1056,7 @@ impl OneMerge {
 
     /// Returns the lock and condition a paused merge waits on, shared with
     /// every clone of this merge.
-    pub(crate) fn pause_signal(&self) -> Arc<(Mutex<()>, std::sync::Condvar)> {
+    pub(crate) fn pause_signal(&self) -> Arc<PauseSignal> {
         Arc::clone(&self.pause_signal)
     }
 
@@ -983,7 +1071,7 @@ impl OneMerge {
     /// Equivalent to `OneMerge.getMergeProgress().getPauseTimes()`
     /// (`MergePolicy.java:165-168, 416-418`).
     ///
-    /// **Divergence from Lucene 10.5.0.** Java collects the `EnumMap` into a
+    /// **Divergence from Lucene 10.6.1.** Java collects the `EnumMap` into a
     /// `HashMap` (`Collectors.toMap`), whose iteration order follows the
     /// identity hash codes of the enum constants and so is not fixed from one
     /// JVM run to the next. This port returns the entries in declaration
@@ -1031,9 +1119,10 @@ impl OneMerge {
     /// Equivalent to `OneMerge.setException(Throwable)`
     /// (`MergePolicy.java:339-341`).
     pub fn set_error(&self, error: &crate::error::LuceneError) {
-        if let Ok(mut guard) = self.error.lock() {
-            *guard = Some(error.duplicate());
-        }
+        *self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.duplicate());
     }
 
     /// Returns the error that stopped this merge, rendered, if any.
@@ -1084,32 +1173,30 @@ impl OneMerge {
     ///
     /// [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState)
     /// ("merge has already finished") when the merge was already complete;
-    /// otherwise the first failure of the hook or of the consumer.
+    /// otherwise the first failure of the consumer, the later ones suppressed
+    /// into it, or else the one of the hook.
     pub fn close(
         &self,
         success: bool,
         segment_dropped: bool,
-        mut reader_consumer: impl FnMut(MergeReader) -> Result<()>,
+        reader_consumer: impl FnMut(MergeReader) -> Result<()>,
     ) -> Result<()> {
         if !self.complete(success) {
             return Err(crate::error::LuceneError::illegal_state(
                 "merge has already finished".to_string(),
             ));
         }
-        let finished = self.merge_finished(success, segment_dropped, None);
-        // `finally { … IOUtils.applyToAll(readers, readerConsumer); }`: every
-        // reader is consumed and the first failure kept; thrown from the
-        // `finally`, it replaces the hook's failure.
-        let mut first: Option<crate::error::LuceneError> = None;
-        for reader in self.take_merge_readers() {
-            if let Err(e) = reader_consumer(reader) {
-                first.get_or_insert(e);
-            }
-        }
-        match first {
-            Some(e) => Err(e),
-            None => finished,
-        }
+        crate::util::IOUtils::try_finally(
+            &mut (),
+            |()| self.merge_finished(success, segment_dropped, None),
+            // `finally { … IOUtils.applyToAll(readers, readerConsumer); }`
+            // (`MergePolicy.java:286-290`): every reader is consumed, whatever
+            // the hook or the consumer throws.
+            |()| {
+                let readers = self.take_merge_readers().into_iter().map(Some).collect();
+                crate::util::IOUtils::apply_to_all(readers, reader_consumer)
+            },
+        )
     }
 
     /// Returns whether the merge has run to completion. Never blocks.
@@ -1136,20 +1223,21 @@ impl OneMerge {
     /// (`MergePolicy.java:425-434`): `mergeCompleted.get(timeout, timeUnit)`,
     /// whose `TimeoutException` is the `false` answer. The `long` and
     /// `TimeUnit` pair becomes a [`Duration`](std::time::Duration).
-    pub fn r#await(&self, timeout: std::time::Duration) -> bool {
-        self.merged.join_until(std::time::Instant::now() + timeout)
+    ///
+    /// # Errors
+    ///
+    /// `ThreadInterruptedException` when the thread is interrupted while the
+    /// merge is not completed (`MergePolicy.java:429-430`).
+    pub fn r#await(&self, timeout: std::time::Duration) -> Result<bool> {
+        self.merged.get_until(std::time::Instant::now() + timeout)
     }
 
-    /// Returns the total number of documents the merge inputs hold, deletions
-    /// excluded.
+    /// Returns the total number of documents to be merged; this does not
+    /// account for deleted documents.
     ///
-    /// Equivalent to `OneMerge.totalNumDocs()`.
-    pub fn total_num_docs(&self) -> Result<i32> {
-        let mut total = 0i32;
-        for info in &self.segments {
-            total += info.info.max_doc()? - info.get_del_count();
-        }
-        Ok(total)
+    /// Equivalent to `OneMerge.totalNumDocs()`, which returns `totalMaxDoc`.
+    pub fn total_num_docs(&self) -> i32 {
+        self.total_max_doc
     }
 
     /// Returns the summed byte size of the merge inputs.
@@ -1203,8 +1291,8 @@ impl OneMerge {
     /// lock (`MergePolicy.java:349-368`); this slot is a mutex, which gives it
     /// a place in the writer's lock order. The writer reads it while it holds
     /// its own lock — `forceMerge` marks every pending and running merge's
-    /// segment (`IndexWriter.java:2229-2237`) and renders a failed one
-    /// (`IndexWriter.java:2243-2261`) — and so may any code the writer calls
+    /// segment (`IndexWriter.java:2282-2289`) and renders a failed one
+    /// (`IndexWriter.java:2295-2313`) — and so may any code the writer calls
     /// under that lock, such as an `InfoStream` that renders a merge with
     /// [`seg_string`](Self::seg_string). The guard must therefore never be
     /// held while the writer's lock is taken — a failure that deletes files
@@ -1218,6 +1306,16 @@ impl OneMerge {
         self.info
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the slot [`info`](Self::info) locks is free, for the tests of
+    /// the writer's lock order.
+    #[cfg(test)]
+    pub(crate) fn info_is_free(&self) -> bool {
+        !matches!(
+            self.info.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// Returns how many documents the merged segment will hold, before deletes
@@ -1291,7 +1389,12 @@ impl MergeSpecification {
     /// for at most the timeout, whose `TimeoutException` is the `false`
     /// answer. A timeout that is not positive does not wait, as
     /// `CompletableFuture.get` with such a timeout does not.
-    pub fn r#await(&self, timeout_millis: i64) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// `ThreadInterruptedException` when the thread is interrupted while a
+    /// merge is not finished (`MergePolicy.java:544-545`).
+    pub fn r#await(&self, timeout_millis: i64) -> Result<bool> {
         let timeout = std::time::Duration::from_millis(timeout_millis.max(0).unsigned_abs());
         self.get_merge_completed_futures().join_timeout(timeout)
     }
@@ -1319,15 +1422,20 @@ impl MergeSpecification {
     /// because each `mergeCompleted` is completed normally, with the merge's
     /// success flag. The name differs from Java's because Rust has no
     /// overloading and `r#await` is the timed variant.
-    pub fn await_completion(&self) -> bool {
-        self.get_merge_completed_futures().join();
-        true
+    ///
+    /// # Errors
+    ///
+    /// `ThreadInterruptedException` when the thread is interrupted while a
+    /// merge is not finished (`MergePolicy.java:531-532`).
+    pub fn await_completion(&self) -> Result<bool> {
+        self.get_merge_completed_futures().get()?;
+        Ok(true)
     }
 }
 
 /// Completes once every merge of a [`MergeSpecification`] has finished.
 ///
-/// **Divergence from Lucene 10.5.0.** Stands in for the JDK
+/// **Divergence from Lucene 10.6.1.** Stands in for the JDK
 /// `CompletableFuture<Void>` that
 /// `MergeSpecification.getMergeCompletedFutures()` builds with
 /// `CompletableFuture.allOf` over each merge's `mergeCompleted` future, and
@@ -1352,11 +1460,20 @@ impl MergeCompletedFuture {
 
     /// Blocks until every merge has finished.
     ///
-    /// Equivalent to `CompletableFuture.join()`.
+    /// Equivalent to `CompletableFuture.join()`, which ignores an interrupt.
     pub fn join(&self) {
         for merge in &self.merges {
             merge.merged.join();
         }
+    }
+
+    /// Blocks until every merge has finished or the thread is interrupted.
+    ///
+    /// Equivalent to `CompletableFuture.get()`, with the
+    /// `InterruptedException` wrapped as its caller,
+    /// [`MergeSpecification::await_completion`], wraps it.
+    fn get(&self) -> Result<()> {
+        self.merges.iter().try_for_each(|merge| merge.merged.get())
     }
 
     /// Blocks for at most `timeout` until every merge has finished, and
@@ -1365,11 +1482,20 @@ impl MergeCompletedFuture {
     /// Equivalent to `CompletableFuture.get(long, TimeUnit)`, whose
     /// `TimeoutException` is the `false` answer. The deadline is shared by
     /// every merge, so the whole wait lasts at most `timeout`.
-    pub fn join_timeout(&self, timeout: std::time::Duration) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// `ThreadInterruptedException`, in which Lucene wraps the
+    /// `InterruptedException` of that `get`, when the thread is interrupted
+    /// while a merge is not finished.
+    pub fn join_timeout(&self, timeout: std::time::Duration) -> Result<bool> {
         let deadline = std::time::Instant::now() + timeout;
-        self.merges
-            .iter()
-            .all(|merge| merge.merged.join_until(deadline))
+        for merge in &self.merges {
+            if !merge.merged.get_until(deadline)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Returns whether the future completed exceptionally.
@@ -1441,9 +1567,13 @@ impl MergeObserver {
     ///
     /// Equivalent to `MergeObserver.await()`, which is
     /// `spec == null || spec.await()`.
-    pub fn r#await(&self) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// As [`MergeSpecification::await_completion`].
+    pub fn r#await(&self) -> Result<bool> {
         match &self.spec {
-            None => true,
+            None => Ok(true),
             Some(spec) => spec.await_completion(),
         }
     }
@@ -1455,9 +1585,13 @@ impl MergeObserver {
     /// Equivalent to `MergeObserver.await(long, TimeUnit)`, which is
     /// `spec == null || spec.await(timeout, unit)`; the `long` and `TimeUnit`
     /// pair becomes a [`Duration`](std::time::Duration).
-    pub fn await_timeout(&self, timeout: std::time::Duration) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// As [`MergeSpecification::await`].
+    pub fn await_timeout(&self, timeout: std::time::Duration) -> Result<bool> {
         match &self.spec {
-            None => true,
+            None => Ok(true),
             Some(spec) => spec.get_merge_completed_futures().join_timeout(timeout),
         }
     }
@@ -1914,7 +2048,7 @@ pub trait MergePolicy: Send + Sync + std::fmt::Display {
     /// code makes on a `MergePolicy` (`TestUtil.reduceOpenFiles` narrows to
     /// `LogMergePolicy` or `TieredMergePolicy`, `TestUtil.java:1460-1466`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -1957,6 +2091,29 @@ pub fn merge_policy_size<P: MergePolicy + ?Sized>(
     } else {
         (byte_size as f64 * (1.0 - del_ratio)) as i64
     })
+}
+
+/// `segmentsToMerge` as Java's `Map<SegmentCommitInfo, Boolean>.toString()`:
+/// `{info=true, ...}`, each key by `SegmentCommitInfo.toString()`, which holds
+/// no deletion count (`SegmentCommitInfo.java:400-402`); the order is a hash
+/// order in Java too. The map is keyed by name, so a key no longer in
+/// `segment_infos` (a segment already merged away) renders as its name, where
+/// Java still holds the object.
+fn segments_to_merge_string(
+    segment_infos: &SegmentInfos,
+    segments_to_merge: &HashMap<String, bool>,
+) -> String {
+    let entries: Vec<String> = segments_to_merge
+        .iter()
+        .map(|(name, is_original)| {
+            let key = segment_infos
+                .iter()
+                .find(|info| &info.info.name == name)
+                .map_or_else(|| name.clone(), ToString::to_string);
+            format!("{key}={is_original}")
+        })
+        .collect();
+    format!("{{{}}}", entries.join(", "))
 }
 
 /// Renders `infos` the way `MergePolicy.segString(MergeContext, Iterable)` does.
@@ -2004,7 +2161,7 @@ pub fn mp_verbose(merge_context: &dyn MergeContext) -> bool {
 ///
 /// Equivalent to `org.apache.lucene.index.NoMergePolicy`: a singleton,
 /// reachable through [`NoMergePolicy::instance`] (Java's `INSTANCE`), whose
-/// constructor is private (`NoMergePolicy.java:31-37`). As in Java, the
+/// constructor is private (`NoMergePolicy.java:32-37`). As in Java, the
 /// compound-file settings belong to that one instance.
 #[derive(Debug)]
 pub struct NoMergePolicy {
@@ -2017,7 +2174,7 @@ static NO_MERGE_POLICY: std::sync::LazyLock<Arc<NoMergePolicy>> =
     std::sync::LazyLock::new(|| Arc::new(NoMergePolicy::new()));
 
 impl NoMergePolicy {
-    /// The private constructor (`NoMergePolicy.java:35-37`), with the
+    /// The private constructor (`NoMergePolicy.java:32-34`), with the
     /// compound-file defaults of the base class.
     fn new() -> Self {
         Self {
@@ -2081,7 +2238,7 @@ impl MergePolicy for NoMergePolicy {
         Ok(Some(merge_spec))
     }
 
-    /// `NoMergePolicy.findFullFlushMerges` (`NoMergePolicy.java:66-70`): `null`.
+    /// `NoMergePolicy.findFullFlushMerges` (`NoMergePolicy.java:67-70`): `null`.
     fn find_full_flush_merges(
         &self,
         _merge_trigger: MergeTrigger,
@@ -2091,7 +2248,7 @@ impl MergePolicy for NoMergePolicy {
         Ok(None)
     }
 
-    /// `NoMergePolicy.useCompoundFile` (`NoMergePolicy.java:72-76`): the new
+    /// `NoMergePolicy.useCompoundFile` (`NoMergePolicy.java:73-76`): the new
     /// segment's own setting, `newSegment.info.getUseCompoundFile()`.
     fn use_compound_file(
         &self,
@@ -2102,12 +2259,12 @@ impl MergePolicy for NoMergePolicy {
         Ok(merged_info.info.get_use_compound_file())
     }
 
-    /// `NoMergePolicy.size` (`NoMergePolicy.java:78-81`): `Long.MAX_VALUE`.
+    /// `NoMergePolicy.size` (`NoMergePolicy.java:79-81`): `Long.MAX_VALUE`.
     fn size(&self, _info: &SegmentCommitInfo, _merge_context: &dyn MergeContext) -> Result<i64> {
         Ok(i64::MAX)
     }
 
-    /// `NoMergePolicy.keepFullyDeletedSegment` (`NoMergePolicy.java:103-107`):
+    /// `NoMergePolicy.keepFullyDeletedSegment` (`NoMergePolicy.java:104-107`):
     /// `super.keepFullyDeletedSegment(readerIOSupplier)`, which is `false`.
     fn keep_fully_deleted_segment(
         &self,
@@ -2116,7 +2273,7 @@ impl MergePolicy for NoMergePolicy {
         Ok(false)
     }
 
-    /// `NoMergePolicy.numDeletesToMerge` (`NoMergePolicy.java:109-114`):
+    /// `NoMergePolicy.numDeletesToMerge` (`NoMergePolicy.java:110-114`):
     /// `super.numDeletesToMerge(info, delCount, readerSupplier)`, which is
     /// `delCount`.
     fn num_deletes_to_merge_with_reader(
@@ -2458,7 +2615,7 @@ pub const TIERED_DEFAULT_NO_CFS_RATIO: f64 = 0.1;
 ///
 /// Equivalent to the protected abstract class
 /// `org.apache.lucene.index.TieredMergePolicy.MergeScore`
-/// (`TieredMergePolicy.java:313-323`), whose two methods are package-private
+/// (`TieredMergePolicy.java:315-325`), whose two methods are package-private
 /// and abstract. `TieredMergePolicy.findMerges` and its forced variants score
 /// every candidate, keep the lowest score, and report each score with its
 /// explanation to the merge context's info stream.
@@ -2501,7 +2658,7 @@ impl MergeScore for TieredMergeScore {
 /// The kind of merge `doFindMerges` selects.
 ///
 /// Equivalent to the private enum `TieredMergePolicy.MERGE_TYPE`
-/// (`TieredMergePolicy.java:118-122`). Lucene 10.5.0 passes only `NATURAL`
+/// (`TieredMergePolicy.java:118-122`). Lucene 10.6.1 passes only `NATURAL`
 /// (from `findMerges`) and `FORCE_MERGE_DELETES` (from
 /// `findForcedDeletesMerges`); `FORCE_MERGE` is declared and never passed,
 /// and is kept so the conditions on the type read as Java's.
@@ -2528,6 +2685,23 @@ struct SegmentSizeAndDocs {
     size_in_bytes: i64,
     del_count: i32,
     max_doc: i32,
+}
+
+impl std::fmt::Display for SegmentSizeAndDocs {
+    /// `Object.toString()`, which Java's class does not override: the class
+    /// name and the identity hash, here the one of
+    /// [`java_identity_hash_code_stand_in`].
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const CLASS: &str = "org.apache.lucene.index.TieredMergePolicy$SegmentSizeAndDocs";
+        let hash = java_identity_hash_code_stand_in(&format!("{CLASS}#{}", self.name));
+        write!(f, "{CLASS}@{hash:x}")
+    }
+}
+
+/// `"eligible=" + sortedSizeAndDocs` (`TieredMergePolicy.java`).
+fn eligible_string(sorted: &[SegmentSizeAndDocs]) -> String {
+    let segments: Vec<String> = sorted.iter().map(ToString::to_string).collect();
+    format!("eligible=[{}]", segments.join(", "))
 }
 
 /// An `int` setting of a merge policy that Java's public setter can change on
@@ -2645,7 +2819,7 @@ impl Clone for LiveBool {
 /// Selects merges by grouping segments into size tiers.
 ///
 /// Equivalent to `org.apache.lucene.index.TieredMergePolicy`, the default merge
-/// policy of Lucene 10.5.0. It separates how many segments may be merged at once
+/// policy of Lucene 10.6.1. It separates how many segments may be merged at once
 /// from how many are allowed per tier, and refuses to build a segment larger
 /// than `max_merged_segment_bytes` unless deletes make it worthwhile.
 #[derive(Debug, Clone)]
@@ -2667,7 +2841,7 @@ impl Default for TieredMergePolicy {
 }
 
 impl TieredMergePolicy {
-    /// Creates the policy with Lucene 10.5.0's defaults.
+    /// Creates the policy with Lucene 10.6.1's defaults.
     pub fn new() -> Self {
         Self {
             max_merge_at_once: LiveI32::new(10),
@@ -2708,8 +2882,10 @@ impl TieredMergePolicy {
                 crate::util::java_fmt::double_to_string(v)
             )));
         }
-        let bytes = (v * 1024.0 * 1024.0).min(i64::MAX as f64);
-        self.max_merged_segment_bytes.set(bytes as i64);
+        // `v > Long.MAX_VALUE ? Long.MAX_VALUE : (long) v`: the cast saturates,
+        // and `NaN` becomes 0, as in Java.
+        self.max_merged_segment_bytes
+            .set((v * 1024.0 * 1024.0) as i64);
         Ok(self)
     }
 
@@ -2881,7 +3057,7 @@ impl TieredMergePolicy {
         for (index, info) in infos.iter().enumerate() {
             // `new SegmentSizeAndDocs(info, size(info, mergeContext),
             // mergeContext.numDeletesToMerge(info))`
-            // (`TieredMergePolicy.java:333-337`): the size is pro-rated by
+            // (`TieredMergePolicy.java:335-339`): the size is pro-rated by
             // `MergePolicy.size`, with its `1.0 - delRatio` arithmetic.
             let size_in_bytes = self.size(info, merge_context)?;
             let del_count = merge_context.num_deletes_to_merge(info)?;
@@ -2905,7 +3081,7 @@ impl TieredMergePolicy {
     /// Scores a candidate merge; lower is better.
     ///
     /// Equivalent to the protected `TieredMergePolicy.score(List, boolean,
-    /// Map)` (`TieredMergePolicy.java:715-782`), which returns an anonymous
+    /// Map)` (`TieredMergePolicy.java:717-784`), which returns an anonymous
     /// [`MergeScore`] carrying the score and an explanation naming its two
     /// factors, `skew` and `nonDelRatio`. Each candidate's size *after* the
     /// merge is the pro-rated size `candidate` carries; its size *before* is the
@@ -2928,7 +3104,7 @@ impl TieredMergePolicy {
             let seg_bytes = segment.size_in_bytes;
             tot_after_merge_bytes += seg_bytes;
             tot_after_merge_bytes_floored += self.floor_size(seg_bytes);
-            // `info.sizeInBytes()` (`TieredMergePolicy.java:728`).
+            // `info.sizeInBytes()` (`TieredMergePolicy.java:730`).
             tot_before_merge_bytes += infos.info(segment.index).size_in_bytes()?;
         }
 
@@ -2941,8 +3117,10 @@ impl TieredMergePolicy {
             // Pretend the merge has perfect skew; skew doesn't matter in this
             // case because this merge will not "cascade" and so it cannot lead
             // to N^2 merge cost over time.
-            let merge_factor =
-                (self.max_merge_at_once.get() as f64).min(self.segs_per_tier.get()) as i32;
+            let merge_factor = java_math::min_f64(
+                f64::from(self.max_merge_at_once.get()),
+                self.segs_per_tier.get(),
+            ) as i32;
             1.0 / f64::from(merge_factor)
         } else {
             self.floor_size(candidate[0].size_in_bytes) as f64
@@ -2955,11 +3133,11 @@ impl TieredMergePolicy {
         // Gently favor smaller merges over bigger ones. We don't want to make
         // this exponent too large else we can end up doing poor merges of small
         // segments in order to avoid the large merges.
-        merge_score *= (tot_after_merge_bytes as f64).powf(0.05);
+        merge_score *= java_math::pow(tot_after_merge_bytes as f64, 0.05);
 
         // Strongly favor merges that reclaim deletes.
         let non_del_ratio = tot_after_merge_bytes as f64 / tot_before_merge_bytes as f64;
-        // `Math.pow(nonDelRatio, 2)`, which HotSpot computes as the product.
+        // `Math.pow(nonDelRatio, 2)`, which every JVM computes as the product.
         merge_score *= non_del_ratio * non_del_ratio;
 
         Ok(TieredMergeScore {
@@ -3130,7 +3308,7 @@ impl TieredMergePolicy {
 
             // The mergeType == FORCE_MERGE_DELETES behaves as the code does
             // currently and can create a large number of concurrent big
-            // merges (`TieredMergePolicy.java:678-685`).
+            // merges (`TieredMergePolicy.java:680-687`).
             if !have_one_large_merge
                 || !best_too_large
                 || merge_type == TieredMergeType::ForceMergeDeletes
@@ -3284,8 +3462,10 @@ impl MergePolicy for TieredMergePolicy {
         });
         allowed_del_count = allowed_del_count.max(0);
 
-        let merge_factor =
-            (self.max_merge_at_once.get() as f64).min(self.segs_per_tier.get()) as i32;
+        let merge_factor = java_math::min_f64(
+            f64::from(self.max_merge_at_once.get()),
+            self.segs_per_tier.get(),
+        ) as i32;
         // Compute max allowed segments for the remainder of the index
         let mut level_size = min_segment_bytes.max(self.floor_segment_bytes.get());
         let mut bytes_left = tot_index_bytes;
@@ -3309,11 +3489,13 @@ impl MergePolicy for TieredMergePolicy {
         }
         // allowedSegCount may occasionally be less than segsPerTier
         // if segment sizes are below the floor size
-        allowed_seg_count = allowed_seg_count.max(self.segs_per_tier.get());
+        allowed_seg_count = java_math::max_f64(allowed_seg_count, self.segs_per_tier.get());
         // No need to merge if the total number of segments (including too big
         // segments) is less than or equal to the target search concurrency.
-        allowed_seg_count =
-            allowed_seg_count.max(f64::from(self.target_search_concurrency - too_big_count));
+        allowed_seg_count = java_math::max_f64(
+            allowed_seg_count,
+            f64::from(self.target_search_concurrency - too_big_count),
+        );
         let allowed_doc_count = self.max_allowed_docs(total_max_doc, total_del_docs);
 
         if mp_verbose(merge_context) && too_big_count > 0 {
@@ -3345,7 +3527,7 @@ impl MergePolicy for TieredMergePolicy {
     /// Selects the merges of a forced merge down to `max_num_segments`.
     ///
     /// Equivalent to `TieredMergePolicy.findForcedMerges`
-    /// (`TieredMergePolicy.java:785-962`): only the segments of
+    /// (`TieredMergePolicy.java:787-964`): only the segments of
     /// `segments_to_merge` take part; segments already merging stop the
     /// selection; segments with deletions always take part; segments without
     /// deletions larger than the target size are left alone; and the
@@ -3353,9 +3535,9 @@ impl MergePolicy for TieredMergePolicy {
     /// `maxMergeBytes` until the forced merge would leave `max_num_segments`
     /// segments.
     ///
-    /// The `eligible=` message names the segments, where Java prints the
-    /// identity strings of its private `SegmentSizeAndDocs` objects
-    /// (`TieredMergePolicy.java:892`), which no port can reproduce.
+    /// The `eligible=` message holds the identity strings of the private
+    /// `SegmentSizeAndDocs` objects, as Java's does; a JVM draws their hashes
+    /// at random, so the digits differ.
     fn find_forced_merges(
         &self,
         segment_infos: &SegmentInfos,
@@ -3364,32 +3546,12 @@ impl MergePolicy for TieredMergePolicy {
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
         if mp_verbose(merge_context) {
-            // `segmentsToMerge` renders as Java's `Map<SegmentCommitInfo,
-            // Boolean>.toString()`: `{info=true, ...}`, each key by
-            // `SegmentCommitInfo.toString()`, which is `SegmentInfo.toString()`
-            // with no deletion count (`SegmentCommitInfo.java:357-359`); the
-            // order is a hash order in Java too. The map is keyed by name, so a
-            // key no longer in `segment_infos` (a segment already merged away)
-            // renders as its name, where Java still holds the object.
-            let entries: Vec<String> = segments_to_merge
-                .iter()
-                .map(|(name, is_original)| {
-                    let key = segment_infos
-                        .iter()
-                        .find(|info| &info.info.name == name)
-                        .map_or_else(
-                            || name.clone(),
-                            |info| info.info.to_string_with_del_count(0),
-                        );
-                    format!("{key}={is_original}")
-                })
-                .collect();
             mp_message(
                 &format!(
                     "findForcedMerges maxSegmentCount={max_num_segments} infos={} \
-                     segmentsToMerge={{{}}}",
+                     segmentsToMerge={}",
                     seg_string(merge_context, segment_infos.iter())?,
-                    entries.join(", ")
+                    segments_to_merge_string(segment_infos, segments_to_merge)
                 ),
                 merge_context,
             );
@@ -3475,8 +3637,7 @@ impl MergePolicy for TieredMergePolicy {
         }
 
         if mp_verbose(merge_context) {
-            let names: Vec<&str> = sorted.iter().map(|s| s.name.as_str()).collect();
-            mp_message(&format!("eligible=[{}]", names.join(", ")), merge_context);
+            mp_message(&eligible_string(&sorted), merge_context);
         }
 
         let starting_segment_count = sorted.len();
@@ -3505,7 +3666,7 @@ impl MergePolicy for TieredMergePolicy {
             while index >= 0 && resulting_segments > max_num_segments {
                 let current = segment_infos.info(sorted[index as usize].index);
                 let initial_candidate_size = candidate.len();
-                // `current.sizeInBytes()` (`TieredMergePolicy.java:926`).
+                // `current.sizeInBytes()` (`TieredMergePolicy.java:928`).
                 let current_segment_size = current.size_in_bytes()?;
                 // We either add to the bin because there's space or because it
                 // is the smallest possible bin since decrementing the index
@@ -3553,16 +3714,16 @@ impl MergePolicy for TieredMergePolicy {
     /// Selects the merges of a forced merge of deletes.
     ///
     /// Equivalent to `TieredMergePolicy.findForcedDeletesMerges`
-    /// (`TieredMergePolicy.java:964-1018`): nothing is merged unless some
+    /// (`TieredMergePolicy.java:966-1020`): nothing is merged unless some
     /// segment not already merging has more than
     /// `forceMergeDeletesPctAllowed` percent of its documents deleted; the
     /// segments over that threshold and not merging are then handed to
     /// `doFindMerges` with no merge-factor or segment-count limit, and with the
     /// document budget of the whole index.
     ///
-    /// The `eligible=` message names the segments, where Java prints the
-    /// identity strings of its private `SegmentSizeAndDocs` objects
-    /// (`TieredMergePolicy.java:1006`), which no port can reproduce.
+    /// The `eligible=` message holds the identity strings of the private
+    /// `SegmentSizeAndDocs` objects, as Java's does; a JVM draws their hashes
+    /// at random, so the digits differ.
     fn find_forced_deletes_merges(
         &self,
         segment_infos: &SegmentInfos,
@@ -3611,8 +3772,7 @@ impl MergePolicy for TieredMergePolicy {
         });
 
         if mp_verbose(merge_context) {
-            let names: Vec<&str> = sorted_infos.iter().map(|s| s.name.as_str()).collect();
-            mp_message(&format!("eligible=[{}]", names.join(", ")), merge_context);
+            mp_message(&eligible_string(&sorted_infos), merge_context);
         }
         self.do_find_merges(
             segment_infos,
@@ -3676,7 +3836,7 @@ pub const LEVEL_LOG_SPAN: f64 = 0.75;
 /// user implements this trait where Java code would subclass `LogMergePolicy`
 /// and override `size`, and builds the policy with [`LogMergePolicy::new`].
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no implementation inheritance,
+/// **Divergence from Lucene 10.6.1.** Rust has no implementation inheritance,
 /// so the overridable method lives on this strategy object, which receives the
 /// policy whose protected helpers ([`LogMergePolicy::size_bytes`],
 /// [`LogMergePolicy::size_docs`]) and settings Java's override reaches through
@@ -3759,7 +3919,7 @@ struct SegmentInfoAndLevel {
 /// Equivalent to `org.apache.lucene.index.LogMergePolicy`, whose two concrete
 /// subclasses differ only in how they measure a segment.
 ///
-/// **Divergence from Lucene 10.5.0.** Java splits this into the abstract
+/// **Divergence from Lucene 10.6.1.** Java splits this into the abstract
 /// `LogMergePolicy` plus `LogByteSizeMergePolicy` and `LogDocMergePolicy`, which
 /// override the single method `size`. Rust has no implementation inheritance, so
 /// the overridable `size` is the [`LogMergeSize`] the policy holds, and the two
@@ -3804,7 +3964,7 @@ impl LogMergePolicy {
     /// Answers `policy instanceof LogByteSizeMergePolicy`: whether this
     /// policy is the one [`by_byte_size`](Self::by_byte_size) models.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the runtime
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the runtime
     /// subclass; this port models the subclass as the policy's
     /// [`LogMergeSize`], so the test reads its simple name. Needed by
     /// `Test2BPoints`, `Test2BPositions`, … (`if (mp instanceof
@@ -4156,7 +4316,7 @@ impl LogMergePolicy {
                     mp_message(
                         &format!(
                             "findForcedMergesSizeLimit: skip segment={}: size is > maxMergeSize ({}) or sizeDocs is > maxMergeDocs ({})",
-                            info.info.name, self.max_merge_size_for_forced_merge, self.max_merge_docs.get()
+                            info, self.max_merge_size_for_forced_merge, self.max_merge_docs.get()
                         ),
                         merge_context,
                     );
@@ -4271,30 +4431,54 @@ impl MergePolicy for LogMergePolicy {
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
         let num_segments = segment_infos.size();
-        if num_segments == 0 {
-            return Ok(None);
+        if mp_verbose(merge_context) {
+            mp_message(
+                &format!("findMerges: {num_segments} segments"),
+                merge_context,
+            );
         }
         let merging = merge_context.get_merging_segments();
 
         // A segment's level is the log of its size, base mergeFactor. Java
         // computes it in `float` (`LogMergePolicy.java:94-110`).
-        let norm = f64::from(self.merge_factor.get()).ln() as f32;
+        let norm = java_math::log(f64::from(self.merge_factor.get())) as f32;
         let mut levels: Vec<SegmentInfoAndLevel> = Vec::with_capacity(num_segments);
         let mut total_doc_count = 0i64;
         for index in 0..num_segments {
             let info = segment_infos.info(index);
             total_doc_count += self.size_docs(info, merge_context)?;
             let size = self.size(info, merge_context)?.max(1);
-            levels.push(SegmentInfoAndLevel {
-                index,
-                level: (size as f64).ln() as f32 / norm,
-            });
+            let level = java_math::log(size as f64) as f32 / norm;
+            levels.push(SegmentInfoAndLevel { index, level });
+
+            if mp_verbose(merge_context) {
+                // The byte size is asked for even when the policy counts
+                // documents (`LogMergePolicy.java:524-539`), which reads the
+                // length of every file of a segment not measured yet.
+                let seg_bytes = self.size_bytes(info, merge_context)?;
+                let mut extra = String::new();
+                if merging.contains(&info.info.name) {
+                    extra.push_str(" [merging]");
+                }
+                if size >= self.max_merge_size.get() {
+                    extra.push_str(" [skip: too large]");
+                }
+                mp_message(
+                    &format!(
+                        "seg={} level={} size={} MB{extra}",
+                        seg_string(merge_context, [info])?,
+                        float_to_string(level),
+                        format_fixed(seg_bytes as f64 / 1024. / 1024., 3)
+                    ),
+                    merge_context,
+                );
+            }
         }
 
         let level_floor = if self.min_merge_size <= 0 {
             0.0f32
         } else {
-            ((self.min_merge_size as f64).ln() / f64::from(norm)) as f32
+            (java_math::log(self.min_merge_size as f64) / f64::from(norm)) as f32
         };
 
         let n = levels.len();
@@ -4328,6 +4512,17 @@ impl MergePolicy for LogMergePolicy {
                 }
                 upto -= 1;
             }
+            if mp_verbose(merge_context) {
+                mp_message(
+                    &format!(
+                        "  level {} to {}: {} segments",
+                        float_to_string(level_bottom),
+                        float_to_string(max_level),
+                        1 + upto - start as i64
+                    ),
+                    merge_context,
+                );
+            }
 
             let concurrency = self.target_search_concurrency.max(1);
             let per_slice = total_doc_count.div_euclid(i64::from(concurrency))
@@ -4353,7 +4548,19 @@ impl MergePolicy for LogMergePolicy {
                         || merge_docs + segment_docs > max_merge_docs
                     {
                         // The merge is full; stop adding to it.
-                        end = if i == start { i + 1 } else { i };
+                        end = if i == start {
+                            if mp_verbose(merge_context) {
+                                mp_message(
+                                    &format!(
+                                        "    {i} is larger than the max merge size/docs; ignoring"
+                                    ),
+                                    merge_context,
+                                );
+                            }
+                            i + 1
+                        } else {
+                            i
+                        };
                         break;
                     }
                     merge_size += segment_size;
@@ -4390,6 +4597,15 @@ impl MergePolicy for LogMergePolicy {
                     let segments: Vec<SegmentCommitInfo> = (start..end)
                         .map(|i| segment_infos.info(levels[i].index).clone())
                         .collect();
+                    if mp_verbose(merge_context) {
+                        mp_message(
+                            &format!(
+                                "  add merge={} start={start} end={end}",
+                                seg_string(merge_context, &segments)?
+                            ),
+                            merge_context,
+                        );
+                    }
                     spec.get_or_insert_with(MergeSpecification::new)
                         .add(OneMerge::new(segments)?);
                 }
@@ -4414,7 +4630,8 @@ impl MergePolicy for LogMergePolicy {
         if mp_verbose(merge_context) {
             mp_message(
                 &format!(
-                    "findForcedMerges: maxNumSegs={max_num_segments} segsToMerge={segments_to_merge:?}"
+                    "findForcedMerges: maxNumSegs={max_num_segments} segsToMerge={}",
+                    segments_to_merge_string(segment_infos, segments_to_merge)
                 ),
                 merge_context,
             );
@@ -4493,25 +4710,60 @@ impl MergePolicy for LogMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        let merging = merge_context.get_merging_segments();
+        let segments = segment_infos.as_slice();
+        let num_segments = segments.len();
+        if mp_verbose(merge_context) {
+            mp_message(
+                &format!("findForcedDeleteMerges: {num_segments} segments"),
+                merge_context,
+            );
+        }
+
         let mut spec = MergeSpecification::new();
-        let mut batch: Vec<SegmentCommitInfo> = Vec::new();
-        for i in 0..segment_infos.size() {
-            let info = segment_infos.info(i);
-            if merging.contains(&info.info.name) {
-                continue;
+        let add_merge = |spec: &mut MergeSpecification, first: usize, end: usize| -> Result<()> {
+            if mp_verbose(merge_context) {
+                mp_message(
+                    &format!("  add merge {first} to {} inclusive", end - 1),
+                    merge_context,
+                );
             }
-            if merge_context.num_deletes_to_merge(info)? > 0 {
-                batch.push(info.clone());
-                if batch.len() as i32 == self.merge_factor.get() {
-                    spec.add(OneMerge::new(std::mem::take(&mut batch))?);
+            spec.add(OneMerge::new(segments[first..end].to_vec())?);
+            Ok(())
+        };
+        let mut first_segment_with_deletions: Option<usize> = None;
+        for (i, info) in segments.iter().enumerate() {
+            let del_count = merge_context.num_deletes_to_merge(info)?;
+            debug_assert!(self.assert_del_count(del_count, info)?);
+            if del_count > 0 {
+                if mp_verbose(merge_context) {
+                    mp_message(
+                        &format!("  segment {} has deletions", info.info.name),
+                        merge_context,
+                    );
                 }
+                match first_segment_with_deletions {
+                    None => first_segment_with_deletions = Some(i),
+                    Some(first) if i - first == self.merge_factor.get() as usize => {
+                        // We've seen mergeFactor segments in a row with
+                        // deletions, so force a merge now.
+                        add_merge(&mut spec, first, i)?;
+                        first_segment_with_deletions = Some(i);
+                    }
+                    Some(_) => {}
+                }
+            } else if let Some(first) = first_segment_with_deletions.take() {
+                // End of a sequence of segments with deletions, so merge those
+                // past segments even if it's fewer than mergeFactor segments.
+                add_merge(&mut spec, first, i)?;
             }
         }
-        if !batch.is_empty() {
-            spec.add(OneMerge::new(batch)?);
+
+        if let Some(first) = first_segment_with_deletions {
+            add_merge(&mut spec, first, num_segments)?;
         }
-        Ok(if spec.is_empty() { None } else { Some(spec) })
+
+        // Never `null`, even without a merge (`LogMergePolicy.java:474`).
+        Ok(Some(spec))
     }
 
     /// Equivalent to `LogDocMergePolicy.size` / `LogByteSizeMergePolicy.size`,
@@ -4550,6 +4802,12 @@ impl MergePolicy for LogMergePolicy {
 /// Equivalent to `org.apache.lucene.index.CachingMergeContext`. Counting the
 /// deletes to merge can be expensive, and a policy asks for the same segment
 /// many times while it searches.
+///
+/// **Divergence from Lucene 10.6.1.** Java's map is keyed by the
+/// `SegmentCommitInfo` object; here the key is the segment's name, which is
+/// unique among the segments of a writer (see `IndexWriter.segmentsToMerge` in
+/// this port). It differs only for a hand-made [`SegmentInfos`] that holds two
+/// segments of one name, which no writer produces.
 pub struct CachingMergeContext<'a> {
     inner: &'a dyn MergeContext,
     cached: std::sync::Mutex<HashMap<String, i32>>,
@@ -4572,22 +4830,26 @@ impl<'a> CachingMergeContext<'a> {
     pub fn cached_num_deletes_to_merge(&self) -> HashMap<String, i32> {
         self.cached
             .lock()
-            .map(|cache| cache.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
 impl MergeContext for CachingMergeContext<'_> {
     fn num_deletes_to_merge(&self, info: &SegmentCommitInfo) -> Result<i32> {
-        if let Ok(cache) = self.cached.lock() {
-            if let Some(count) = cache.get(&info.info.name) {
-                return Ok(*count);
-            }
+        if let Some(count) = self
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&info.info.name)
+        {
+            return Ok(*count);
         }
         let count = self.inner.num_deletes_to_merge(info)?;
-        if let Ok(mut cache) = self.cached.lock() {
-            cache.insert(info.info.name.clone(), count);
-        }
+        self.cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(info.info.name.clone(), count);
         Ok(count)
     }
 
@@ -4864,7 +5126,7 @@ impl Default for TemporalMergePolicy {
 }
 
 impl TemporalMergePolicy {
-    /// Creates the policy with Lucene 10.5.0's defaults.
+    /// Creates the policy with Lucene 10.6.1's defaults.
     pub fn new() -> Self {
         Self {
             temporal_field: String::new(),
@@ -5059,7 +5321,7 @@ impl TemporalMergePolicy {
     ///
     /// Equivalent to
     /// `TemporalMergePolicy.setSegmentDateRangeOverrides(Map<SegmentCommitInfo, SegmentDateRange>)`
-    /// (`TemporalMergePolicy.java:373-375`), which Java marks "visible for
+    /// (`TemporalMergePolicy.java:378-381`), which Java marks "visible for
     /// testing": once set, the policy plans against these ranges instead of
     /// reading the segments' point values. The map is keyed by segment name,
     /// the identity this port's `SegmentInfos` uses, because a
@@ -5181,7 +5443,7 @@ impl TemporalMergePolicy {
     /// Places one segment in the bucket its newest value falls into.
     ///
     /// Equivalent to `TemporalMergePolicy.assignToBucket(Map, long, SegmentCommitInfo, SegmentDateRange)`
-    /// (`TemporalMergePolicy.java:728-736`).
+    /// (`TemporalMergePolicy.java:771-781`).
     fn assign_to_bucket(
         &self,
         buckets: &mut BTreeMap<i64, Vec<SegmentCommitInfo>>,
@@ -5197,7 +5459,7 @@ impl TemporalMergePolicy {
     /// Groups the segments into time windows by their newest value.
     ///
     /// Equivalent to `TemporalMergePolicy.groupSegmentsByTimeWindow(Map)`
-    /// (`TemporalMergePolicy.java:715-726`). The `TreeMap` Java fills is a
+    /// (`TemporalMergePolicy.java:755-769`). The `TreeMap` Java fills is a
     /// [`BTreeMap`] here, so the windows come out oldest first in both.
     ///
     /// Java iterates a `HashMap<SegmentCommitInfo, SegmentDateRange>`, whose
@@ -5224,7 +5486,7 @@ impl TemporalMergePolicy {
     /// segments.
     ///
     /// Equivalent to `TemporalMergePolicy.buildForcedMerges(List, int)`
-    /// (`TemporalMergePolicy.java:928-951`). Each batch is sized to the
+    /// (`TemporalMergePolicy.java:929-951`). Each batch is sized to the
     /// reduction still needed, capped at the maximum number of inputs one merge
     /// may take.
     ///
@@ -5319,22 +5581,23 @@ impl TemporalMergePolicy {
         let context = &*crate::store::READONCE_IO_CONTEXT;
 
         let mut compound_dir = if si.get_use_compound_file() {
-            Some(
+            Some(Arc::<dyn crate::codecs::CompoundDirectory>::from(
                 codec
                     .compound_format()
                     .get_compound_reader(&si.directory, si)?,
-            )
+            ))
         } else {
             None
         };
-        let range = (|| -> crate::error::Result<Option<SegmentDateRange>> {
-            let reader_dir: &dyn crate::store::Directory = match compound_dir.as_deref() {
-                Some(compound) => compound,
-                None => si.directory.as_ref(),
+        let range = IOUtils::try_block(|| {
+            let reader_dir: Arc<dyn crate::store::Directory> = match compound_dir.as_ref() {
+                Some(compound) => Arc::clone(compound) as Arc<dyn crate::store::Directory>,
+                None => Arc::clone(&si.directory),
             };
-            let field_infos = codec
-                .field_infos_format()
-                .read(reader_dir, si, "", context)?;
+            let field_infos =
+                codec
+                    .field_infos_format()
+                    .read(reader_dir.as_ref(), si, "", context)?;
             // Validate that the temporal field exists and is a point field.
             let Some(field_info) = field_infos.field_info(&self.temporal_field) else {
                 return Ok(None);
@@ -5347,20 +5610,20 @@ impl TemporalMergePolicy {
             // `try (PointsReader pointsReader = ...)` (`TemporalMergePolicy.java:695-731`).
             let read_state =
                 crate::codecs::state::SegmentReadState::new(reader_dir, si, &field_infos, context);
-            let points_reader = codec.points_format().fields_reader(&read_state)?;
-            let range = self.date_range_from_points(points_reader.as_ref());
-            let closed = points_reader.close();
-            let range = range?;
-            closed?;
-            Ok(range)
-        })();
+            let mut points_reader = codec.points_format().fields_reader(&read_state)?;
+            IOUtils::try_with_resource(
+                points_reader.as_mut(),
+                |points_reader| self.date_range_from_points(points_reader),
+                |points_reader| points_reader.close(),
+            )
+        });
         // Close compound directory if we opened it (never close si.dir); as in
         // Java's `finally`, a failure to close replaces the outcome
         // (`TemporalMergePolicy.java:732-736`).
         if let Some(compound_dir) = compound_dir.take() {
             compound_dir.close()?;
         }
-        range
+        range.map_err(Thrown::rethrow)
     }
 
     /// The body of `extractDateRangeFromSegment`'s `try (PointsReader ...)`
@@ -5403,7 +5666,7 @@ impl TemporalMergePolicy {
     /// Reads the date range of every segment that carries the temporal field.
     ///
     /// Equivalent to `TemporalMergePolicy.extractSegmentDateRanges(SegmentInfos)`
-    /// (`TemporalMergePolicy.java:592-620`). A segment whose files cannot be
+    /// (`TemporalMergePolicy.java:629-651`). A segment whose files cannot be
     /// read is skipped rather than failing the whole planning pass, as Java's
     /// `catch (IOException)` does; Java also logs the failure through
     /// `java.util.logging`, which this port does not have.
@@ -5429,7 +5692,7 @@ impl TemporalMergePolicy {
     /// when there are any, otherwise the ones read from the segments' files.
     ///
     /// Equivalent to `TemporalMergePolicy.resolveSegmentDateRanges(SegmentInfos)`
-    /// (`TemporalMergePolicy.java:979-984`). Java returns the override map
+    /// (`TemporalMergePolicy.java:980-984`). Java returns the override map
     /// itself; every caller only looks up the segments of `segments` in it, so
     /// this port returns those entries, in `SegmentInfos` order.
     fn resolve_segment_date_ranges(
@@ -5631,7 +5894,7 @@ impl MergePolicy for TemporalMergePolicy {
     }
 
     /// Equivalent to `TemporalMergePolicy.findForcedMerges(SegmentInfos, int, Map, MergeContext)`
-    /// (`TemporalMergePolicy.java:425-525`). The segments to merge are keyed by
+    /// (`TemporalMergePolicy.java:427-525`). The segments to merge are keyed by
     /// segment name, the identity this port's `SegmentInfos` uses.
     fn find_forced_merges(
         &self,
@@ -5762,11 +6025,10 @@ impl MergePolicy for TemporalMergePolicy {
             if bucket_segments.len() < 2 {
                 continue;
             }
-            // Most deletions first; `Double.compare` is a total order, as
-            // `f64::total_cmp` is, and both sorts are stable.
+            // Most deletions first, by `Double.compare`; both sorts are stable.
             let ratio =
                 |sci: &SegmentCommitInfo| delete_ratios.get(&sci.info.name).copied().unwrap_or(0.0);
-            bucket_segments.sort_by(|a, b| ratio(b).total_cmp(&ratio(a)));
+            bucket_segments.sort_by(|a, b| crate::util::java_double_compare(ratio(b), ratio(a)));
             let Some(bucket_spec) = self.build_sequential_merges(&bucket_segments)? else {
                 continue;
             };
@@ -5836,32 +6098,43 @@ impl SoftDeletesRetentionMergePolicy {
     /// through `OneMergeWrappingMergePolicy`: `wrapForMerge` first applies the
     /// wrapped merge's own wrapper, and then, if the reader has any deletions
     /// at all, the retention query.
-    fn wrap_merge(&self, mut merge: OneMerge) -> OneMerge {
+    ///
+    /// The result is a new merge of the same segments, as Java's
+    /// `new MergePolicy.OneMerge(toWrap.segments)` is: apart from its reader
+    /// wrapper, nothing the wrapped merge overrides (its `reorder`, say) is
+    /// carried over.
+    fn wrap_merge(&self, to_wrap: &OneMerge) -> Result<OneMerge> {
         let field = self.field.clone();
         let supplier = Arc::clone(&self.retention_query_supplier);
-        let inner_wrap = merge.wrap_for_merge.clone();
+        let inner_wrap = to_wrap.wrap_for_merge.clone();
+        let mut merge = OneMerge::new(to_wrap.segments.clone())?;
         merge.set_wrap_for_merge(Arc::new(move |reader: Arc<dyn CodecReader>| {
+            // The deletions of the reader itself decide, not those of the view
+            // the wrapped merge makes of it
+            // (`SoftDeletesRetentionMergePolicy.java:59-65`).
+            let has_deletes = reader.get_live_docs().is_some();
             let wrapped = match &inner_wrap {
                 Some(wrap) => wrap(reader)?,
                 None => reader,
             };
             // No deletes - just keep going.
-            if wrapped.get_live_docs().is_none() {
+            if !has_deletes {
                 return Ok(wrapped);
             }
             SoftDeletesRetentionMergePolicy::apply_retention_query(&field, supplier(), wrapped)
         }));
-        merge
+        Ok(merge)
     }
 
-    fn wrap_spec(&self, spec: Option<MergeSpecification>) -> Option<MergeSpecification> {
-        spec.map(|spec| MergeSpecification {
-            merges: spec
-                .merges
-                .into_iter()
-                .map(|merge| self.wrap_merge(merge))
-                .collect(),
-        })
+    fn wrap_spec(&self, spec: Option<MergeSpecification>) -> Result<Option<MergeSpecification>> {
+        let Some(spec) = spec else {
+            return Ok(None);
+        };
+        let mut wrapped = MergeSpecification::new();
+        for merge in &spec.merges {
+            wrapped.add(self.wrap_merge(merge)?);
+        }
+        Ok(Some(wrapped))
     }
 
     /// Marks live again every soft-deleted document of `reader` that has a value
@@ -6001,7 +6274,7 @@ impl Bits for InvertedBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.inner.try_get(index).map(|bit| !bit)
@@ -6019,10 +6292,10 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(
+        self.wrap_spec(
             self.inner
                 .find_merges(merge_trigger, segment_infos, merge_context)?,
-        ))
+        )
     }
 
     /// Inherited from `FilterMergePolicy.findMerges(CodecReader...)`
@@ -6042,12 +6315,12 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segments_to_merge: &HashMap<String, bool>,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(self.inner.find_forced_merges(
+        self.wrap_spec(self.inner.find_forced_merges(
             segment_infos,
             max_num_segments,
             segments_to_merge,
             merge_context,
-        )?))
+        )?)
     }
 
     fn find_forced_deletes_merges(
@@ -6055,10 +6328,10 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(
+        self.wrap_spec(
             self.inner
                 .find_forced_deletes_merges(segment_infos, merge_context)?,
-        ))
+        )
     }
 
     fn find_full_flush_merges(
@@ -6067,11 +6340,11 @@ impl MergePolicy for SoftDeletesRetentionMergePolicy {
         segment_infos: &SegmentInfos,
         merge_context: &dyn MergeContext,
     ) -> Result<Option<MergeSpecification>> {
-        Ok(self.wrap_spec(self.inner.find_full_flush_merges(
+        self.wrap_spec(self.inner.find_full_flush_merges(
             merge_trigger,
             segment_infos,
             merge_context,
-        )?))
+        )?)
     }
 
     fn get_no_cfs_ratio(&self) -> f64 {
@@ -6229,8 +6502,15 @@ impl SoftDeletesRetentionMergePolicy {
                 }
             }
         }
-        debug_assert!(num_deletes_to_merge >= 0);
-        debug_assert!(num_deletes_to_merge <= info.info.max_doc()?);
+        debug_assert!(
+            num_deletes_to_merge >= 0,
+            "numDeletesToMerge: {num_deletes_to_merge}"
+        );
+        debug_assert!(
+            num_deletes_to_merge <= info.info.max_doc()?,
+            "numDeletesToMerge: {num_deletes_to_merge} maxDoc:{}",
+            info.info.max_doc()?
+        );
         Ok(num_deletes_to_merge)
     }
 }
@@ -6306,7 +6586,7 @@ mod merge_policy_setting_tests {
     }
 
     /// Regression for a divergence this port carried: `set_deletes_pct_allowed`
-    /// required `v >= 5.0`, while Lucene 10.5.0 requires only `v > 0`
+    /// required `v >= 5.0`, while Lucene 10.6.1 requires only `v > 0`
     /// (`TieredMergePolicy.java:177-184`). The jar accepts 1.0 and reads it
     /// back; this port rejected it.
     #[test]
@@ -6680,8 +6960,8 @@ mod reader_variant_forwarding_tests {
         let dir: Arc<dyn Directory> = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             "_0".to_string(),
             10,
             false,
@@ -6787,8 +7067,8 @@ mod log_merge_policy_size_tests {
         out.close().unwrap();
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             "_0".to_string(),
             max_doc,
             false,
@@ -6837,7 +7117,7 @@ mod log_merge_policy_size_tests {
 mod compound_reader_close_tests {
     //! The compound readers opened to read a segment's field infos or points
     //! are closed, as Java's `try (Directory cfs = ...)`
-    //! (`IndexWriter.java:1262-1264`) and `finally { compoundDir.close(); }`
+    //! (`IndexWriter.java:1263-1265`) and `finally { compoundDir.close(); }`
     //! (`TemporalMergePolicy.java:732-736`) close them: a memory-mapped `.cfs`
     //! holds a permit on its segment's shared arena until it is closed.
     use super::*;
@@ -6897,6 +7177,137 @@ mod merge_completion_tests {
         .unwrap()
     }
 
+    /// Counts the calls of `num_deletes_to_merge` and answers with the count.
+    struct CountingContext(std::sync::atomic::AtomicI32);
+
+    impl MergeContext for CountingContext {
+        fn num_deletes_to_merge(&self, _info: &SegmentCommitInfo) -> Result<i32> {
+            Ok(self.0.fetch_add(1, Ordering::Relaxed) + 1)
+        }
+
+        fn num_deleted_docs(&self, _info: &SegmentCommitInfo) -> Result<i32> {
+            Ok(0)
+        }
+
+        fn get_merging_segments(&self) -> std::collections::HashSet<String> {
+            std::collections::HashSet::new()
+        }
+
+        fn get_info_stream(&self) -> Arc<dyn InfoStream> {
+            Arc::new(crate::util::NoOutputInfoStream)
+        }
+    }
+
+    /// `CachingMergeContext` asks its delegate once per segment, so the count
+    /// is the same during a whole merge selection
+    /// (`CachingMergeContext.java:36-44`).
+    #[test]
+    fn a_delete_count_is_cached_despite_a_poisoned_lock() {
+        let inner = CountingContext(std::sync::atomic::AtomicI32::new(0));
+        let context = CachingMergeContext::new(&inner);
+        crate::util::poison(&context.cached);
+        let info = crate::codecs::tests::test_segment_commit_info("_0", 1);
+        assert_eq!(context.num_deletes_to_merge(&info).unwrap(), 1);
+        assert_eq!(context.num_deletes_to_merge(&info).unwrap(), 1);
+        assert_eq!(
+            context.cached_num_deletes_to_merge(),
+            HashMap::from([("_0".to_string(), 1)])
+        );
+    }
+
+    /// The reader of a segment with one empty document.
+    fn segment_reader() -> Arc<crate::index::SegmentReader> {
+        use crate::document::Document;
+        use crate::index::index_writer::IndexWriter;
+        use crate::index::{IndexReader, IndexWriterConfig};
+        use crate::store::{ByteBuffersDirectory, Directory};
+
+        let _ = crate::codecs::register_codec("Lucene104", crate::codecs::Lucene104Codec::new());
+        let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+        let writer = IndexWriter::new(Arc::clone(&dir), IndexWriterConfig::new()).unwrap();
+        writer.add_document(&Document::new()).unwrap();
+        writer.close().unwrap();
+        let reader = crate::index::directory_reader::open(dir).unwrap() as Arc<dyn IndexReader>;
+        let leaves = reader.leaves().unwrap();
+        leaves[0]
+            .leaf_reader()
+            .into_segment_reader()
+            .expect("a segment reader")
+    }
+
+    /// The `finally` of `OneMerge.initMergeReaders` (`MergePolicy.java:468-472`)
+    /// keeps the readers opened before the factory failed, and the one of
+    /// `OneMerge.close` (`:286-290`) hands every reader to the consumer though
+    /// `mergeFinished` and the consumer fail; a panic, the port's unchecked
+    /// exception, skipped both once.
+    #[test]
+    fn a_panic_leaves_no_merge_reader_behind() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let info = |name: &str| crate::codecs::tests::test_segment_commit_info(name, 1);
+        let mut merge = OneMerge::new(vec![info("_0"), info("_1"), info("_2")]).unwrap();
+        merge.set_merge_finished(Arc::new(|_, _, _, _| panic!("merge finished")));
+        let reader = segment_reader();
+        let mut opened = 0;
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            merge.init_merge_readers(|_| {
+                opened += 1;
+                assert!(opened < 3, "the third reader fails");
+                Ok(MergeReader::from_segment_reader(Arc::clone(&reader), None))
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(merge.get_merge_reader().len(), 2);
+
+        let mut consumed = 0;
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            merge.close(false, false, |_| {
+                consumed += 1;
+                assert!(consumed > 1, "the first reader fails");
+                Ok(())
+            })
+        }))
+        .expect_err("the panic of the consumer goes on");
+        assert_eq!(consumed, 2, "every reader is consumed");
+        assert_eq!(
+            panicked.downcast_ref::<&str>(),
+            Some(&"the first reader fails"),
+            "the `finally` replaces the failure of the hook"
+        );
+        assert!(merge.get_merge_reader().is_empty());
+        assert_eq!(merge.has_completed_successfully(), Some(false));
+    }
+
+    /// Java's `error` and `mergeReaders` are plain fields: a panic of another
+    /// thread does not keep them from being set or read.
+    #[test]
+    fn the_error_and_the_readers_are_kept_despite_poisoned_locks() {
+        let segment_reader = segment_reader();
+        let merge = merge();
+        crate::util::poison(&merge.error);
+        crate::util::poison(&merge.merge_readers);
+
+        merge.set_error(&crate::error::LuceneError::illegal_state("merge failed"));
+        assert!(
+            merge
+                .get_exception()
+                .is_some_and(|error| error.to_string().contains("merge failed")),
+            "the error was lost"
+        );
+
+        merge
+            .init_merge_readers(|_| {
+                Ok(MergeReader::from_segment_reader(
+                    Arc::clone(&segment_reader),
+                    None,
+                ))
+            })
+            .unwrap();
+        assert_eq!(merge.get_merge_reader().len(), 1);
+        assert_eq!(merge.take_merge_readers().len(), 1);
+        assert!(merge.get_merge_reader().is_empty());
+    }
+
     /// `complete` sets the value once; `hasFinished`, `hasCompletedSuccessfully`
     /// and `await` read it without blocking once it is set.
     #[test]
@@ -6905,14 +7316,14 @@ mod merge_completion_tests {
         assert!(!merge.has_finished());
         assert_eq!(merge.has_completed_successfully(), None);
         assert!(
-            !merge.r#await(Duration::ZERO),
+            !merge.r#await(Duration::ZERO).unwrap(),
             "not done: the wait times out"
         );
         assert!(merge.complete(false));
         assert!(!merge.complete(true), "the value is set only once");
         assert!(merge.has_finished());
         assert_eq!(merge.has_completed_successfully(), Some(false));
-        assert!(merge.r#await(Duration::ZERO));
+        assert!(merge.r#await(Duration::ZERO).unwrap());
     }
 
     /// The specification's waits return once another thread completes the
@@ -6924,11 +7335,12 @@ mod merge_completion_tests {
         let mut spec = MergeSpecification::new();
         spec.add(first.clone());
         spec.add(second.clone());
-        assert!(!spec.r#await(0));
-        assert!(!spec.r#await(-5));
+        assert!(!spec.r#await(0).unwrap());
+        assert!(!spec.r#await(-5).unwrap());
         assert!(!spec
             .get_merge_completed_futures()
-            .join_timeout(Duration::from_millis(20)));
+            .join_timeout(Duration::from_millis(20))
+            .unwrap());
 
         let completer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
@@ -6936,9 +7348,9 @@ mod merge_completion_tests {
             std::thread::sleep(Duration::from_millis(50));
             assert!(second.complete(false));
         });
-        assert!(spec.r#await(30_000));
+        assert!(spec.r#await(30_000).unwrap());
         completer.join().unwrap();
-        assert!(spec.await_completion());
+        assert!(spec.await_completion().unwrap());
         spec.get_merge_completed_futures().join();
         assert!(spec.get_merge_completed_futures().is_done());
         assert_eq!(
@@ -6950,8 +7362,96 @@ mod merge_completion_tests {
         );
         let observer = MergeObserver::new(Some(spec));
         assert_eq!(observer.num_completed_merges(), 2);
-        assert!(observer.await_timeout(Duration::ZERO));
-        assert!(observer.r#await());
+        assert!(observer.await_timeout(Duration::ZERO).unwrap());
+        assert!(observer.r#await().unwrap());
+    }
+
+    /// Runs `wait` on a thread of its own, interrupts that thread once it
+    /// waits, and checks that the wait ends with Lucene's exception and clears
+    /// the interrupt status.
+    fn assert_interrupt_ends(wait: impl FnOnce() -> Result<bool> + Send + 'static) {
+        use crate::util::InterruptHandle;
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let (handle_tx, handle_rx) = mpsc::channel();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            handle_tx.send(InterruptHandle::current()).unwrap();
+            let outcome = wait().map_err(|error| (error.java_simple_name(), error.to_string()));
+            let _ = outcome_tx.send((outcome, InterruptHandle::current().is_interrupted()));
+        });
+        let handle = handle_rx.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle.is_waiting() {
+            assert!(Instant::now() < deadline, "the thread never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        handle.interrupt();
+        let outcome = outcome_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the interrupt did not end the wait");
+        assert_eq!(
+            outcome,
+            (
+                Err((
+                    "ThreadInterruptedException",
+                    "java.lang.InterruptedException".to_string()
+                )),
+                false
+            )
+        );
+    }
+
+    /// `OneMerge.await` turns the `InterruptedException` of its future into a
+    /// `ThreadInterruptedException` (`MergePolicy.java:429-430`).
+    #[test]
+    fn an_interrupt_ends_the_wait_for_one_merge() {
+        let merge = merge();
+        assert_interrupt_ends(move || merge.r#await(Duration::from_secs(60)));
+    }
+
+    /// `MergeSpecification.await()` does so too (`MergePolicy.java:531-532`),
+    /// here on the second of its merges.
+    #[test]
+    fn an_interrupt_ends_the_untimed_wait_for_a_specification() {
+        let mut spec = MergeSpecification::new();
+        spec.add(merge());
+        spec.add(merge());
+        assert!(spec.merges[0].complete(true));
+        assert_interrupt_ends(move || spec.await_completion());
+    }
+
+    /// `MergeSpecification.await(long, TimeUnit)` does so too
+    /// (`MergePolicy.java:544-545`).
+    #[test]
+    fn an_interrupt_ends_the_timed_wait_for_a_specification() {
+        let mut spec = MergeSpecification::new();
+        spec.add(merge());
+        assert_interrupt_ends(move || spec.r#await(60_000));
+    }
+
+    /// `CompletableFuture.get` looks at the interrupt status only while the
+    /// future is not done, and then before the timeout: an interrupted thread
+    /// gets the exception even with a timeout of zero, and keeps its status
+    /// when the merge is completed.
+    #[test]
+    fn an_interrupt_status_set_before_the_wait_counts_only_for_a_pending_merge() {
+        use crate::util::InterruptHandle;
+
+        let merge = merge();
+        InterruptHandle::current().interrupt();
+        let error = merge.r#await(Duration::ZERO).unwrap_err();
+        assert_eq!(error.java_simple_name(), "ThreadInterruptedException");
+        assert!(
+            !InterruptHandle::interrupted(),
+            "the wait clears the status"
+        );
+
+        assert!(merge.complete(true));
+        InterruptHandle::current().interrupt();
+        assert!(merge.r#await(Duration::ZERO).unwrap());
+        assert!(InterruptHandle::interrupted(), "the status is kept");
     }
 }
 
@@ -6959,7 +7459,7 @@ mod merge_completion_tests {
 mod tiered_merge_policy_selection_tests {
     //! rmp #256: `TieredMergePolicy.findMerges`, `doFindMerges`,
     //! `findForcedMerges` and `findForcedDeletesMerges`
-    //! (`TieredMergePolicy.java:353-1018`) as Lucene 10.5.0 writes them: the
+    //! (`TieredMergePolicy.java:355-1020`) as Lucene 10.6.1 writes them: the
     //! `MERGE_TYPE` conditions, the compound `bytesLeft -= segsPerTier *
     //! levelSize`, and the `MP` diagnostic lines.
     use super::*;
@@ -7018,8 +7518,8 @@ mod tiered_merge_policy_selection_tests {
         out.close().unwrap();
         let info = crate::index::SegmentInfo::new(
             dir,
-            Version::LUCENE_10_5_0,
-            Some(Version::LUCENE_10_5_0),
+            Version::LATEST,
+            Some(Version::LATEST),
             name.to_string(),
             max_doc,
             false,
@@ -7055,6 +7555,38 @@ mod tiered_merge_policy_selection_tests {
             .collect()
     }
 
+    /// `LogMergePolicy.findMerges` logs each segment with its byte size even
+    /// when the policy counts documents, which measures the segment's files
+    /// (`LogMergePolicy.java:498-540, 596-600, 676-685`).
+    #[test]
+    fn log_doc_merge_policy_logs_as_lucene_does() {
+        let recording = Arc::new(Recording::default());
+        let context = Context(Arc::clone(&recording));
+        let policy = LogMergePolicy::by_doc_count();
+        policy.set_merge_factor(2).unwrap();
+        let infos = infos(vec![
+            segment("_0", 1, 0, 1024 * 1024),
+            segment("_1", 1, 0, 2 * 1024 * 1024),
+        ]);
+        let spec = policy
+            .find_merges(MergeTrigger::SegmentFlush, &infos, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0", "_1"]]);
+        let first = seg_string(&context, [infos.info(0)]).unwrap();
+        let second = seg_string(&context, [infos.info(1)]).unwrap();
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            vec![
+                "findMerges: 2 segments".to_string(),
+                format!("seg={first} level=0.0 size=1.000 MB"),
+                format!("seg={second} level=0.0 size=2.000 MB"),
+                "  level -1.5 to 0.0: 2 segments".to_string(),
+                format!("  add merge={first} {second} start=0 end=2"),
+            ]
+        );
+    }
+
     /// Five 1-byte segments, floor 1 byte, `segmentsPerTier` 2.5: Java's
     /// `bytesLeft -= 2.5 * 1` leaves `(long) (5 - 2.5) == 2` bytes, so the
     /// second level counts one segment and `allowedSegCount` is
@@ -7088,7 +7620,7 @@ mod tiered_merge_policy_selection_tests {
     }
 
     /// The diagnostic lines of `findMerges` and `doFindMerges`
-    /// (`TieredMergePolicy.java:370-385, 513-541, 691-703`): one `  seg=`
+    /// (`TieredMergePolicy.java:372-387, 515-543, 694-705`): one `  seg=`
     /// line per segment, `findMerges: N segments`, the `allowedSegmentCount`
     /// line of each round, and an `  add merge=` line per merge selected.
     #[test]
@@ -7127,7 +7659,7 @@ mod tiered_merge_policy_selection_tests {
 
     /// `findForcedDeletesMerges` passes `FORCE_MERGE_DELETES`, for which
     /// `doFindMerges` keeps every too-large merge it finds in one call
-    /// (`TieredMergePolicy.java:678-685`); a natural selection keeps one.
+    /// (`TieredMergePolicy.java:680-687`); a natural selection keeps one.
     /// Four 60-byte segments, each half deleted, under a 100-byte maximum:
     /// every pair is too large, so each round selects one segment alone.
     /// The last round's candidate has no next segment to overflow it, so it
@@ -7167,17 +7699,17 @@ mod tiered_merge_policy_selection_tests {
         );
         assert!(
             lines.iter().any(|l| l
-                == "  add merge=_3(10.5.0):C10/5 size=0.000 MB score=0.307 skew=1.000 nonDelRatio=0.500"),
+                == "  add merge=_3(10.6.1):C10/5 size=0.000 MB score=0.307 skew=1.000 nonDelRatio=0.500"),
             "{lines:?}"
         );
     }
 
     /// `findForcedMerges` down to one segment merges every segment of
     /// `segmentsToMerge` in one merge, largest first
-    /// (`TieredMergePolicy.java:910-918`); down to two, it packs the
+    /// (`TieredMergePolicy.java:912-920`); down to two, it packs the
     /// smallest segments into bins of at most `1.25 *
     /// max(totalMergeBytes / 2, maxMergedSegmentBytes)` bytes, from the
-    /// smallest (`TieredMergePolicy.java:920-961`).
+    /// smallest (`TieredMergePolicy.java:922-963`).
     #[test]
     fn forced_merges_select_as_lucene_does() {
         let policy = TieredMergePolicy::new();
@@ -7208,5 +7740,158 @@ mod tiered_merge_policy_selection_tests {
             .unwrap()
             .unwrap();
         assert_eq!(names(&two), vec![vec!["_4", "_3", "_2"], vec!["_1", "_0"]]);
+    }
+
+    /// A context with one `[merging]` segment, `_1`.
+    struct MergingContext(Context);
+
+    impl MergeContext for MergingContext {
+        fn num_deletes_to_merge(&self, info: &SegmentCommitInfo) -> Result<i32> {
+            self.0.num_deletes_to_merge(info)
+        }
+        fn num_deleted_docs(&self, info: &SegmentCommitInfo) -> Result<i32> {
+            self.0.num_deleted_docs(info)
+        }
+        fn get_merging_segments(&self) -> HashSet<String> {
+            HashSet::from(["_1".to_string()])
+        }
+        fn get_info_stream(&self) -> Arc<dyn InfoStream> {
+            self.0.get_info_stream()
+        }
+    }
+
+    /// `LogMergePolicy.findForcedDeletesMerges` (`LogMergePolicy.java:417-475`)
+    /// merges runs of adjacent segments with deletions, at most `mergeFactor`
+    /// at a time, whether or not one is merging already.
+    #[test]
+    fn log_forced_deletes_merge_adjacent_segments() {
+        let recording = Arc::new(Recording::default());
+        let context = MergingContext(Context(Arc::clone(&recording)));
+        let policy = LogMergePolicy::by_doc_count();
+        policy.set_merge_factor(2).unwrap();
+        let deletes = [1, 1, 1, 0, 1];
+        let infos = infos(
+            deletes
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| segment(&format!("_{i}"), 10, d, 10))
+                .collect(),
+        );
+        let spec = policy
+            .find_forced_deletes_merges(&infos, &context)
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0", "_1"], vec!["_2"], vec!["_4"]]);
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            [
+                "findForcedDeleteMerges: 5 segments",
+                "  segment _0 has deletions",
+                "  segment _1 has deletions",
+                "  segment _2 has deletions",
+                "  add merge 0 to 1 inclusive",
+                "  add merge 2 to 2 inclusive",
+                "  segment _4 has deletions",
+                "  add merge 4 to 4 inclusive",
+            ]
+        );
+    }
+
+    /// Without deletions the specification is empty, not `null`.
+    #[test]
+    fn log_forced_deletes_without_deletions_are_an_empty_specification() {
+        let context = Context(Arc::new(Recording::default()));
+        let spec = LogMergePolicy::by_doc_count()
+            .find_forced_deletes_merges(&infos(vec![segment("_0", 10, 0, 10)]), &context)
+            .unwrap();
+        assert!(spec.expect("not null").is_empty());
+    }
+
+    /// The `segsToMerge` map renders as Java's, and a segment past the size
+    /// limit is logged whole (`LogMergePolicy.java:236-247, 345-349`).
+    #[test]
+    fn log_forced_merges_log_whole_segments() {
+        let recording = Arc::new(Recording::default());
+        let mut policy = LogMergePolicy::by_byte_size();
+        policy.set_max_merge_mb_for_forced_merge(mb(50));
+        let infos = infos(vec![segment("_0", 10, 4, 1000)]);
+        let to_merge = HashMap::from([("_0".to_string(), true)]);
+        policy
+            .find_forced_merges(&infos, 1, &to_merge, &Context(Arc::clone(&recording)))
+            .unwrap();
+        let info = infos.info(0);
+        assert_eq!(
+            *recording.0.lock().unwrap(),
+            [
+                format!("findForcedMerges: maxNumSegs=1 segsToMerge={{{info}=true}}"),
+                format!(
+                    "findForcedMergesSizeLimit: skip segment={info}: size is > maxMergeSize (50) \
+                     or sizeDocs is > maxMergeDocs (2147483647)"
+                ),
+            ]
+        );
+    }
+
+    /// `eligible=` prints a list of objects without a `toString()` of theirs.
+    #[test]
+    fn tiered_eligible_segments_print_as_java_objects() {
+        let recording = Arc::new(Recording::default());
+        TieredMergePolicy::new()
+            .find_forced_deletes_merges(
+                &infos(vec![segment("_0", 10, 5, 100)]),
+                &Context(Arc::clone(&recording)),
+            )
+            .unwrap();
+        let lines = recording.0.lock().unwrap();
+        assert!(
+            lines[1].starts_with(
+                "eligible=[org.apache.lucene.index.TieredMergePolicy$SegmentSizeAndDocs@"
+            ),
+            "{lines:?}"
+        );
+    }
+
+    /// `(long) NaN` is 0 (`TieredMergePolicy.setMaxMergedSegmentMB`).
+    #[test]
+    fn tiered_max_merged_segment_mb_of_nan_is_zero() {
+        let policy = TieredMergePolicy::new();
+        policy.set_max_merged_segment_mb(f64::NAN).unwrap();
+        assert_eq!(policy.get_max_merged_segment_mb(), 0.0);
+    }
+
+    /// `OneMerge.totalNumDocs()` counts deleted documents.
+    #[test]
+    fn total_num_docs_counts_deleted_documents() {
+        let merge = OneMerge::new(vec![segment("_0", 10, 4, 10), segment("_1", 5, 0, 10)]);
+        assert_eq!(merge.unwrap().total_num_docs(), 15);
+    }
+
+    /// `SoftDeletesRetentionMergePolicy` hands over a new merge of the same
+    /// segments (`SoftDeletesRetentionMergePolicy.java:55-68`): what the
+    /// wrapped merge overrides besides its reader wrapper is not kept.
+    #[test]
+    fn retention_makes_a_new_merge_of_the_same_segments() {
+        let wrapped = Arc::new(OneMergeWrappingMergePolicy::new(
+            Arc::new(LogMergePolicy::by_doc_count()),
+            Arc::new(|mut merge: OneMerge| {
+                merge.set_reorder(Arc::new(|_, _, _| panic!("reorder is not inherited")));
+                merge
+            }),
+        ));
+        let policy = SoftDeletesRetentionMergePolicy::new(
+            "soft",
+            Arc::new(|| Arc::new(crate::search::MatchAllDocsQuery::instance()) as _),
+            wrapped,
+        );
+        let spec = policy
+            .find_forced_deletes_merges(
+                &infos(vec![segment("_0", 10, 5, 100)]),
+                &Context(Arc::new(Recording::default())),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(names(&spec), vec![vec!["_0"]]);
+        assert!(spec.merges[0].reorder.is_none());
+        assert!(spec.merges[0].wrap_for_merge.is_some());
     }
 }

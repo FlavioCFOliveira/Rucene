@@ -1,6 +1,6 @@
 //! Doc-id sets ported from `org.apache.lucene.search.DocIdSet`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`DocIdSet`] | `org.apache.lucene.search.DocIdSet` |
 //! | [`EmptyDocIdSet`] | `DocIdSet.EMPTY` |
@@ -8,7 +8,7 @@
 //!
 //! A `DocIdSet` holds a set of document identifiers. Implementations only have
 //! to provide [`DocIdSet::iterator`]; [`DocIdSet::bits`] is an optional
-//! random-access view that Lucene 10.5.0 already marks deprecated but still
+//! random-access view that Lucene 10.6.1 already marks deprecated but still
 //! exposes, so it is reproduced here.
 
 #![deny(unsafe_code)]
@@ -23,12 +23,14 @@ use crate::util::{Accountable, Bits, MatchAllBits};
 ///
 /// Port of `org.apache.lucene.search.DocIdSet`.
 pub trait DocIdSet: Accountable {
-    /// Returns an iterator over the documents in this set.
+    /// Returns an iterator over the documents in this set, or `None` (Java's
+    /// `null`) when the set says that no document matches
+    /// (`DocIdSet.java:82`).
     ///
     /// # Errors
     ///
     /// Returns an error if the underlying storage cannot be read.
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>>;
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>>;
 
     /// Optionally provides a [`Bits`] interface for random access to matching
     /// documents.
@@ -36,7 +38,7 @@ pub trait DocIdSet: Accountable {
     /// Returns `None` when this set does not support random access. As in
     /// Lucene, `None` does **not** mean that no document matches.
     ///
-    /// Lucene 10.5.0 marks this method deprecated ("this method is redundant
+    /// Lucene 10.6.1 marks this method deprecated ("this method is redundant
     /// and will be removed"); it is kept here for parity.
     ///
     /// # Errors
@@ -49,7 +51,7 @@ pub trait DocIdSet: Accountable {
     /// This set as [`Any`](std::any::Any) when its type is one a Java
     /// `instanceof` test asks about, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java narrows any `DocIdSet` with
+    /// **Divergence from Lucene 10.6.1.** Java narrows any `DocIdSet` with
     /// `instanceof` (for example `TestDocIdSetBuilder`'s `result instanceof
     /// IntArrayDocIdSet`). Rust cannot narrow a `dyn DocIdSet`, so the
     /// question is asked of the set itself, in the shape of
@@ -76,8 +78,8 @@ impl Accountable for EmptyDocIdSet {
 }
 
 impl DocIdSet for EmptyDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(EmptyDocIdSetIterator::new()))
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(EmptyDocIdSetIterator::new())))
     }
 
     /// Deliberately provides no random access: the set is 100% sparse, so the
@@ -90,7 +92,7 @@ impl DocIdSet for EmptyDocIdSet {
 /// A [`DocIdSet`] matching every doc id below `max_doc`.
 ///
 /// Port of the anonymous class returned by `DocIdSet.all(int)`, which Lucene
-/// 10.5.0 marks deprecated ("no longer needed since Query and Filter were
+/// 10.6.1 marks deprecated ("no longer needed since Query and Filter were
 /// merged").
 #[derive(Debug, Clone, Copy)]
 pub struct AllDocIdSet {
@@ -112,8 +114,8 @@ impl Accountable for AllDocIdSet {
 }
 
 impl DocIdSet for AllDocIdSet {
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        Ok(Box::new(AllDocIdSetIterator::new(self.max_doc)?))
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+        Ok(Some(Box::new(AllDocIdSetIterator::new(self.max_doc)?)))
     }
 
     fn bits(&self) -> Result<Option<Box<dyn Bits>>> {

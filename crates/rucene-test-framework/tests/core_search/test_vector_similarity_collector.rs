@@ -10,6 +10,8 @@ use rucene::error::Result;
 use rucene::search::abstract_vector_similarity_query::{
     default_similarity_strategy, DEFAULT_DECAY,
 };
+#[allow(deprecated)]
+use rucene::search::explicit_vector_similarity_collector::ExplicitVectorSimilarityCollector;
 use rucene::search::knn::{Hnsw, KnnCollector, KnnSearchStrategy};
 use rucene::search::VectorSimilarityCollector;
 
@@ -23,6 +25,10 @@ pub fn class_def() -> Arc<Class> {
         "org.apache.lucene.search.TestVectorSimilarityCollector",
         vec![
             test("testResultCollection", test_result_collection),
+            test(
+                "testExplicitResultCollection",
+                test_explicit_result_collection,
+            ),
             test(
                 "testDefaultConstructorUsesDefaultStrategy",
                 test_default_constructor_uses_default_strategy,
@@ -68,6 +74,51 @@ fn test_result_collection() -> Result<()> {
     assert_array_equals_f32(
         &[0.5f32, 0.6f32, 0.9f32, 0.7f32, 0.8f32],
         &result_scores,
+        1e-3f32,
+    );
+    Ok(())
+}
+
+/// Port of `TestVectorSimilarityCollector.testExplicitResultCollection`.
+#[allow(deprecated)]
+fn test_explicit_result_collection() -> Result<()> {
+    let traversal_similarity = 0.3f32;
+    let result_similarity = 0.5f32;
+
+    let mut collector = ExplicitVectorSimilarityCollector::new(
+        traversal_similarity,
+        result_similarity,
+        i64::from(i32::MAX),
+    )?;
+    let nodes = [1, 5, 10, 4, 8, 3, 2, 6, 7, 9];
+    let scores = [
+        0.1f32, 0.2f32, 0.3f32, 0.5f32, 0.2f32, 0.6f32, 0.9f32, 0.3f32, 0.7f32, 0.8f32,
+    ];
+
+    let mut min_competitive_similarities = vec![0f32; nodes.len()];
+    for i in 0..nodes.len() {
+        collector.collect(nodes[i], scores[i]);
+        min_competitive_similarities[i] = collector.min_competitive_similarity();
+    }
+
+    let score_docs = collector.top_docs()?.score_docs;
+    let result_nodes: Vec<i32> = score_docs.iter().map(|sd| sd.doc).collect();
+    let result_scores: Vec<f32> = score_docs.iter().map(|sd| sd.score).collect();
+
+    // All nodes above resultSimilarity appear in order of collection
+    assert_array_equals(&[4, 3, 2, 7, 9], &result_nodes);
+    assert_array_equals_f32(
+        &[0.5f32, 0.6f32, 0.9f32, 0.7f32, 0.8f32],
+        &result_scores,
+        1e-3f32,
+    );
+
+    // Min competitive similarity is minimum of traversalSimilarity and best result encountered
+    assert_array_equals_f32(
+        &[
+            0.1f32, 0.2f32, 0.3f32, 0.3f32, 0.3f32, 0.3f32, 0.3f32, 0.3f32, 0.3f32, 0.3f32,
+        ],
+        &min_competitive_similarities,
         1e-3f32,
     );
     Ok(())

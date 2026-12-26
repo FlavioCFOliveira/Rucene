@@ -31,7 +31,7 @@ import java.util.Arrays;
 /**
  * Oracle of {@code crates/rucene-test-framework/tests/test_framework_types_oracle.rs} (rmp #445):
  * the observable behaviour of {@code LuceneTestCase.Nightly}, {@code
- * LuceneTestCase.SuppressSysoutChecks} and {@code StringMockResourceLoader} on Lucene 10.5.0 and
+ * LuceneTestCase.SuppressSysoutChecks} and {@code StringMockResourceLoader} on Lucene and
  * JDK 25. ({@code English} has its own oracle, {@code TestUtilOracle}.)
  *
  * <p>Writes {@code <out>/rucene-test-framework/test_framework_types.tsv}: {@code key<TAB>value}
@@ -123,7 +123,10 @@ public final class TestFrameworkTypesOracle {
     try (PrintWriter out =
         new PrintWriter(new File(dir, "test_framework_types.tsv"), StandardCharsets.UTF_8)) {
       out.println("# TestFrameworkTypesOracle: LuceneTestCase.Nightly, SuppressSysoutChecks,");
-      out.println("# StringMockResourceLoader (Lucene 10.5.0, JDK 25). key<TAB>value.");
+      out.println(
+          "# StringMockResourceLoader (Lucene "
+              + org.apache.lucene.util.Version.LATEST
+              + ", JDK 25). key<TAB>value.");
       type(out, "nightly", LuceneTestCase.Nightly.class);
       out.println(
           "nightly.toString\t"

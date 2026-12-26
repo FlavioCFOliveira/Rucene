@@ -295,31 +295,24 @@ impl<'a> FieldsWriter<'a> {
         groups: &HashMap<usize, FieldsGroup<'a>>,
         mut work: impl FnMut(&mut dyn FieldsConsumer, &FieldsGroup<'a>) -> Result<()>,
     ) -> Result<()> {
-        let mut outcome = Ok(());
-        for group in groups.values() {
-            let consumer = match group.format.fields_consumer(&group.state) {
-                Ok(consumer) => consumer,
-                Err(error) => {
-                    outcome = Err(error);
-                    break;
-                }
-            };
-            self.to_close.push(consumer);
-            let consumer = self
-                .to_close
-                .last_mut()
-                .expect("INVARIANT: the consumer was pushed one line above");
-            if let Err(error) = work(consumer.as_mut(), group) {
-                outcome = Err(error);
-                break;
+        let outcome = IOUtils::try_block(|| {
+            for group in groups.values() {
+                let consumer = group.format.fields_consumer(&group.state)?;
+                self.to_close.push(consumer);
+                let consumer = self
+                    .to_close
+                    .last_mut()
+                    .expect("INVARIANT: the consumer was pushed one line above");
+                work(consumer.as_mut(), group)?;
             }
-        }
-        if outcome.is_err() {
+            Ok(())
+        });
+        outcome.or_else(|error| {
             IOUtils::close_while_handling_exception(
                 self.to_close.iter_mut().map(|c| Some(move || c.close())),
             )?;
-        }
-        outcome
+            Err(error.rethrow())
+        })
     }
 }
 
@@ -450,6 +443,9 @@ struct FieldsReader {
     /// order. A `BTreeMap` keyed by name would order by UTF-8 bytes, which
     /// differs for a supplementary character against U+E000..U+FFFF.
     fields: Vec<(FieldName, String)>,
+    /// Java's `final String segment` (`PerFieldPostingsFormat.java:274`), the
+    /// name of the segment, which `toString()` prints.
+    segment: String,
 }
 
 impl FieldsReader {
@@ -457,7 +453,7 @@ impl FieldsReader {
         let mut formats: JavaHashMap<Box<dyn FieldsProducer>> = JavaHashMap::new();
         let mut fields: Vec<(FieldName, String)> = Vec::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter_shared() {
                 if fi.index_options != IndexOptions::NONE {
                     // null formatName means the field is in fieldInfos, but has no postings!
@@ -487,7 +483,7 @@ impl FieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
@@ -495,13 +491,17 @@ impl FieldsReader {
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, p)| Some(move || p.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         // The `TreeMap`'s key order. Every `put` adds a new key: `FieldInfos`
         // holds no two fields of the same name.
         fields.sort_by(|(a, _), (b, _)| java_compare_to(a.as_str(), b.as_str()));
-        Ok(Self { formats, fields })
+        Ok(Self {
+            formats,
+            fields,
+            segment: read_state.segment_info.name.clone(),
+        })
     }
 
     /// `fields.get(field)`: the segment suffix of the producer that serves
@@ -584,7 +584,18 @@ impl FieldsProducer for FieldsReader {
         Ok(Box::new(FieldsReader {
             formats,
             fields: self.fields.clone(),
+            segment: self.segment.clone(),
         }))
+    }
+
+    /// Equivalent to `PerFieldPostingsFormat.FieldsReader.toString()`
+    /// (`PerFieldPostingsFormat.java:368-370`).
+    fn to_java_string(&self) -> String {
+        format!(
+            "PerFieldPostings(segment={} formats={})",
+            self.segment,
+            self.formats.len()
+        )
     }
 
     /// Equivalent to `PerFieldPostingsFormat.FieldsReader.close()`
@@ -732,9 +743,9 @@ impl<'a> DvFieldsWriter<'a> {
     /// Records `key` on the `FieldInfo` the caller passed **and** on the one the
     /// segment's `FieldInfos` will serialise into the `.fnm`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes the attribute once, on
+    /// **Divergence from Lucene 10.6.1.** Java writes the attribute once, on
     /// the object the caller passed
-    /// (`PerFieldDocValuesFormat.java:150,175`), because that object *is* the
+    /// (`PerFieldDocValuesFormat.java:188,233`), because that object *is* the
     /// one `state.fieldInfos` holds: `IndexingChain` gives its `PerField` a
     /// reference to the `FieldInfo` the builder created, and
     /// `FieldInfos.Builder.finish()` hands those very objects to the
@@ -957,7 +968,7 @@ impl DvFieldsReader {
         let mut formats: JavaHashMap<Box<dyn DocValuesProducer>> = JavaHashMap::new();
         let mut fields: HashMap<i32, String> = HashMap::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter() {
                 if fi.doc_values_type != DocValuesType::NONE {
                     // null formatName means the field is in fieldInfos, but has no docvalues!
@@ -989,7 +1000,7 @@ impl DvFieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
@@ -997,7 +1008,7 @@ impl DvFieldsReader {
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, p)| Some(move || p.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         Ok(Self { formats, fields })
@@ -1088,7 +1099,7 @@ impl DocValuesProducer for DvFieldsReader {
     }
 
     /// Equivalent to `PerFieldDocValuesFormat.FieldsReader.getSkipper(FieldInfo)`
-    /// (`codecs/perfield/PerFieldDocValuesFormat.java:347-351`): `None` when no
+    /// (`codecs/perfield/PerFieldDocValuesFormat.java:348-351`): `None` when no
     /// producer serves the field, otherwise the delegate's answer.
     fn get_skipper(
         &self,
@@ -1199,7 +1210,7 @@ impl PerFieldKnnVectorsFormat {
     /// consulted when writing, never when reading.
     ///
     /// Divergence: Lucene declares this method abstract and expects a subclass
-    /// to supply the mapping (`PerFieldKnnVectorsFormat.java:93-100`). Rust has no inheritance,
+    /// to supply the mapping (`PerFieldKnnVectorsFormat.java:94-101`). Rust has no inheritance,
     /// so this port takes the mapping as a resolver closure given to
     /// [`new`](Self::new) or [`from_map`](Self::from_map), and this method is
     /// the call through it. The contract is unchanged: one format per field,
@@ -1249,7 +1260,7 @@ struct WriterAndSuffix {
 ///
 /// Java's writer stores the `SegmentWriteState` it was built from and derives a
 /// suffixed copy of it for every field it dispatches
-/// (`PerFieldKnnVectorsFormat.java:96-136`). This one does the same, over the
+/// (`PerFieldKnnVectorsFormat.java:97-137`). This one does the same, over the
 /// owned [`OwnedSegmentWriteState`]: unlike the postings and doc-values
 /// per-field writers, which live and die inside one flush call, this writer is
 /// created when the first vector field of the first document is indexed and
@@ -1258,7 +1269,7 @@ struct KnnFieldsWriter {
     segment_write_state: OwnedSegmentWriteState,
     resolver: Arc<dyn Fn(&str) -> Arc<dyn KnnVectorsFormat> + Send + Sync>,
     /// Keyed by the format instance, as Java's `Map<KnnVectorsFormat,
-    /// WriterAndSuffix> formats` (`PerFieldKnnVectorsFormat.java:103`), whose
+    /// WriterAndSuffix> formats` (`PerFieldKnnVectorsFormat.java:104`), whose
     /// keys compare by identity (see [`format_identity`]): two instances of
     /// one format name get two writers and two suffixes (rmp #228).
     formats: HashMap<usize, WriterAndSuffix>,
@@ -1360,7 +1371,7 @@ impl KnnVectorsWriter for KnnFieldsWriter {
     }
 
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsWriter.close()`
-    /// (`PerFieldKnnVectorsFormat.java:137-140`): `IOUtils.close(formats.values())`.
+    /// (`PerFieldKnnVectorsFormat.java:138-141`): `IOUtils.close(formats.values())`.
     fn close(&mut self) -> Result<()> {
         IOUtils::close(
             self.formats
@@ -1370,7 +1381,7 @@ impl KnnVectorsWriter for KnnFieldsWriter {
     }
 
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsWriter.ramBytesUsed()`
-    /// (`PerFieldKnnVectorsFormat.java:182-189`), which sums the delegates and
+    /// (`PerFieldKnnVectorsFormat.java:183-190`), which sums the delegates and
     /// counts nothing for itself.
     fn ram_bytes_used(&self) -> i64 {
         self.formats
@@ -1384,24 +1395,24 @@ impl KnnVectorsWriter for KnnFieldsWriter {
 /// format it was written with.
 ///
 /// Equivalent to `org.apache.lucene.codecs.perfield.PerFieldKnnVectorsFormat.FieldsReader`,
-/// which Java declares `public static` (`PerFieldKnnVectorsFormat.java:193`).
+/// which Java declares `public static` (`PerFieldKnnVectorsFormat.java:194`).
 /// `Lucene104ScalarQuantizedVectorsWriter.getCentroid` tests for it with
-/// `instanceof` (`Lucene104ScalarQuantizedVectorsWriter.java:389`), which
+/// `instanceof` (`Lucene104ScalarQuantizedVectorsWriter.java:573`), which
 /// [`KnnVectorsReader::as_any`] stands for.
 pub struct KnnFieldsReader {
     /// The readers, one per segment suffix, as Java's constructor collects
     /// them in a local `Map<String, KnnVectorsReader> formats = new
-    /// HashMap<>()` (`PerFieldKnnVectorsFormat.java:209`), whose iteration
+    /// HashMap<>()` (`PerFieldKnnVectorsFormat.java:210`), whose iteration
     /// order is the order a failed constructor closes them in.
     formats: JavaHashMap<Box<dyn KnnVectorsReader>>,
     /// Field number to the suffix of its reader: Java's
     /// `IntObjectHashMap<KnnVectorsReader> fields`
-    /// (`PerFieldKnnVectorsFormat.java:195`), whose iteration order is the
+    /// (`PerFieldKnnVectorsFormat.java:196`), whose iteration order is the
     /// order `close()` closes the readers in.
     fields: IntObjectHashMap<String>,
     /// Field *name* to segment suffix, so that a field can be resolved without
     /// its `FieldInfo`. Java's `FieldsReader` keeps the whole `FieldInfos` and
-    /// looks the number up through it (`PerFieldKnnVectorsFormat.java:269-274`);
+    /// looks the number up through it (`PerFieldKnnVectorsFormat.java:270-275`);
     /// this map holds exactly the pairs that lookup would produce.
     field_names: HashMap<String, String>,
     /// Field number to field name, for every field with vectors. Java reads
@@ -1416,7 +1427,7 @@ impl KnnFieldsReader {
     ///
     /// Equivalent to the public
     /// `PerFieldKnnVectorsFormat.FieldsReader(SegmentReadState)` constructor
-    /// (`PerFieldKnnVectorsFormat.java:205-241`).
+    /// (`PerFieldKnnVectorsFormat.java:206-242`).
     ///
     /// ```
     /// // Public, as Java's constructor is.
@@ -1436,11 +1447,11 @@ impl KnnFieldsReader {
         let mut field_names: HashMap<String, String> = HashMap::new();
         let mut names: HashMap<i32, String> = HashMap::new();
 
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             for fi in read_state.field_infos.iter() {
                 if fi.has_vector_values() {
                     // null formatName means the field is in fieldInfos, but
-                    // has no vectors! (`PerFieldKnnVectorsFormat.java:215-216`)
+                    // has no vectors! (`PerFieldKnnVectorsFormat.java:216-218`)
                     let Some(format_name) = fi.get_attribute(PER_FIELD_KNN_VECTORS_FORMAT_KEY)
                     else {
                         continue;
@@ -1470,15 +1481,15 @@ impl KnnFieldsReader {
                 }
             }
             Ok(())
-        })();
+        });
 
         if let Err(e) = result {
             // `IOUtils.closeWhileHandlingException(formats.values())`
-            // (`PerFieldKnnVectorsFormat.java:236-240`).
+            // (`PerFieldKnnVectorsFormat.java:237-241`).
             IOUtils::close_while_handling_exception(
                 formats.iter_mut().map(|(_, r)| Some(move || r.close())),
             )?;
-            return Err(e);
+            return Err(e.rethrow());
         }
 
         Ok(Self {
@@ -1532,7 +1543,7 @@ impl std::fmt::Debug for KnnFieldsReader {
 impl KnnVectorsReader for KnnFieldsReader {
     /// This reader answers with itself: it is the `true` arm of Java's
     /// `vectorsReader instanceof PerFieldKnnVectorsFormat.FieldsReader`
-    /// (`Lucene104ScalarQuantizedVectorsWriter.java:389`).
+    /// (`Lucene104ScalarQuantizedVectorsWriter.java:573`).
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -1560,7 +1571,7 @@ impl KnnVectorsReader for KnnFieldsReader {
     /// with, or `None` for a field this segment holds no vectors for.
     ///
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getFloatVectorValues(String)`
-    /// (`PerFieldKnnVectorsFormat.java:285-293`), which answers `null` when the
+    /// (`PerFieldKnnVectorsFormat.java:286-294`), which answers `null` when the
     /// field is unknown or has no reader.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         match self.get_field_reader(field) {
@@ -1569,8 +1580,22 @@ impl KnnVectorsReader for KnnFieldsReader {
         }
     }
 
+    /// Equivalent to
+    /// `PerFieldKnnVectorsFormat.FieldsReader.getFloatVectorValues(String, DataAccessHint)`;
+    /// see [`get_float_vector_values`](Self::get_float_vector_values).
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        match self.get_field_reader(field) {
+            Some(reader) => reader.get_float_vector_values_with_access(field, access),
+            None => Ok(None),
+        }
+    }
+
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getByteVectorValues(String)`
-    /// (`PerFieldKnnVectorsFormat.java:295-303`); see
+    /// (`PerFieldKnnVectorsFormat.java:307-315`); see
     /// [`get_float_vector_values`](Self::get_float_vector_values).
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         match self.get_field_reader(field) {
@@ -1586,7 +1611,7 @@ impl KnnVectorsReader for KnnFieldsReader {
         knn_collector: &mut dyn KnnCollector,
         accept_docs: &mut dyn crate::search::AcceptDocs,
     ) -> Result<()> {
-        // `PerFieldKnnVectorsFormat.java:304-314`: a field this segment holds no
+        // `PerFieldKnnVectorsFormat.java:316-326`: a field this segment holds no
         // vectors for collects nothing.
         let Some(reader) = self.get_field_reader(field) else {
             return Ok(());
@@ -1601,7 +1626,7 @@ impl KnnVectorsReader for KnnFieldsReader {
         knn_collector: &mut dyn KnnCollector,
         accept_docs: &mut dyn crate::search::AcceptDocs,
     ) -> Result<()> {
-        // `PerFieldKnnVectorsFormat.java:316-326`.
+        // `PerFieldKnnVectorsFormat.java:328-338`.
         let Some(reader) = self.get_field_reader(field) else {
             return Ok(());
         };
@@ -1613,7 +1638,7 @@ impl KnnVectorsReader for KnnFieldsReader {
     ///
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getMergeInstance()`,
     /// which is `new FieldsReader(this)`. That copy constructor
-    /// (`PerFieldKnnVectorsFormat.java:243-250`) asks the delegate for a merge
+    /// (`PerFieldKnnVectorsFormat.java:244-251`) asks the delegate for a merge
     /// instance once *per field*, not once per format, so two fields of one
     /// format get two instances; each field is therefore its own entry here,
     /// keyed by the field's name.
@@ -1641,15 +1666,33 @@ impl KnnVectorsReader for KnnFieldsReader {
         }))
     }
 
-    fn finish_merge(&mut self) -> Result<()> {
-        for (_, reader) in self.formats.iter_mut() {
+    /// Finishes the merge of every field's reader.
+    ///
+    /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.finishMerge()`,
+    /// which visits the readers field by field; a merge instance holds one
+    /// reader per field here too.
+    fn finish_merge(&self) -> Result<()> {
+        for reader in self.formats.values() {
             reader.finish_merge()?;
         }
         Ok(())
     }
 
+    /// Equivalent to
+    /// `PerFieldKnnVectorsFormat.FieldsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        let reader = self
+            .fields
+            .get(field_info.number)
+            .and_then(|suffix| self.formats.get(suffix))
+            .ok_or_else(|| {
+                LuceneError::illegal_argument(format!("field=\"{}\" not found", field_info.name))
+            })?;
+        reader.get_vector_count(field_info)
+    }
+
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.getOffHeapByteSize`
-    /// (`PerFieldKnnVectorsFormat.java:329-332`): the field's reader answers,
+    /// (`PerFieldKnnVectorsFormat.java:341-344`): the field's reader answers,
     /// and a field without one is the `NullPointerException` of
     /// dereferencing `fields.get(fieldInfo.number)`.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
@@ -1662,7 +1705,7 @@ impl KnnVectorsReader for KnnFieldsReader {
     }
 
     /// Equivalent to `PerFieldKnnVectorsFormat.FieldsReader.close()`
-    /// (`PerFieldKnnVectorsFormat.java:335-341`): `IOUtils.close(readers)`
+    /// (`PerFieldKnnVectorsFormat.java:356-362`): `IOUtils.close(readers)`
     /// over `fields.values()`, one reader per field, so a reader several
     /// fields share is closed once for each of them.
     fn close(&self) -> Result<()> {
@@ -1750,7 +1793,7 @@ impl PerFieldMergeState {
 /// Equivalent to the private `PerFieldMergeState.FilterFieldsProducer`
 /// (`PerFieldMergeState.java:230-271`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `close()` closes the wrapped
+/// **Divergence from Lucene 10.6.1.** Java's `close()` closes the wrapped
 /// producer. The wrapped producer is shared — with the merge state this view
 /// was derived from, exactly as in Java — and this port can only close a
 /// producer it owns (`FieldsProducer::close` takes `&mut self`), so `close`
@@ -1846,15 +1889,15 @@ mod tests {
     fn read_state() -> SegmentReadState<'static> {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
-        let dir_ref: &'static dyn crate::store::Directory = Box::leak(Box::new(dir));
+        let dir: Arc<dyn crate::store::Directory> =
+            Arc::new(crate::store::ByteBuffersDirectory::default());
         let segment_info: &'static SegmentInfo = Box::leak(Box::new(
             crate::codecs::tests::test_segment_info("test", 10),
         ));
         let field_infos: &'static FieldInfos = Box::leak(Box::new(FieldInfos::default()));
         let context: &'static dyn crate::store::IOContext = &*DEFAULT_IO_CONTEXT;
 
-        SegmentReadState::new(dir_ref, segment_info, field_infos, context)
+        SegmentReadState::new(dir, segment_info, field_infos, context)
     }
 
     #[derive(Debug, Default, Clone)]
@@ -2300,7 +2343,7 @@ mod tests {
         let expected = ["a", "\u{10000}", "\u{1D400}", "\u{E000}", "\u{FFFD}"];
         assert_eq!(*seen.lock().unwrap(), expected);
 
-        let state = crate::codecs::tests::read_state(&*dir, &info, &field_infos);
+        let state = crate::codecs::tests::read_state(&dir, &info, &field_infos);
         let reader = FieldsReader::new(&state).unwrap();
         assert_eq!(reader.iterator().collect::<Vec<_>>(), expected);
         assert_eq!(reader.size(), 5);
@@ -2758,6 +2801,7 @@ mod close_family_tests {
         let reader = FieldsReader {
             formats,
             fields: Vec::new(),
+            segment: "_0".to_string(),
         };
         assert_eq!(surfaced(reader.close().unwrap_err()), "Lucene104_3");
         assert_eq!(
@@ -2813,7 +2857,7 @@ mod close_family_tests {
 
     /// rmp #308 (audit L2): `PerFieldKnnVectorsFormat.FieldsReader.close()`
     /// collects `fields.values()` of an hppc `IntObjectHashMap`
-    /// (`PerFieldKnnVectorsFormat.java:335-341`), which visits the occupied
+    /// (`PerFieldKnnVectorsFormat.java:356-362`), which visits the occupied
     /// slots from a per-map seed and the empty key `0` last; with fields `0`
     /// and `1` that is field 1 then field 0 whatever the seed. Oracle
     /// `scratchpad/fixF/oracle/PerFieldOrderOracle.java`, over 64 fresh maps:
@@ -2867,6 +2911,7 @@ mod close_family_tests {
                 ("b", Box::new(b) as Box<dyn FieldsProducer>),
             ]),
             fields: Vec::new(),
+            segment: "_0".to_string(),
         };
         reader.close().unwrap_err();
         assert_eq!(sorted(&log), ["a", "b"]);
@@ -2914,21 +2959,21 @@ mod close_family_tests {
 
     /// A vector field without the per-field format attribute is skipped, not
     /// rejected: "null formatName means the field is in fieldInfos, but has
-    /// no vectors!" (`PerFieldKnnVectorsFormat.java:212-233`). A segment
+    /// no vectors!" (`PerFieldKnnVectorsFormat.java:213-234`). A segment
     /// whose vectors a non-per-field format wrote (a `FilterCodec` keeping
     /// the per-field codec's name) opens through the per-field reader.
     #[test]
     fn knn_reader_skips_a_vector_field_without_format_attribute() {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
+        let dir = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::codecs::tests::test_segment_info("_0", 1);
         let mut fi = crate::index::FieldInfo::new("v", 0);
         fi.vector_dimension = 3;
         fi.vector_encoding = crate::index::VectorEncoding::FLOAT32;
         assert!(fi.has_vector_values());
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let reader = KnnFieldsReader::new(&state).unwrap();
         assert!(reader.formats.is_empty());
         assert!(!reader.fields.contains_key(0));
@@ -2945,12 +2990,12 @@ mod close_family_tests {
     fn doc_values_reader_skips_a_field_without_format_attribute() {
         use crate::store::DEFAULT_IO_CONTEXT;
 
-        let dir = crate::store::ByteBuffersDirectory::default();
+        let dir = Arc::new(crate::store::ByteBuffersDirectory::default());
         let info = crate::codecs::tests::test_segment_info("_0", 1);
         let mut fi = crate::index::FieldInfo::new("dv", 0);
         fi.doc_values_type = DocValuesType::NUMERIC;
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let reader = DvFieldsReader::new(&state).unwrap();
         assert!(reader.formats.is_empty());
         assert!(!reader.fields.contains_key(&0));
@@ -2961,7 +3006,7 @@ mod close_family_tests {
         fi.doc_values_type = DocValuesType::NUMERIC;
         fi.put_attribute(PER_FIELD_DOC_VALUES_FORMAT_KEY, "Lucene90");
         let fis = crate::index::FieldInfos::new(vec![fi]).unwrap();
-        let state = SegmentReadState::new(&dir, &info, &fis, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &info, &fis, &*DEFAULT_IO_CONTEXT);
         let error = DvFieldsReader::new(&state).unwrap_err();
         assert!(
             matches!(
@@ -2974,7 +3019,7 @@ mod close_family_tests {
     }
 
     /// `PerFieldKnnVectorsFormat.FieldsWriter.close()` is
-    /// `IOUtils.close(formats.values())` (`PerFieldKnnVectorsFormat.java:137-140`).
+    /// `IOUtils.close(formats.values())` (`PerFieldKnnVectorsFormat.java:138-141`).
     #[test]
     fn knn_writer_close_closes_every_writer() {
         let (a, b, log) = failing_pair();
@@ -3000,7 +3045,7 @@ mod close_family_tests {
 
     /// `PerFieldKnnVectorsFormat.FieldsReader.close()` closes
     /// `fields.values()`, one reader per field
-    /// (`PerFieldKnnVectorsFormat.java:335-341`): a reader two fields share is
+    /// (`PerFieldKnnVectorsFormat.java:356-362`): a reader two fields share is
     /// closed twice, and a failing reader does not keep the others open.
     #[test]
     fn knn_reader_close_closes_one_reader_per_field() {

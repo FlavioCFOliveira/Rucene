@@ -25,7 +25,7 @@
 //! (`function_oracle::function_index`: three segments, deleted documents,
 //! documents without a value).
 //!
-//! For each query Lucene 10.5.0 and Rucene must give the same `toString()`,
+//! For each query Lucene 10.6.1 and Rucene must give the same `toString()`,
 //! class tree before and after rewrite, count, hits with bit-exact `float`
 //! scores and `explain` of every document; each `IndexReaderFunctions`
 //! source is also dumped as `FunctionValues` (`values` records, through

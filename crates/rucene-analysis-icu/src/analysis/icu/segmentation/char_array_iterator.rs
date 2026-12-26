@@ -31,7 +31,7 @@ use rucene_analysis_common::jdk::character_iterator::{CharacterIterator, DONE};
 /// (package-private, `@lucene.experimental`; public here so that the
 /// module's tests, which Java compiles into the same package, reach it).
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps a reference to the
+/// **Divergence from Lucene 10.6.1.** Java keeps a reference to the
 /// caller's `char[]`; here the iterator shares the caller's units through
 /// an `Arc<[u16]>`, which the caller (`ICUTokenizer`) rebuilds whenever it
 /// refills its buffer, and then sets again on every iterator, as Java's

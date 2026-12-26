@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide the ICU4J 77.1 classes Lucene 10.5.0 `lucene/analysis/icu` and `lucene/benchmark` call, with ICU4J's results for the same inputs and data.
+Provide the ICU4J 77.1 classes Lucene 10.6.1 `lucene/analysis/icu` and `lucene/benchmark` call, with ICU4J's results for the same inputs and data.
 
 ## 2. Key classes / concepts ported
 
@@ -31,4 +31,4 @@ Provide the ICU4J 77.1 classes Lucene 10.5.0 `lucene/analysis/icu` and `lucene/b
 ## 4. Acceptance criteria
 
 - The `rucene-analysis-icu` suites and oracles (see `specs/modules/analysis-icu.md`) pass over this crate.
-- The benchmark oracle of `NewCollationAnalyzer(impl:icu)` (`benchmark_collation_icu_oracle`) equals Lucene 10.5.0 over ICU4J 77.1.
+- The benchmark oracle of `NewCollationAnalyzer(impl:icu)` (`benchmark_collation_icu_oracle`) equals Lucene 10.6.1 over ICU4J 77.1.

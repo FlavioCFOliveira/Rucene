@@ -32,7 +32,7 @@ use super::limit_token_count_filter::new_limit_token_count_filter_consuming;
 /// The reuse strategy Java's `super(delegate.getReuseStrategy())` shares
 /// with the delegate.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the delegate's very
+/// **Divergence from Lucene 10.6.1.** Java hands the delegate's very
 /// strategy object to the wrapper; a Rust strategy is owned by one
 /// [`AnalyzerState`], so this strategy forwards every call to the
 /// delegate's, with the wrapper's state, which is what the shared object

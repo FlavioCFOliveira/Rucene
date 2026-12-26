@@ -1,4 +1,4 @@
-//! Term-vectors portability tests against Apache Lucene Core 10.5.0.
+//! Term-vectors portability tests against Apache Lucene Core 10.6.1.
 //!
 //! Each test drives the Java reference harness
 //! (`tests/fixtures/java-codec-harness`, class `TermVectorsFixture`) to write a
@@ -394,7 +394,7 @@ fn order_documents() -> Vec<Vec<Val>> {
 /// document-level failure — the document is dropped and indexing continues —
 /// and what the case proves is that `b` contributes *nothing*: Lucene marks a
 /// field as indexed only after `invert` returns normally
-/// (`IndexingChain.java:1411-1418`), so neither `b`'s first two tokens nor its
+/// (`IndexingChain.java:1420-1427`), so neither `b`'s first two tokens nor its
 /// payload flag reach the segment.
 fn immense_documents() -> Vec<Vec<Val>> {
     let immense: String = (0..40_000)
@@ -1134,7 +1134,7 @@ fn fields_are_written_in_the_order_lucene_writes_them() {
 fn a_field_that_fails_mid_document_contributes_nothing() {
     // A term above `MAX_TERM_LENGTH` is a document-level failure: the document
     // is dropped and indexing continues. Lucene marks a field as indexed only
-    // after `invert` returns normally (`IndexingChain.java:1411-1418`), so the
+    // after `invert` returns normally (`IndexingChain.java:1420-1427`), so the
     // failed field's first two tokens never reach the term vectors and its
     // payload flag never reaches the field infos. Marking the field before the
     // call puts both on disk for a document nobody can read, and the `.tvd`,

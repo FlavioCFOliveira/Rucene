@@ -33,7 +33,7 @@ pub const DEFAULT_RAND_SEED: u64 = 42;
 /// Random seed for level generation; public to expose for testing.
 ///
 /// Equivalent to the mutable `public static long randSeed =
-/// DEFAULT_RAND_SEED` of `HnswGraphBuilder` (`HnswGraphBuilder.java:63-65`),
+/// DEFAULT_RAND_SEED` of `HnswGraphBuilder` (`HnswGraphBuilder.java:65-67`),
 /// which `Lucene99HnswVectorsWriter`, `HnswConcurrentMergeBuilder`,
 /// `IncrementalHnswGraphMerger` and `InitializedHnswGraphBuilder.initGraph`
 /// read and `HnswGraphTestCase` assigns. Java's `long` is kept as its bits
@@ -43,6 +43,18 @@ static RAND_SEED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_RAND_SEED);
 
 const MAX_BULK_SCORE_NODES: usize = 8;
+
+/// A check a graph build runs periodically, which fails to stop the build.
+///
+/// Equivalent to the `IORunnable abortCheck` Lucene hands its graph builders,
+/// typically `OneMerge::checkAborted`. The workers of a concurrent merge call
+/// one check from several threads, so it is shared and callable through `&self`.
+pub type AbortCheck = Arc<dyn Fn() -> Result<()> + Send + Sync>;
+
+/// The `IllegalStateException` of a second `HnswBuilder.setAbortCheck`.
+pub(crate) fn abort_check_already_set() -> LuceneError {
+    LuceneError::illegal_state("abort check was already set".to_string())
+}
 
 /// Builder interface for `OnHeapHnswGraph`.
 ///
@@ -62,8 +74,20 @@ pub trait HnswBuilder {
     /// Sets where the builder reports its progress.
     ///
     /// Equivalent to `org.apache.lucene.util.hnsw.HnswBuilder#setInfoStream`
-    /// (`HnswBuilder.java:47`), which every implementation supplies.
+    /// (`HnswBuilder.java:48`), which every implementation supplies.
     fn set_info_stream(&mut self, info_stream: Arc<dyn InfoStream>);
+
+    /// Sets a check that is invoked before every node insertion during graph
+    /// construction. The check may fail to abort the build promptly, e.g. when
+    /// the merge that triggered the build has been aborted.
+    ///
+    /// Equivalent to `HnswBuilder.setAbortCheck(IORunnable)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState)
+    /// if the check was already set: it can be set at most once.
+    fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()>;
 
     /// Returns the partially built graph.
     fn get_graph(&self) -> &OnHeapHnswGraph;
@@ -127,6 +151,10 @@ pub struct HnswGraphBuilder {
     /// `InfoStream.getDefault()`; `protected`, so the subclass
     /// `MergingHnswGraphBuilder` reports through it too.
     pub(crate) info_stream: Arc<dyn InfoStream>,
+    /// The check that stops the build of an aborted merge, if one was set.
+    ///
+    /// Equivalent to `HnswGraphBuilder.abortCheck`.
+    abort_check: Option<AbortCheck>,
     /// When the merge this builder works for began, as a [`now_ns`] reading,
     /// or `-1` when it builds on its own; progress reports measure from it
     /// when it is set.
@@ -205,7 +233,7 @@ impl HnswGraphBuilder {
     ///
     /// Equivalent to the `HnswGraphBuilder` constructor that
     /// `HnswConcurrentMergeBuilder.ConcurrentMergeWorker` calls with the
-    /// shared `hnsw` and `hnswLock` (`HnswGraphBuilder.java:176-216`); the
+    /// shared `hnsw` and `hnswLock` (`HnswGraphBuilder.java:179-219`); the
     /// worker's `MergeSearcher` is this builder's searcher reading through
     /// [`OnHeapGraphReader`] with the same lock.
     pub(crate) fn with_shared_graph(
@@ -235,13 +263,14 @@ impl HnswGraphBuilder {
             entry_candidates: GraphBuilderKnnCollector::new(1)?,
             beam_candidates: GraphBuilderKnnCollector::new(beam_width)?,
             // With a beam width of 1 this is a collector of 0, which Java's
-            // constructor rejects too (`HnswGraphBuilder.java:211-213`).
+            // constructor rejects too (`HnswGraphBuilder.java:214-216`).
             beam_candidates0: GraphBuilderKnnCollector::new((beam_width / 2).min(m * 3))?,
             hnsw,
             hnsw_lock,
             node_buffer: Vec::new(),
             frozen: false,
             info_stream: crate::util::default_info_stream(),
+            abort_check: None,
             merge_start_time_ns: -1,
             cumulative_work_time_ns: None,
         })
@@ -298,11 +327,25 @@ impl HnswGraphBuilder {
         self.info_stream = info_stream;
     }
 
+    /// Runs the abort check if one has been set, otherwise does nothing.
+    ///
+    /// Equivalent to `HnswGraphBuilder.maybeAbort()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns whatever the check raises.
+    pub(crate) fn maybe_abort(&self) -> Result<()> {
+        match &self.abort_check {
+            Some(abort_check) => abort_check(),
+            None => Ok(()),
+        }
+    }
+
     /// Sets the merge-level start time, so that progress reports show the
     /// time since the merge began rather than since this chunk began.
     ///
     /// Equivalent to `HnswGraphBuilder#setMergeStartTimeNs`
-    /// (`HnswGraphBuilder.java:102-104`). `merge_start_time_ns` is a
+    /// (`HnswGraphBuilder.java:105-107`). `merge_start_time_ns` is a
     /// [`now_ns`] reading, the port's `System.nanoTime()`.
     pub fn set_merge_start_time_ns(&mut self, merge_start_time_ns: i64) {
         self.merge_start_time_ns = merge_start_time_ns;
@@ -312,7 +355,7 @@ impl HnswGraphBuilder {
     /// across concurrent chunks.
     ///
     /// Equivalent to `HnswGraphBuilder#setCumulativeWorkTimeNs`
-    /// (`HnswGraphBuilder.java:107-109`); `None` is Java's `null`.
+    /// (`HnswGraphBuilder.java:110-112`); `None` is Java's `null`.
     pub fn set_cumulative_work_time_ns(&mut self, cumulative_work_time_ns: Option<Arc<AtomicI64>>) {
         self.cumulative_work_time_ns = cumulative_work_time_ns;
     }
@@ -334,7 +377,7 @@ impl HnswGraphBuilder {
     ///
     /// Equivalent to the private `HnswGraphBuilder.connectComponents()`.
     ///
-    /// Lucene 10.5.0 has the call to it commented out of `finish()`, because
+    /// Lucene 10.6.1 has the call to it commented out of `finish()`, because
     /// connecting components can be exceptionally expensive
     /// (<https://github.com/apache/lucene/issues/14214>); the method is kept
     /// here for the same reason it is kept there — so that the repair can be
@@ -538,6 +581,15 @@ impl HnswBuilder for HnswGraphBuilder {
         HnswGraphBuilder::set_info_stream(self, info_stream);
     }
 
+    /// Equivalent to `HnswGraphBuilder.setAbortCheck(IORunnable)`.
+    fn set_abort_check(&mut self, abort_check: AbortCheck) -> Result<()> {
+        if self.abort_check.is_some() {
+            return Err(abort_check_already_set());
+        }
+        self.abort_check = Some(abort_check);
+        Ok(())
+    }
+
     fn get_graph(&self) -> &OnHeapHnswGraph {
         &self.hnsw
     }
@@ -558,7 +610,7 @@ impl HnswGraphBuilder {
     /// Adds every node in `[0, max_ord)` that `skip` does not hold, then
     /// freezes the builder and returns the graph.
     ///
-    /// Equivalent to `HnswGraphBuilder.build(int)` (`HnswGraphBuilder.java:217-226`)
+    /// Equivalent to `HnswGraphBuilder.build(int)` (`HnswGraphBuilder.java:220-229`)
     /// as a subclass that overrides `addGraphNode(int)` runs it: `skip` is that
     /// override, as in [`add_vectors_skipping`](Self::add_vectors_skipping),
     /// and `None` is the base class's own `build`.
@@ -601,7 +653,7 @@ impl HnswGraphBuilder {
     /// `HnswConcurrentMergeBuilder.ConcurrentMergeWorker` calls the *inherited*
     /// `addVectors` and overrides `addGraphNode(int)` to return early for a
     /// node the initializer graph already placed
-    /// (`HnswConcurrentMergeBuilder.java:216-222`). Rust has no implementation
+    /// (`HnswConcurrentMergeBuilder.java:310-316`). Rust has no implementation
     /// inheritance, so the override becomes this parameter — which keeps the
     /// progress reporting and the elapsed-time message on the shared path,
     /// where Java's inheritance puts them, instead of duplicating the loop.
@@ -623,12 +675,11 @@ impl HnswGraphBuilder {
             start_ns
         };
         for node in min_ord..max_ord {
-            if let Some(initialized) = skip {
-                if initialized.get(node as usize) {
-                    continue;
-                }
+            // The worker's `addGraphNode` override returns early for such a
+            // node; the progress report below still counts it.
+            if !skip.is_some_and(|initialized| initialized.get(node as usize)) {
+                self.add_graph_node(node)?;
             }
-            self.add_graph_node(node)?;
             if node % 10000 == 0 && self.info_stream.is_enabled(HNSW_COMPONENT) {
                 self.print_graph_build_status(node, progress_start_ns);
             }
@@ -656,6 +707,7 @@ impl HnswGraphBuilder {
                 "Graph builder is already frozen".to_string(),
             ));
         }
+        self.maybe_abort()?;
         let node_level = self.get_random_graph_level();
         // First add the node to all levels from top to bottom.
         for level in (0..=node_level).rev() {
@@ -762,7 +814,7 @@ impl HnswGraphBuilder {
                 return Ok(());
             }
             if self.hnsw.num_levels()? == cur_max_level + 1 {
-                // HnswGraphBuilder.java:373-384.
+                // HnswGraphBuilder.java:398-409.
                 return Err(LuceneError::illegal_state(format!(
                     "We're not able to promote node {} at level {} as entry node. But the max \
                      graph level {} has not changed while we are inserting the node.",
@@ -804,10 +856,12 @@ impl HnswGraphBuilder {
     /// needs, so that callers can lend the scorer and the scratch buffers
     /// alongside a shared borrow of the graph.
     ///
-    /// As Java does (`HnswGraphBuilder.java:432-453`), each selected
-    /// neighbour is linked back under `hnswLock.write(level, nbr)` when the
-    /// builder has a lock — it belongs to a concurrent merge — and without a
-    /// lock otherwise.
+    /// As Java does, each selected neighbour is linked back under
+    /// `hnswLock.write(level, nbr)` when the builder has a lock — it belongs to
+    /// a concurrent merge — and without a lock otherwise. A repaired node is
+    /// already discoverable, so its own array is filled under its write lock
+    /// against a concurrent reciprocal write; that lock is released before any
+    /// neighbour's lock is taken.
     #[allow(clippy::too_many_arguments)]
     fn add_diverse_neighbors_inner(
         hnsw: &OnHeapHnswGraph,
@@ -825,17 +879,23 @@ impl HnswGraphBuilder {
         // select it only if it is closer to the target than it is to any of the
         // already-selected neighbours.
         let max_conn_on_level = if level == 0 { m * 2 } else { m };
-        let mask = Self::select_and_link_diverse(
-            hnsw,
-            scorer,
-            bulk_score_nodes,
-            bulk_scores,
-            level,
-            node,
-            candidates,
-            max_conn_on_level,
-            is_link_repair,
-        )?;
+        let mask = {
+            let _self_lock = match hnsw_lock {
+                Some(hnsw_lock) if is_link_repair => Some(hnsw_lock.write(level, node)),
+                _ => None,
+            };
+            Self::select_and_link_diverse(
+                hnsw,
+                scorer,
+                bulk_score_nodes,
+                bulk_scores,
+                level,
+                node,
+                candidates,
+                max_conn_on_level,
+                is_link_repair,
+            )?
+        };
 
         // Link the selected nodes to the new node, and the new node to the selected
         // nodes (again applying the diversity heuristic). The candidates and the
@@ -895,9 +955,9 @@ impl HnswGraphBuilder {
     /// which candidates were selected.
     ///
     /// Equivalent to the private `HnswGraphBuilder.selectAndLinkDiverse`,
-    /// which fills the new node's own array without a lock: no other worker
+    /// which fills a new node's own array without a lock: no other worker
     /// can reach a node that has no incoming link yet, so none modifies its
-    /// array.
+    /// array. For a link repair the caller holds the node's write lock.
     #[allow(clippy::too_many_arguments)]
     fn select_and_link_diverse(
         hnsw: &OnHeapHnswGraph,
@@ -927,6 +987,13 @@ impl HnswGraphBuilder {
             if Self::diversity_check(scorer, bulk_score_nodes, bulk_scores, c_score, neighbors)? {
                 mask[i] = true;
                 if is_link_repair {
+                    // There is a very small chance of adding a duplicate node,
+                    // if the scoring function is estimated and the highest
+                    // score is not the identity's (which the diversity check
+                    // would already have filtered out).
+                    if (0..neighbors.size()).any(|j| neighbors.node(j) == c_node) {
+                        continue;
+                    }
                     neighbors.add_out_of_order(c_node, c_score)?;
                 } else {
                     neighbors.add_in_order(c_node, c_score)?;
@@ -955,6 +1022,120 @@ impl HnswGraphBuilder {
             scored += chunk_size;
         }
         Ok(true)
+    }
+
+    /// Repairs disconnected nodes on `level` by searching the graph from their
+    /// existing neighbours for additional connections.
+    ///
+    /// Equivalent to `HnswGraphBuilder.fixDisconnectedNodes(IntsRef, int,
+    /// UpdateableRandomVectorScorer)`, with this builder's own scorer, which is
+    /// the one every Java caller passes. A node without neighbours is connected
+    /// from scratch through [`add_connections`](Self::add_connections). When
+    /// the builder has a lock, each node's neighbours are copied under its read
+    /// lock, since another worker may be adding a reciprocal link to the same
+    /// array.
+    ///
+    /// # Errors
+    ///
+    /// Propagates what the abort check, scoring or reading the graph raises.
+    pub(crate) fn fix_disconnected_nodes(
+        &mut self,
+        disconnected_nodes: &[i32],
+        level: i32,
+    ) -> Result<()> {
+        let beam_width = self.beam_candidates.k();
+        let mut candidates = GraphBuilderKnnCollector::new(beam_width)?;
+        let scratch_array = NeighborArray::new(beam_width, false);
+
+        for &node in disconnected_nodes {
+            self.maybe_abort()?;
+            self.scorer.set_scoring_ordinal(node)?;
+            let entry_points: Vec<i32> = {
+                let _read_lock = self.hnsw_lock.as_deref().map(|lock| lock.read(level, node));
+                self.hnsw.get_neighbors(level, node)?.nodes()
+            };
+
+            // Use all existing neighbours as entry points for the search.
+            if !entry_points.is_empty() {
+                self.graph_searcher.search_level(
+                    candidates.as_collector(),
+                    self.scorer.as_mut(),
+                    level,
+                    &entry_points,
+                    &mut OnHeapGraphReader::new(
+                        &self.hnsw,
+                        self.hnsw_lock.as_deref(),
+                        &mut self.node_buffer,
+                    ),
+                    None,
+                )?;
+                pop_to_scratch(&mut candidates, &scratch_array);
+                // Add diverse neighbours using the HNSW heuristic.
+                self.add_diverse_neighbors(level, node, &scratch_array, true)?;
+            } else {
+                // The node has no neighbours; add connections from scratch.
+                self.add_connections(node, level)?;
+            }
+
+            scratch_array.clear();
+            candidates.clear();
+        }
+        Ok(())
+    }
+
+    /// Adds connections for an existing node on `target_level`: descends from
+    /// the top level to the closest node of that level, searches it in full,
+    /// and links the diverse candidates in both directions.
+    ///
+    /// Equivalent to `HnswGraphBuilder.addConnections(int, int,
+    /// UpdateableRandomVectorScorer)`, with this builder's own scorer.
+    ///
+    /// # Errors
+    ///
+    /// Propagates what scoring or reading the graph raises.
+    pub(crate) fn add_connections(&mut self, node: i32, target_level: i32) -> Result<()> {
+        let beam_width = self.beam_candidates.k();
+        let mut candidates = GraphBuilderKnnCollector::new(beam_width)?;
+        let mut eps = [self.hnsw.entry_node()?];
+
+        // Navigate down from the top to the target level, greedily moving
+        // toward the new node.
+        for level in (target_level + 1..self.hnsw.num_levels()?).rev() {
+            self.graph_searcher.search_level(
+                candidates.as_collector(),
+                self.scorer.as_mut(),
+                level,
+                &eps,
+                &mut OnHeapGraphReader::new(
+                    &self.hnsw,
+                    self.hnsw_lock.as_deref(),
+                    &mut self.node_buffer,
+                ),
+                None,
+            )?;
+            eps[0] = candidates.pop_node();
+            candidates.clear();
+        }
+
+        // Perform a full search at the target level to find neighbours.
+        self.graph_searcher.search_level(
+            candidates.as_collector(),
+            self.scorer.as_mut(),
+            target_level,
+            &eps,
+            &mut OnHeapGraphReader::new(
+                &self.hnsw,
+                self.hnsw_lock.as_deref(),
+                &mut self.node_buffer,
+            ),
+            None,
+        )?;
+
+        let scratch_array = NeighborArray::new(beam_width, false);
+        pop_to_scratch(&mut candidates, &scratch_array);
+
+        // Add diverse neighbours and establish bidirectional connections.
+        self.add_diverse_neighbors(target_level, node, &scratch_array, true)
     }
 
     fn get_random_graph_level(&mut self) -> i32 {
@@ -1086,7 +1267,7 @@ impl KnnCollector for GraphBuilderKnnCollector {
     /// Equivalent to `HnswGraphBuilder.GraphBuilderKnnCollector.topDocs()`,
     /// which throws `IllegalArgumentException`: this collector feeds graph
     /// construction and never produces search results
-    /// (`HnswGraphBuilder.java:742-745`). Java's exception has no message
+    /// (`HnswGraphBuilder.java:906-909`). Java's exception has no message
     /// (`getMessage()` is `null`); the empty message stands for it.
     fn top_docs(&mut self) -> crate::error::Result<crate::search::knn::TopDocs> {
         Err(LuceneError::illegal_argument(String::new()))
@@ -1100,13 +1281,13 @@ impl KnnCollector for GraphBuilderKnnCollector {
 /// The `java.util.SplittableRandom` stream, which fixes every graph level.
 ///
 /// Equivalent to `java.util.SplittableRandom`, seeded exactly as
-/// `HnswGraphBuilder` seeds it (`HnswGraphBuilder.java:202-203`). This is not a
+/// `HnswGraphBuilder` seeds it (`HnswGraphBuilder.java:205-206`). This is not a
 /// stylistic choice of RNG: `HnswGraphBuilder.getRandomGraphLevel` turns each
 /// `nextDouble()` into the level a node is inserted at, so the draw sequence
 /// decides how many levels the graph has and which nodes live on each. Any
 /// other generator produces a different graph and therefore different `.vex`
 /// and `.vem` bytes, and an index that is no longer byte-compatible with
-/// Apache Lucene Core 10.5.0.
+/// Apache Lucene Core 10.6.1.
 ///
 /// The algorithm was **measured** against a JDK 21 `SplittableRandom` rather
 /// than transcribed: `HnswRandomFixture` in the Java harness prints the raw

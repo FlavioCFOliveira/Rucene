@@ -243,18 +243,22 @@ impl LockStressTest {
         for i in 0..count {
             match verify_lf.obtain_lock(&lock_dir, LOCK_FILE_NAME) {
                 Ok(held) => {
-                    let outcome = Self::hold_lock(
-                        &mut verify_lf,
-                        &lock_dir,
-                        lock_factory_class_name,
-                        &socket,
-                        &mut rnd,
-                        sleep_time,
-                    );
                     // Java closes the lock through try-with-resources, so a
                     // failure in the body wins over a failure in `close`.
-                    let closed = held.close();
-                    let combined = outcome.and(closed);
+                    let combined = crate::util::IOUtils::try_with_resource(
+                        &mut (),
+                        |()| {
+                            Self::hold_lock(
+                                &mut verify_lf,
+                                &lock_dir,
+                                lock_factory_class_name,
+                                &socket,
+                                &mut rnd,
+                                sleep_time,
+                            )
+                        },
+                        |()| held.close(),
+                    );
                     if let Err(error) = combined {
                         if !LockObtainFailedException::is(&error) {
                             return Err(error);
@@ -321,7 +325,7 @@ impl LockStressTest {
     ///
     /// Equivalent to `LockStressTest.getNewLockFactory(String)`.
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java resolves the name reflectively: it looks for a static `INSTANCE`
     /// field, then for a no-argument constructor, on any class named on the

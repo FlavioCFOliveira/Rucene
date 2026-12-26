@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the collation test classes of Lucene 10.5.0
+//! Port of the collation test classes of Lucene 10.6.1
 //! `lucene/analysis/icu/src/test`, each run as a suite by the ported runner:
 //! `org.apache.lucene.analysis.icu.TestICUCollationDocValuesField` and
 //! `TestICUCollationKeyAnalyzer` (over the ported

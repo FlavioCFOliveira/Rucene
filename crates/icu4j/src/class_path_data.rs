@@ -3,7 +3,7 @@
 
 //! The ICU4J 77.1 class-path resources this crate embeds, byte-identical to
 //! the entries of `icu4j-77.1.jar` of the same name (user decision D2 on rmp
-//! task #640): every ICU data file the closure of Lucene 10.5.0
+//! task #640): every ICU data file the closure of Lucene 10.6.1
 //! `lucene/analysis/icu` reaches statically (the `brkitr`, `coll` and
 //! `translit` trees and the property, normalization and supplemental files
 //! at the data root, 9,493,296 bytes in 233 files) and

@@ -1,24 +1,31 @@
 # tools/translate
 
 Mechanical translators and JDK-data generators for the port of
-`lucene/analysis/common` and `lucene/queryparser` (Lucene 10.5.0). Each is deterministic; its output is
+`lucene/analysis/common` and `lucene/queryparser` (Lucene 10.6.1). Each is deterministic; its output is
 the committed file, and rerunning it must leave that file unchanged.
 
 * `ascii_folding_filter.py` — translates the `switch` of
   `ASCIIFoldingFilter.foldToASCII` into the `match` between the `GENERATED`
   markers of `crates/rucene-analysis-common/src/analysis/miscellaneous/ascii_folding_filter.rs`,
-  then runs `rustfmt`. Rerun: `python3 tools/translate/ascii_folding_filter.py [/tmp/lucene1050]`.
+  then runs `rustfmt`. Rerun: `python3 tools/translate/ascii_folding_filter.py [/tmp/lucene1061]`.
+* `simple_case_folding.py` — translates the `switch` of `SimpleCaseFolding.fold` (Lucene 10.6.1,
+  `lucene/core/src/java/org/apache/lucene/util/SimpleCaseFolding.java`) into the wholly generated
+  `src/util/simple_case_folding.rs`, whose default case is the simple lowercase mapping of the JDK 25
+  tables (`JdkSimpleCaseData.java` below), then formats it with `rustfmt`. It fails, naming the line,
+  on any other construct, and checks the number of cases against the class javadoc. Rerun:
+  `python3 tools/translate/simple_case_folding.py [/tmp/lucene1061]` (`--check` compares instead of
+  writing).
 * `kstem_data.py` — translates `KStemData1.java`…`KStemData8.java` into
   `crates/rucene-analysis-common/src/analysis/en/kstem_data{1..8}.rs` (Java layout, the modules
   are `#[rustfmt::skip]`) and the string tables of `KStemmer.java` into the region between the
   `GENERATED` markers of `crates/rucene-analysis-common/src/analysis/en/kstemmer.rs`, then runs
-  `rustfmt` on that file. Rerun: `python3 tools/translate/kstem_data.py [/tmp/lucene1050]`.
+  `rustfmt` on that file. Rerun: `python3 tools/translate/kstem_data.py [/tmp/lucene1061]`.
 * `snowball_java_to_rust.py` — translates the 30 generated Snowball stemmers of Lucene
   (`lucene/analysis/common/src/java/org/tartarus/snowball/ext/*Stemmer.java`, Snowball 2.2.0
   output with Lucene's edits) into `crates/rucene-analysis-common/src/tartarus/snowball/ext/*_stemmer.rs`,
   statement for statement, then runs `rustfmt`. It accepts only the constructs those files use
   and fails, naming the file and line, on any other. Rerun:
-  `python3 tools/translate/snowball_java_to_rust.py [/tmp/lucene1050]` (`--coverage` prints the
+  `python3 tools/translate/snowball_java_to_rust.py [/tmp/lucene1061]` (`--coverage` prints the
   count of each construct translated).
 * `jflex_java_to_rust.py` — translates the four JFlex 1.8.2 scanners of Lucene
   (`ClassicTokenizerImpl`, `WikipediaTokenizerImpl`, `UAX29URLEmailTokenizerImpl`,
@@ -31,7 +38,7 @@ the committed file, and rerunning it must leave that file unchanged.
   JFlex 1.8.2 skeleton and fails, naming the scanner, on any other construct; the user code
   and the actions translated by hand (`fn action_<N>`, `fn eof_code`) are pinned by the
   SHA-256 of their Java tokens. Rerun: `python3 tools/translate/jflex_java_to_rust.py
-  [/tmp/lucene1050]` (`--check` compares instead of writing, `--only <JavaClass>` limits the
+  [/tmp/lucene1061]` (`--check` compares instead of writing, `--only <JavaClass>` limits the
   run to one scanner, `--hashes` prints the pins).
 * `lang_families.py` — translates the per-language class families of `lucene/analysis/common`
   (packages `ca`, `da`, `de`, `es`, `fr`, `gl`, `it`, `nl`, `no`, `pt`, `sv`, `el`, `br`, `tr`,
@@ -47,7 +54,7 @@ the committed file, and rerunning it must leave that file unchanged.
   varying parts (names, `NAME`, resources, constant sets, the filter chain, messages, javadoc),
   and reports every class that deviates, with the reason, without generating it; those are
   translated by hand. The output is formatted by `rustfmt`. Rerun:
-  `python3 tools/translate/lang_families.py [/tmp/lucene1050]` (`--check` compares instead of
+  `python3 tools/translate/lang_families.py [/tmp/lucene1061]` (`--check` compares instead of
   writing, `--list` prints each class as generated or deviating).
 * `JdkUnicodeBlockData.java` — writes `crates/rucene-analysis-common/src/jdk/unicode_block_data.rs`
   (`Character.UnicodeBlock.of(int)` for every code point, as runs over the blocks' canonical
@@ -75,12 +82,12 @@ the committed file, and rerunning it must leave that file unchanged.
     crates/rucene-analysis-common/src/jdk/charset_multibyte.bin
   ```
 * `JdkSimpleCaseData.java` — rewrites, in place, the simple case-mapping tables `SIMPLE_UPPERCASE`
-  and `SIMPLE_LOWERCASE` of `src/util/automaton/case_folding.rs`: every code point whose
+  and `SIMPLE_LOWERCASE` of `src/util/automaton/case_expansion.rs`: every code point whose
   `Character.toUpperCase(int)` / `toLowerCase(int)` differs from it, on JDK 25 (Unicode 16.0; it
   refuses another JDK). Deterministic; a rerun on its output changes nothing. Rerun with JDK 25:
 
   ```sh
-  java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_folding.rs
+  java tools/translate/JdkSimpleCaseData.java src/util/automaton/case_expansion.rs
   ```
 * `JdkDateParseData.java` — writes `crates/rucene-analysis-common/src/jdk/date_parse_data.bin`
   (zlib), the JDK locale data `SimpleDateFormat` parsing reads: the CLDR resolution metadata
@@ -144,9 +151,11 @@ the committed file, and rerunning it must leave that file unchanged.
   casts and fields the grammar actions use are described per profile. The translator accepts
   only the Java those files use and fails, naming the file and line, on any other construct;
   the output is formatted by `rustfmt`. Rerun:
-  `python3 tools/translate/javacc_java_to_rust.py [/tmp/lucene1050]` (`--check` compares instead
+  `python3 tools/translate/javacc_java_to_rust.py [/tmp/lucene1061]` (`--check` compares instead
   of writing, `--only classic|surround|standard` limits the run to one parser, `--hashes` prints
-  the pins).
+  the pins). Do not overwrite the `standard` output: the committed files hold three hand edits the
+  tool does not produce (`to_java_string` in `parse_exception.rs`; `pub(crate)` on
+  `top_level_query` and `re_init` in `standard_syntax_parser.rs`).
 * `JdkFormatData.java` — writes `crates/rucene-queryparser/src/jdk/format_data.bin` (zlib), the
   JDK 25 locale data the queryparser's `java.text` emulation reads (`DateFormat.getDateInstance`,
   `NumberFormat`, `Calendar`): the CLDR resolution metadata, the display names and

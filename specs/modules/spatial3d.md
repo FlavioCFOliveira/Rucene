@@ -23,5 +23,5 @@ Port the Spatial3D module: APIs for planar spatial3d math, mostly the computatio
 
 ## 4. Acceptance criteria
 
-- The 19 Lucene 10.5.0 test classes of `lucene/spatial3d/src/test` are ported and pass (`crates/rucene-spatial3d/tests/`).
+- The 19 Lucene 10.6.1 test classes of `lucene/spatial3d/src/test` are ported and pass (`crates/rucene-spatial3d/tests/`).
 - The sprint-17 Java oracle (`Spatial3dOracle.java`) gives the same geometry results and query matches as Rucene on seeded inputs.

@@ -5,6 +5,8 @@
 
 use crate::error::Result;
 use crate::index::DocAndFloatFeatureBuffer;
+use crate::search::collection_terminated_exception::CollectionResult;
+use crate::search::collector::LeafCollector;
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
 use crate::search::scorable::{ChildScorable, Scorable};
 use crate::search::two_phase_iterator::{ScorerIterator, TwoPhaseIterator};
@@ -16,11 +18,21 @@ use crate::util::Bits;
 /// extends `Scorable`. A scorer exposes an [`iterator`](Self::iterator) over
 /// the documents matching a query in increasing order of doc ID.
 pub trait Scorer: Scorable {
+    /// This scorer's `toString()`. No scorer of Lucene declares one, so that
+    /// it is `java.lang.Object.toString()`: see
+    /// [`java_object_to_string_stand_in`](crate::index::index_reader::java_object_to_string_stand_in).
+    ///
+    /// The default names the Rust type; an implementation porting a Lucene
+    /// class overrides it with that class's binary name.
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<Self>())
+    }
+
     /// Returns this scorer as [`Any`](std::any::Any), so that a caller can
     /// test its concrete type, or `None` when the type does not take part in
     /// such a test.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests a scorer's class with
+    /// **Divergence from Lucene 10.6.1.** Java tests a scorer's class with
     /// `instanceof` (`TestBooleanQuery.testConjunctionPropagatesApproximations`
     /// and its siblings check `scorer instanceof ConjunctionScorer`). Rust
     /// cannot downcast a `dyn Scorer`, so the escape hatch is declared in the
@@ -43,10 +55,54 @@ pub trait Scorer: Scorable {
         None
     }
 
+    /// This scorer by value as [`Any`](std::any::Any), for a caller that
+    /// [`as_any`](Self::as_any) told the concrete type and that keeps the
+    /// scorer by that type, as
+    /// [`PostingsEnum::into_any`](crate::index::PostingsEnum::into_any) does
+    /// for a postings enum. A type that answers here answers with itself.
+    #[doc(hidden)]
+    fn into_any(self: Box<Self>) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// `approximation.advance(target)`, where `approximation` is the two-phase
+    /// approximation when this scorer has one and its iterator otherwise, as
+    /// `DisiWrapper.approximation` is (`DisiWrapper.java:67-78`).
+    ///
+    /// **This has no counterpart in Lucene.** Java keeps the approximation in
+    /// a field and makes one interface call; here the view is derived from the
+    /// scorer on each call. As a method of the trait the derivation is
+    /// compiled once per scorer, with direct calls. None should override it
+    /// with another result.
+    #[doc(hidden)]
+    fn advance_approximation(&mut self, target: i32) -> Result<i32> {
+        if let Some(two_phase) = self.two_phase_iterator() {
+            return two_phase.advance_approximation(target);
+        }
+        self.iterator().advance(target)
+    }
+
+    /// The loop of `DefaultBulkScorer.scoreTwoPhaseIterator` (`Weight.java:303-315`)
+    /// over this scorer, from its current document up to `max`, or `None` to
+    /// leave it to the bulk scorer.
+    ///
+    /// **This has no counterpart in Lucene**, whose JIT compiles the loop for
+    /// the concrete class of the scorer. An override makes the same calls in
+    /// the same order through the concrete types.
+    #[doc(hidden)]
+    fn score_two_phase(
+        &mut self,
+        _collector: &mut dyn LeafCollector,
+        _accept_docs: Option<&dyn Bits>,
+        _max: i32,
+    ) -> Option<CollectionResult<()>> {
+        None
+    }
+
     /// Returns this scorer viewed as an [`IndriScorer`](crate::search::IndriScorer), or `None` when it is
     /// not one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `scorer instanceof IndriScorer indriScorer` in
     /// `IndriAndScorer.scoreDoc`, which is how an Indri disjunction decides
     /// which of its sub-scorers carry a boost and a smoothing score. Rust
@@ -173,7 +229,7 @@ pub trait Scorer: Scorable {
 /// A [`Scorable`] view of a borrowed [`Scorer`] that keeps its `Scorer`
 /// identity: [`Scorable::as_scorer`] answers the scorer.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the `Scorer` itself to
+/// **Divergence from Lucene 10.6.1.** Java hands the `Scorer` itself to
 /// `LeafCollector.setScorer`/`collect`, and a collector may test it with
 /// `instanceof Scorer`. Upcasting a `&mut dyn Scorer` to a `&mut dyn Scorable`
 /// keeps the concrete scorer's own [`Scorable::as_scorer`], which is `None`
@@ -226,7 +282,7 @@ impl Scorable for ScorerAsScorable<'_> {
 
 /// A [`DocIdSetIterator`] that owns the [`Scorer`] it iterates.
 ///
-/// **Divergence from Lucene 10.5.0.** Java writes `scorer.iterator()` and hands
+/// **Divergence from Lucene 10.6.1.** Java writes `scorer.iterator()` and hands
 /// the result to a `ConstantScoreScorer`, because the scorer stays alive
 /// independently of the iterator it lent out. Rust needs whoever iterates to own
 /// the iteration, so this adapter takes the scorer and forwards every call to
@@ -234,6 +290,7 @@ impl Scorable for ScorerAsScorable<'_> {
 pub struct ScorerAsIterator {
     scorer: Box<dyn Scorer>,
     cost: i64,
+    wraps_two_phase_iterator: bool,
 }
 
 impl std::fmt::Debug for ScorerAsIterator {
@@ -249,12 +306,35 @@ impl ScorerAsIterator {
     ///
     /// Equivalent to `scorer.iterator()`.
     pub fn new(mut scorer: Box<dyn Scorer>) -> Self {
-        let cost = scorer.iterator().cost();
-        Self { scorer, cost }
+        let iterator = scorer.iterator();
+        let cost = iterator.cost();
+        let wraps_two_phase_iterator = iterator.wraps_two_phase_iterator();
+        Self {
+            scorer,
+            cost,
+            wraps_two_phase_iterator,
+        }
     }
 }
 
 impl DocIdSetIterator for ScorerAsIterator {
+    /// The scorer's own iterator's `toString()`, when the scorer can lend that
+    /// iterator immutably ([`Scorer::iterator_ref`]).
+    fn java_to_string(&self) -> String {
+        match self.scorer.iterator_ref() {
+            Some(iterator) => iterator.java_to_string(),
+            None => {
+                crate::index::index_reader::java_object_to_string_stand_in(std::any::type_name::<
+                    Self,
+                >())
+            }
+        }
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.wraps_two_phase_iterator
+    }
+
     fn doc_id(&self) -> i32 {
         self.scorer.doc_id()
     }
@@ -280,6 +360,10 @@ impl DocIdSetIterator for ScorerAsIterator {
         self.scorer.iterator().into_bit_set(up_to, bit_set, offset)
     }
 
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer.iterator().into_array(up_to, docs)
+    }
+
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.scorer.iterator().doc_id_run_end()
     }
@@ -288,12 +372,40 @@ impl DocIdSetIterator for ScorerAsIterator {
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         self.scorer.iterator_ref().and_then(|it| it.disi_as_any())
     }
+
+    fn disi_as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        self.scorer.iterator().disi_as_any_mut()
+    }
+
+    /// `scorer.iterator()` answers for itself.
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        crate::search::conjunction_disi::ConjunctionParts::of_scorer_iterator(&mut *self.scorer)
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        crate::search::conjunction_disi::ConjunctionParts::move_scorer_iterator(
+            &mut *self.scorer,
+            part,
+            op,
+        )
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        crate::search::conjunction_disi::ConjunctionParts::confirm_scorer_iterator(
+            &mut *self.scorer,
+            two_phase,
+        )
+    }
 }
 
 /// A [`TwoPhaseIterator`] that owns the [`Scorer`] whose two-phase view it
 /// exposes.
 ///
-/// **Divergence from Lucene 10.5.0.** The counterpart of [`ScorerAsIterator`]
+/// **Divergence from Lucene 10.6.1.** The counterpart of [`ScorerAsIterator`]
 /// for `scorer.twoPhaseIterator()`; see that type for why the scorer has to be
 /// owned. This adapter is its own approximation, so that
 /// [`TwoPhaseIterator::approximation_ref`], which the port declares on `&self`,
@@ -302,6 +414,8 @@ pub struct ScorerAsTwoPhaseIterator {
     scorer: Box<dyn Scorer>,
     cost: i64,
     match_cost: f32,
+    /// [`TwoPhaseIterator::conjunction_two_phases`] of the view, read once.
+    conjunction_match_costs: Vec<f32>,
 }
 
 impl std::fmt::Debug for ScorerAsTwoPhaseIterator {
@@ -332,11 +446,13 @@ impl ScorerAsTwoPhaseIterator {
             .two_phase_iterator()
             .expect("a ScorerAsTwoPhaseIterator requires a scorer with a two-phase view");
         let match_cost = view.match_cost();
+        let conjunction_match_costs = view.conjunction_two_phases();
         let cost = view.approximation_ref().cost();
         Self {
             scorer,
             cost,
             match_cost,
+            conjunction_match_costs,
         }
     }
 }
@@ -378,6 +494,50 @@ impl DocIdSetIterator for ScorerAsTwoPhaseIterator {
             .approximation()
             .into_bit_set(up_to, bit_set, offset)
     }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .doc_id_run_end()
+    }
+
+    fn conjunction_parts(&mut self) -> crate::search::conjunction_disi::ConjunctionParts {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_parts()
+    }
+
+    fn conjunction_part(
+        &mut self,
+        part: Option<usize>,
+        op: crate::search::conjunction_disi::ConjunctionOp<'_>,
+    ) -> Result<i32> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_part(part, op)
+    }
+
+    fn conjunction_confirm(&mut self, two_phase: usize) -> Result<bool> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .approximation()
+            .conjunction_confirm(two_phase)
+    }
 }
 
 impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
@@ -418,6 +578,29 @@ impl TwoPhaseIterator for ScorerAsTwoPhaseIterator {
             .expect(TWO_PHASE_INVARIANT)
             .into_bit_set(up_to, bit_set, offset)
     }
+
+    fn apply_mask(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .apply_mask(up_to, bit_set, offset)
+    }
+
+    fn conjunction_two_phases(&self) -> Vec<f32> {
+        self.conjunction_match_costs.clone()
+    }
+
+    fn conjunction_matches(&mut self, two_phase: usize) -> Result<bool> {
+        self.scorer
+            .two_phase_iterator()
+            .expect(TWO_PHASE_INVARIANT)
+            .conjunction_matches(two_phase)
+    }
 }
 
 /// Splits an owned scorer into the iteration shape it exposes.
@@ -448,7 +631,7 @@ pub fn into_scorer_iterator(mut scorer: Box<dyn Scorer>) -> ScorerIterator {
 /// is a `FilterScorer` built with [`with_overrides`](Self::with_overrides), so
 /// that it still answers `instanceof FilterScorer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java leaves `getMaxScore(int)` abstract
+/// **Divergence from Lucene 10.6.1.** Java leaves `getMaxScore(int)` abstract
 /// on purpose, since the point of the class is to change how the score is
 /// computed. Rust has no abstract methods on a concrete struct, so a
 /// `FilterScorer` built with [`new`](Self::new) delegates `getMaxScore` too.
@@ -543,6 +726,10 @@ impl Scorer for FilterScorer {
 
     fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
         self.inner.iterator()
+    }
+
+    fn iterator_ref(&self) -> Option<&dyn DocIdSetIterator> {
+        self.inner.iterator_ref()
     }
 
     fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {

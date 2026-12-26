@@ -56,7 +56,7 @@ fn input_output_to_string<T: ?Sized>(io: &T) -> String {
 /// Port of the record `FSTTester.InputOutput<T>(IntsRef input, T output)
 /// implements Comparable<InputOutput<T>>` (`FSTTester.java:166-173`).
 ///
-/// **Divergence from Lucene 10.5.0, in shape only.** Java's `compareTo`
+/// **Divergence from Lucene 10.6.1, in shape only.** Java's `compareTo`
 /// orders by `input` alone while the record's `equals` compares both
 /// components; Rust's `Ord` must agree with `Eq`, so the type cannot carry
 /// both as trait impls. `Comparable.compareTo` is therefore the inherent

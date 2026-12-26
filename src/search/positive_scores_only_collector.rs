@@ -37,7 +37,7 @@ impl<C: Collector> PositiveScoresOnlyCollector<C> {
 
     /// Unwraps this collector, returning the wrapped one.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where the caller keeps
+    /// **This has no counterpart in Lucene 10.6.1**, where the caller keeps
     /// its own reference to the wrapped collector (for example to call
     /// `topDocs()` after collection, as `TestPositiveScoresOnlyCollector`
     /// does); a Rust wrapper owns the collector it wraps, so it hands it back.

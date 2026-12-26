@@ -164,7 +164,7 @@ impl STUniformSplitTermsWriter {
     ) -> Result<()> {
         let target_num_block_lines = self.base.target_num_block_lines;
         let delta_num_lines = self.base.delta_num_lines;
-        let parts = self.base.parts()?;
+        let parts = self.base.parts();
         let block_encoder = parts.block_encoder;
         let (block_output, mut postings, field_infos) = parts.split();
         let mut dictionary_builder = fst_dictionary::Builder::new()?;

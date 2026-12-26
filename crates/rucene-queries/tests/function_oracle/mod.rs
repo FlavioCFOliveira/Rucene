@@ -92,6 +92,7 @@ use rucene_queries::function::valuesource::sum_total_term_freq_value_source::Sum
 use rucene_queries::function::valuesource::term_freq_value_source::TermFreqValueSource;
 use rucene_queries::function::valuesource::tf_value_source::TFValueSource;
 use rucene_queries::function::valuesource::total_term_freq_value_source::TotalTermFreqValueSource;
+#[allow(deprecated)]
 use rucene_queries::function::valuesource::vector_value_source::VectorValueSource;
 
 use crate::query_oracle::{
@@ -358,6 +359,7 @@ pub fn registry() -> Registry {
         }))
     });
     type MultiCtor = fn(Vec<Arc<dyn ValueSource>>) -> Arc<dyn ValueSource>;
+    #[allow(deprecated)]
     let multi: [(&str, MultiCtor); 6] = [
         ("MaxFloatFunction", |v| Arc::new(MaxFloatFunction::new(v))),
         ("MinFloatFunction", |v| Arc::new(MinFloatFunction::new(v))),
@@ -886,9 +888,11 @@ pub fn enum_source(field: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// The oracle over `index` with the function bindings and the `values`
-/// dumper.
+/// dumper, on Lucene 10.6.1: an older Lucene cannot read the format of the
+/// `segments_N` file Rucene writes.
 pub fn oracle(index: &OracleIndex) -> crate::query_oracle::SearchOracle {
     let mut oracle = crate::query_oracle::SearchOracle::new(index, registry());
+    oracle.lucene(crate::query_oracle::jvm_fixture::LUCENE_10_6_1);
     oracle.custom_dumper("values", values_dumper());
     oracle
 }
@@ -919,7 +923,7 @@ pub fn assert_parity(oracle: &crate::query_oracle::SearchOracle, min_values: usi
         "the dump has {values} values, too few to prove parity"
     );
     if let Err(diff) = crate::query_oracle::compare(&java, &rust) {
-        panic!("function parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("function parity with Lucene 10.6.1 fails:\n{diff}");
     }
     if values > 0 {
         let tampered = rust.replacen("\nval\t", "\nval\t-", 1);

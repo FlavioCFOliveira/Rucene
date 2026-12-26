@@ -101,7 +101,7 @@ impl MultiDocValues {
     /// *before* setting `nextLeaf = readerIndex + 1`
     /// (`MultiDocValues.java:117-128`), so `nextDoc()` resumes from the
     /// previous `nextLeaf`. The sibling `getNumericValues` sets `nextLeaf`
-    /// first (`MultiDocValues.java:248-257`).
+    /// first (`MultiDocValues.java:249-257`).
     ///
     /// # Errors
     ///
@@ -278,7 +278,7 @@ impl MultiDocValues {
     ///
     /// Java's `SlowCompositeCodecReaderWrapper` reaches the same map by testing
     /// the returned instance with `instanceof MultiSortedDocValues` and reading its
-    /// `mapping` field (`SlowCompositeCodecReaderWrapper.java:421-446`); a Rust
+    /// `mapping` field (`SlowCompositeCodecReaderWrapper.java:422-450`); a Rust
     /// trait object cannot be narrowed that way, so the map comes back beside
     /// the values.
     ///
@@ -379,7 +379,7 @@ impl MultiDocValues {
     ///
     /// Java's `SlowCompositeCodecReaderWrapper` reaches the same map by testing
     /// the returned instance with `instanceof MultiSortedSetDocValues` and reading its
-    /// `mapping` field (`SlowCompositeCodecReaderWrapper.java:421-446`); a Rust
+    /// `mapping` field (`SlowCompositeCodecReaderWrapper.java:422-450`); a Rust
     /// trait object cannot be narrowed that way, so the map comes back beside
     /// the values.
     ///
@@ -1023,7 +1023,7 @@ impl MultiSortedDocValues {
     /// Equivalent to reading the public `mapping` field in Java. The map is
     /// shared by [`Arc`] as Java shares it by reference: a reader that caches
     /// it — `SlowCompositeCodecReaderWrapper`'s doc-values producer
-    /// (`SlowCompositeCodecReaderWrapper.java:353-354`, `:421-446`) — hands the
+    /// (`SlowCompositeCodecReaderWrapper.java:383-384`, `:422-450`) — hands the
     /// same map to every view it builds.
     pub fn mapping(&self) -> &Arc<OrdinalMap> {
         &self.mapping
@@ -3156,7 +3156,7 @@ mod tests {
     // The numeric, binary and norms views resolve against the *leaves* list,
     // which has no sentinel, so `ReaderUtil.subIndex` can never return
     // `leaves.size()` and the identical guard in
-    // `MultiDocValues.java:151` / `:281` is dead code. The target is instead
+    // `MultiDocValues.java:151` / `:282` is dead code. The target is instead
     // handed to the last leaf, offset by its `docBase`. That asymmetry is
     // Lucene's, and these tests pin the port to it: what must not happen is a
     // spurious "Out of range" error on this family, or a panic.

@@ -9,13 +9,22 @@ use crate::search::disi_wrapper::DisiWrapper;
 use crate::search::doc_id_set_iterator::DocIdSetIterator;
 use crate::util::FixedBitSet;
 
+/// The doc ID window a single
+/// [`into_array`](DocIdSetIterator::into_array) call loads at a time.
+///
+/// Equivalent to the private `DisjunctionDISIApproximation.WINDOW_SIZE`. It
+/// matches the window sizes of `MaxScoreBulkScorer` and
+/// `DenseConjunctionBulkScorer`, so that a single window covers a full scoring
+/// window with a bit set that stays cache-resident.
+const WINDOW_SIZE: usize = 4096;
+
 /// A [`DocIdSetIterator`] which is a disjunction of the approximations of the
 /// provided iterators.
 ///
 /// Equivalent to the `final class
 /// org.apache.lucene.search.DisjunctionDISIApproximation`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java holds every clause twice: the heap
+/// **Divergence from Lucene 10.6.1.** Java holds every clause twice: the heap
 /// and the linear list hold `DisiWrapper` references, and the caller that built
 /// them keeps its own. Rust forbids that, so this type owns the wrappers and
 /// the heap and the linear list hold **positions** into them; see
@@ -42,8 +51,11 @@ pub struct DisjunctionDISIApproximation {
     doc: i32,
     /// The reused buffer [`doc_id_run_end`](DocIdSetIterator::doc_id_run_end)
     /// collects the heap's top list into. Java walks the `DisiWrapper.next`
-    /// chain and allocates nothing (`DisjunctionDISIApproximation.java:194-198`).
+    /// chain and allocates nothing (`DisjunctionDISIApproximation.java:226-230`).
     top_list_scratch: Vec<usize>,
+    /// The window [`into_array`](DocIdSetIterator::into_array) loads, allocated
+    /// on its first use.
+    window: Option<FixedBitSet>,
 }
 
 impl std::fmt::Debug for DisjunctionDISIApproximation {
@@ -81,7 +93,7 @@ impl DisjunctionDISIApproximation {
     /// least two clauses.
     pub fn new(sub_iterators: Vec<DisiWrapper>, lead_cost: i64) -> Self {
         // `wrappers[lastIdx]` with `lastIdx == -1`
-        // (`DisjunctionDISIApproximation.java:85-86`).
+        // (`DisjunctionDISIApproximation.java:91-92`).
         assert!(
             !sub_iterators.is_empty(),
             "java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 0"
@@ -178,6 +190,7 @@ impl DisjunctionDISIApproximation {
             min_other_doc,
             doc: -1,
             top_list_scratch: Vec::new(),
+            window: None,
         }
     }
 
@@ -211,7 +224,7 @@ impl DisjunctionDISIApproximation {
     /// position it occupies in this approximation's own, cost-descending order
     /// — the positions [`top_list`](Self::top_list) returns.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, where the caller keeps
+    /// **This has no counterpart in Lucene 10.6.1**, where the caller keeps
     /// references to the `DisiWrapper`s it built and recognises them by
     /// identity. A caller that must pair a `top_list` position with the state
     /// it kept beside the wrapper needs the permutation.
@@ -360,10 +373,41 @@ impl DocIdSetIterator for DisjunctionDISIApproximation {
         Ok(())
     }
 
+    /// Loads a window of doc IDs through
+    /// [`into_bit_set`](DocIdSetIterator::into_bit_set), which performs one
+    /// bulk load and one heap update per sub-iterator, while advancing one doc
+    /// at a time performs a heap update per matching doc.
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        debug_assert!(!docs.is_empty());
+        // The current doc always falls into the first window, so the loop below
+        // normally runs a single iteration. It only guards against a window
+        // that yields no doc, which callers would read as "no doc left below
+        // up_to".
+        let window_size = docs.len().min(WINDOW_SIZE) as i64;
+        while self.doc < up_to {
+            let mut window = match self.window.take() {
+                Some(mut window) => {
+                    window.clear_all();
+                    window
+                }
+                None => FixedBitSet::new(WINDOW_SIZE),
+            };
+            let window_min = self.doc;
+            let window_max = i64::from(up_to).min(i64::from(window_min) + window_size) as i32;
+            self.into_bit_set(window_max, &mut window, window_min)?;
+            let size = window.into_array(0, (window_max - window_min) as usize, window_min, docs);
+            self.window = Some(window);
+            if size != 0 {
+                return Ok(size);
+            }
+        }
+        Ok(0)
+    }
+
     /// Trades off longer run detection for a cheaper per-doc call: only the
     /// heap-led clauses that are already positioned on the current doc are
     /// inspected, and the greatest of their `docIDRunEnd()` is taken
-    /// (`DisjunctionDISIApproximation.java:189-201`).
+    /// (`DisjunctionDISIApproximation.java:221-233`).
     fn doc_id_run_end(&mut self) -> Result<i32> {
         // `super.docIDRunEnd()`: `docID() + 1`.
         let mut max_doc_id_run_end = self.doc + 1;

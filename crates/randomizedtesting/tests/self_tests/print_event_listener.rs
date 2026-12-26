@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.PrintEventListener`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): prints a run's events
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): prints a run's events
 //! to the standard output `WithNestedTestClass.setupNested` saved.
 
 use std::sync::atomic::{AtomicUsize, Ordering};

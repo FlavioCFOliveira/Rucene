@@ -8,8 +8,27 @@ use randomizedtesting::jdk::system;
 use randomizedtesting::junit::{Description, Failure, JUnitCore, Request, RunListener};
 
 /// The master seeds `RUCENE_SUITE_SEEDS=<n>` runs a suite on (the first `n`).
-pub const SEEDS: [&str; 10] = [
-    "DEADBEEF", "1", "C0FFEE", "12345678", "A5A5A5A5", "7", "FEEDFACE", "31337", "BADC0DE", "2026",
+pub const SEEDS: [&str; 20] = [
+    "DEADBEEF",
+    "1",
+    "C0FFEE",
+    "12345678",
+    "A5A5A5A5",
+    "7",
+    "FEEDFACE",
+    "31337",
+    "BADC0DE",
+    "2026",
+    "A21020ED077865D6",
+    "2A",
+    "FACADE",
+    "50A7",
+    "9E3779B97F4A7C15",
+    "B16B00B5",
+    "10",
+    "5EED",
+    "D15EA5E",
+    "CAFE",
 ];
 
 /// What a run reports: one line per failure or assumption failure, the

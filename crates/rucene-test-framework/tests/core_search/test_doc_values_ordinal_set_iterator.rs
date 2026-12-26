@@ -21,15 +21,23 @@ use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
+use rucene::codecs::lucene104::Lucene104Codec;
+use rucene::document::{Document, SortedDocValuesField};
 use rucene::error::{LuceneError, Result};
+use rucene::index::directory_reader;
+use rucene::index::index_writer::IndexWriter;
+use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::{
-    DocValuesIterator, ImpactsEnum, PostingsEnum, SeekStatus, SortedDocValues, SortedSetDocValues,
-    TermsEnum,
+    DocValuesIterator, ImpactsEnum, IndexReader, PostingsEnum, SeekStatus, SortedDocValues,
+    SortedSetDocValues, TermsEnum,
 };
+use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::{
-    DocIdSetIterator, DocValuesRangeIterator, Match, TwoPhaseIterator, NO_MORE_DOCS,
+    BooleanQueryBuilder, DocIdSetIterator, DocValuesRangeIterator, Match, Occur, Query,
+    TwoPhaseIterator, NO_MORE_DOCS, WINDOW_SIZE,
 };
 use rucene::util::{AttributeSource, BytesRef};
+use rucene_test_framework::util::LuceneTestCase;
 
 use crate::core_search::base_doc_values_skipper_tests::{
     approx, collect_matches, doc_values_skipper,
@@ -81,8 +89,8 @@ pub fn class_def() -> Arc<Class> {
                 test_sorted_doc_values_duplicate_ords_not_misclassified_as_contiguous,
             ),
             test(
-                "testSortedDocValuesDocIdRunEndAlwaysDocPlusOne",
-                test_sorted_doc_values_doc_id_run_end_always_doc_plus_one,
+                "testSortedDocValuesDocIdRunEnd",
+                test_sorted_doc_values_doc_id_run_end,
             ),
             test(
                 "testSortedSetDocValuesCorrectResultsSingleLevel",
@@ -124,15 +132,16 @@ pub fn class_def() -> Arc<Class> {
                 "testSortedSetApproximationExhausted",
                 test_sorted_set_approximation_exhausted,
             ),
-            test(
-                "testSortedSetDocIdRunEndAlwaysDocPlusOne",
-                test_sorted_set_doc_id_run_end_always_doc_plus_one,
-            ),
+            test("testSortedSetDocIdRunEnd", test_sorted_set_doc_id_run_end),
             test(
                 "testSortedSetContiguousOrdinalSetUsesRangeFastPath",
                 test_sorted_set_contiguous_ordinal_set_uses_range_fast_path,
             ),
             test("testSortedSetYesIfPresent", test_sorted_set_yes_if_present),
+            test(
+                "testOrdinalSetDocIDRunEndFalsePositive",
+                test_ordinal_set_doc_id_run_end_false_positive,
+            ),
         ],
     )
 }
@@ -275,19 +284,26 @@ fn fake_advance(target: i32) -> i32 {
 // SortedDocValues (single-valued ordinals with a set)
 // ==========================================================================
 
-/// Single ordinal per doc. Uses ordinal 14 (in the set) for the in-range
-/// region, and ordinal 15 (in the gap) for the mixed region's case 2.
+/// Single ordinal per doc. The in-range region alternates between a set
+/// member and a gap.
 fn single_ordinal(doc: i32) -> i32 {
     let d = doc % 1024;
     if d < 128 {
-        14
+        // 14 and 15 (GAP_ORD) are in range, but 15 is not in the matching ordinal set
+        if doc & 1 == 0 {
+            14
+        } else {
+            GAP_ORD as i32
+        }
     } else if d < 256 {
         (QUERY_MAX + 1) as i32
     } else if d < 512 {
         (QUERY_MIN - 1) as i32
     } else {
         match (d / 2) % 3 {
-            0 => (QUERY_MIN - 1) as i32,
+            // Include values in the ord set, values outside the range, and values in the
+            // range but not in the ord set.
+            0 => QUERY_MAX as i32,
             1 => (QUERY_MAX + 1) as i32,
             2 => GAP_ORD as i32,
             _ => {
@@ -333,8 +349,9 @@ impl DocIdSetIterator for FakeSortedDocValues {
 }
 
 impl DocValuesIterator for FakeSortedDocValues {
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        unsupported()
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.doc.store(target, Ordering::Relaxed);
+        Ok(doc_has_value(target))
     }
 }
 
@@ -526,40 +543,52 @@ fn test_sorted_doc_values_duplicate_ords_not_misclassified_as_contiguous() -> Re
     approx(&mut iter).advance(0)?;
     Assert::assert_false(iter.matches()?);
 
-    // The key signal: docIDRunEnd must collapse to doc+1 because the set is not contiguous and
-    // every doc still needs per-doc predicate confirmation.
-    assert_equals(&1, &iter.doc_id_run_end()?);
+    // No match: docIDRunEnd returns docID to signal an empty run.
+    assert_equals(&0, &iter.doc_id_run_end()?);
     Ok(())
 }
 
 // --- SortedDocValues: docIdRunEnd is conservative with ordinal sets ---
 
-fn test_sorted_doc_values_doc_id_run_end_always_doc_plus_one() -> Result<()> {
+fn test_sorted_doc_values_doc_id_run_end() -> Result<()> {
     let mut iter = create_sorted_doc_values_iterator(true)?;
 
-    // Even in a YES block, docIdRunEnd returns doc+1 because ordinal sets
-    // may have gaps that the block-level check cannot detect.
+    // YES block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(0)?;
     assert_equals(&Match::Yes, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&0, &iter.doc_id_run_end()?);
+
+    // YES block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1)?;
+    assert_equals(&Match::Yes, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1, &iter.doc_id_run_end()?);
 
-    approx(&mut iter).advance(64)?;
-    assert_equals(&65, &iter.doc_id_run_end()?);
-
-    // MAYBE block: same behavior as forOrdinalRange
+    // MAYBE block, no match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(512)?;
     assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
-    assert_equals(&513, &iter.doc_id_run_end()?);
+    Assert::assert_false(iter.matches()?);
+    assert_equals(&512, &iter.doc_id_run_end()?);
 
-    // YES block in second repetition (dense up to DENSE_END=1088): also doc+1
-    approx(&mut iter).advance(1024)?;
-    assert_equals(&Match::Yes, &approx(&mut iter).get_match());
-    assert_equals(&1025, &iter.doc_id_run_end()?);
+    // MAYBE block, match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(516)?;
+    assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&516, &iter.doc_id_run_end()?);
 
-    // YES_IF_PRESENT block: also doc+1
+    // YES_IF_PRESENT block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(1088)?;
     assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&1088, &iter.doc_id_run_end()?);
+
+    // YES_IF_PRESENT block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1089)?;
+    assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1089, &iter.doc_id_run_end()?);
+
     Ok(())
 }
 
@@ -576,7 +605,12 @@ fn test_sorted_doc_values_doc_id_run_end_always_doc_plus_one() -> Result<()> {
 fn ordinal_pair(doc: i32) -> [i64; 2] {
     let d = doc % 1024;
     if d < 128 {
-        [QUERY_MIN, QUERY_MAX]
+        // All values are in range, but GAP_ORD is not in the ord set
+        if doc & 1 == 0 {
+            [QUERY_MIN, QUERY_MAX]
+        } else {
+            [GAP_ORD, GAP_ORD]
+        }
     } else if d < 256 {
         [QUERY_MAX + 1, QUERY_MAX + 1]
     } else if d < 512 {
@@ -641,8 +675,9 @@ impl DocIdSetIterator for FakeSortedSetDocValues {
 }
 
 impl DocValuesIterator for FakeSortedSetDocValues {
-    fn advance_exact(&mut self, _target: i32) -> Result<bool> {
-        unsupported()
+    fn advance_exact(&mut self, target: i32) -> Result<bool> {
+        self.doc.store(target, Ordering::Relaxed);
+        Ok(doc_has_value(target))
     }
 }
 
@@ -786,26 +821,45 @@ fn test_sorted_set_approximation_exhausted() -> Result<()> {
 
 // --- SortedSetDocValues: docIdRunEnd ---
 
-fn test_sorted_set_doc_id_run_end_always_doc_plus_one() -> Result<()> {
+fn test_sorted_set_doc_id_run_end() -> Result<()> {
     let mut iter = create_sorted_set_doc_values_iterator(true)?;
 
+    // YES block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(0)?;
     assert_equals(&Match::Yes, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&0, &iter.doc_id_run_end()?);
+
+    // YES block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1)?;
+    assert_equals(&Match::Yes, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1, &iter.doc_id_run_end()?);
 
+    // MAYBE block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(512)?;
     assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
-    assert_equals(&513, &iter.doc_id_run_end()?);
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&512, &iter.doc_id_run_end()?);
 
-    // YES block in second repetition (dense up to DENSE_END=1088)
-    approx(&mut iter).advance(1024)?;
-    assert_equals(&Match::Yes, &approx(&mut iter).get_match());
-    assert_equals(&1025, &iter.doc_id_run_end()?);
+    // MAYBE block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(516)?;
+    assert_equals(&Match::Maybe, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
+    assert_equals(&516, &iter.doc_id_run_end()?);
 
-    // YES_IF_PRESENT block
+    // YES_IF_PRESENT block, match: docIDRunEnd returns docID to signal an empty run.
     approx(&mut iter).advance(1088)?;
     assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_true(iter.matches()?);
+    assert_equals(&1088, &iter.doc_id_run_end()?);
+
+    // YES_IF_PRESENT block, no match: docIDRunEnd returns docID to signal an empty run.
+    approx(&mut iter).advance(1089)?;
+    assert_equals(&Match::YesIfPresent, &approx(&mut iter).get_match());
+    Assert::assert_false(iter.matches()?);
     assert_equals(&1089, &iter.doc_id_run_end()?);
+
     Ok(())
 }
 
@@ -877,5 +931,69 @@ fn test_sorted_set_yes_if_present() -> Result<()> {
     approx(&mut iter).advance(1089)?;
     // Odd doc has no value → no match
     Assert::assert_false(iter.matches()?);
+    Ok(())
+}
+
+/// Regression test: `DocValuesBlockRangeIterator.docIDRunEnd()` previously
+/// returned `doc + 1` unconditionally, causing `DenseConjunctionBulkScorer`
+/// to collect false positives in the trailing single-doc window of a
+/// `WINDOW_SIZE + 1`-doc segment.
+fn test_ordinal_set_doc_id_run_end_false_positive() -> Result<()> {
+    let max_doc = WINDOW_SIZE + 1;
+    let dir = LuceneTestCase::new_directory();
+    let iwc = IndexWriterConfig::new();
+    iwc.set_codec(Arc::new(Lucene104Codec::new()))?;
+    let w = IndexWriter::new(dir.as_directory(), iwc)?;
+    for i in 0..max_doc {
+        let mut doc = Document::new();
+        // Last doc gets "bbb" (ord 1): inside the bounding range [0,2] but not in the set {0,2}.
+        let val: &[u8] = if i == max_doc - 1 {
+            b"bbb"
+        } else if i % 100 == 0 {
+            b"ccc"
+        } else {
+            b"aaa"
+        };
+        doc.add(SortedDocValuesField::indexed_field(
+            "field",
+            BytesRef::new(val.to_vec()),
+        ));
+        w.add_document(&doc)?;
+    }
+    w.force_merge(1)?;
+    w.close()?;
+    let reader = directory_reader::open(dir.as_directory())?;
+    // Non-contiguous ordinal set {aaa=0, ccc=2}: gap at bbb=1 forces
+    // DocValuesBlockRangeIterator.
+    let set_query = SortedDocValuesField::new_slow_set_query(
+        "field",
+        vec![
+            BytesRef::new(b"aaa".to_vec()),
+            BytesRef::new(b"ccc".to_vec()),
+        ],
+    )?;
+    // Range [aaa,ccc] matches all docs. A two-clause FILTER conjunction causes
+    // BooleanScorerSupplier to use DenseConjunctionBulkScorer.of(), which extracts the set
+    // query's DocValuesBlockRangeIterator as a TwoPhaseIterator: the production code path.
+    let range_query = SortedDocValuesField::new_slow_range_query(
+        "field",
+        Some(BytesRef::new(b"aaa".to_vec())),
+        Some(BytesRef::new(b"ccc".to_vec())),
+        true,
+        true,
+    );
+    let mut b = BooleanQueryBuilder::new();
+    b.add(set_query, Occur::FILTER)?;
+    b.add(range_query, Occur::FILTER)?;
+    let q: Arc<dyn Query> = Arc::new(b.build());
+
+    let mut searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+    // Disable cache: the test framework's LRUQueryCache may cache a clause as a plain
+    // DocIdSetIterator, bypassing the TwoPhaseIterator and preventing the bug from triggering.
+    searcher.set_query_cache(None);
+    assert_equals(&(max_doc - 1), &searcher.count(q)?);
+    drop(searcher);
+    reader.close()?;
+    dir.close()?;
     Ok(())
 }

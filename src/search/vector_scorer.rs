@@ -56,7 +56,7 @@ pub trait VectorScorer {
     ///
     /// Equivalent to `VectorScorer.bulk(DocIdSetIterator)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java gives this method a body on the
+    /// **Divergence from Lucene 10.6.1.** Java gives this method a body on the
     /// interface. A default body here would have to coerce `Box<Self>` into
     /// `Box<dyn VectorScorer>`, which Rust only allows for a sized `Self`, so
     /// the method is left abstract and the shared body lives in
@@ -75,7 +75,7 @@ pub trait VectorScorer {
     /// Returns this scorer's iterator as a [`DocIndexIterator`] when the vectors
     /// it scores are indexed, and `None` otherwise.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: callers that
+    /// **Divergence from Lucene 10.6.1.** Java has no such method: callers that
     /// need the vector ordinal behind a document — `SeededKnnVectorQuery` and
     /// `AbstractKnnVectorQuery.ReentrantKnnCollectorManager` — write
     /// `scorer.iterator() instanceof KnnVectorValues.DocIndexIterator`. Rust
@@ -154,12 +154,24 @@ impl SharedVectorScorer {
 ///
 /// Equivalent to the object `VectorScorer.iterator()` returns; every call
 /// forwards to the one scorer, so several views agree with each other exactly
-/// as Java's single instance does.
+/// as Java's single instance does. [`DocIdSetIterator::disi_as_any`] is the
+/// exception: a value cannot be lent out of the shared cell.
 pub struct SharedVectorScorerIterator {
     inner: Rc<RefCell<Box<dyn VectorScorer>>>,
 }
 
 impl DocIdSetIterator for SharedVectorScorerIterator {
+    fn java_to_string(&self) -> String {
+        self.inner.borrow_mut().iterator().java_to_string()
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.inner
+            .borrow_mut()
+            .iterator()
+            .wraps_two_phase_iterator()
+    }
+
     fn doc_id(&self) -> i32 {
         self.inner.borrow_mut().iterator().doc_id()
     }
@@ -174,6 +186,26 @@ impl DocIdSetIterator for SharedVectorScorerIterator {
 
     fn cost(&self) -> i64 {
         self.inner.borrow_mut().iterator().cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.inner
+            .borrow_mut()
+            .iterator()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner.borrow_mut().iterator().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.inner.borrow_mut().iterator().doc_id_run_end()
     }
 }
 
@@ -243,7 +275,11 @@ impl VectorScorerBulk for DefaultVectorScorerBulk {
 /// A shared handle on a [`DocIndexIterator`].
 ///
 /// The sparse bulk scorer reads `index()` off the very iterator a conjunction
-/// is advancing, which is the same alias [`SharedVectorScorer`] solves.
+/// is advancing, which is the same alias [`SharedVectorScorer`] solves. Every
+/// call Java makes on that object is forwarded, except
+/// [`DocIdSetIterator::disi_as_any`], which cannot lend a value out of the
+/// shared cell; it stands for `instanceof` tests on bit-set iterators, and no
+/// `DocIndexIterator` is one.
 #[derive(Clone)]
 struct SharedDocIndexIterator {
     inner: Rc<RefCell<Box<dyn DocIndexIterator>>>,
@@ -262,6 +298,10 @@ impl SharedDocIndexIterator {
 }
 
 impl DocIdSetIterator for SharedDocIndexIterator {
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.inner.borrow().wraps_two_phase_iterator()
+    }
+
     /// The shared iterator's `toString()`: every handle stands for the one Java
     /// object.
     fn java_to_string(&self) -> String {
@@ -282,6 +322,23 @@ impl DocIdSetIterator for SharedDocIndexIterator {
 
     fn cost(&self) -> i64 {
         self.inner.borrow().cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut crate::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.inner.borrow_mut().into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.inner.borrow_mut().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.inner.borrow_mut().doc_id_run_end()
     }
 }
 

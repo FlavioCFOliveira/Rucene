@@ -113,7 +113,7 @@ fn kb(
 ) -> Result<Box<KnnByteVectorField>> {
     Ok(Box::new(KnnByteVectorField::new(
         field.to_string(),
-        &b(vector),
+        b(vector),
         similarity,
     )?))
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Translates the `switch` of Lucene's `ASCIIFoldingFilter.foldToASCII` into Rust.
 
-Reads `ASCIIFoldingFilter.java` of Lucene 10.5.0 and rewrites the region of
+Reads `ASCIIFoldingFilter.java` of Lucene 10.6.1 and rewrites the region of
 `crates/rucene-analysis-common/src/analysis/miscellaneous/ascii_folding_filter.rs`
 between the `BEGIN GENERATED` and `END GENERATED` markers with an equivalent
 `match`, one arm per Java case group, keeping the Java comments, then formats the
@@ -10,7 +10,7 @@ file with `rustfmt`. Deterministic: the same Java source yields the same file.
 Usage:
     python3 tools/translate/ascii_folding_filter.py [LUCENE_SRC_ROOT]
 
-`LUCENE_SRC_ROOT` defaults to `/tmp/lucene1050`.
+`LUCENE_SRC_ROOT` defaults to `/tmp/lucene1061`.
 """
 
 import re
@@ -99,7 +99,7 @@ def render(groups, default, indent: str) -> str:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/lucene1050")
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/lucene1061")
     java = (root / JAVA_REL).read_text(encoding="utf-8")
     groups, default = parse_switch(java)
     rust = TARGET.read_text(encoding="utf-8")

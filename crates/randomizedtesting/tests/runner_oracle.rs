@@ -2,7 +2,7 @@
 //! `tests/fixtures/oracle/src/com/carrotsearch/randomizedtesting/RunnerOracle.java`,
 //! declared in Rust and run by the ported `RandomizedRunner` through the
 //! ported `JUnitCore`, must print the trace the Java suites print under
-//! randomizedtesting 2.8.1 (`tests/fixtures/runner_traces.tsv` and
+//! randomizedtesting 2.9.2 (`tests/fixtures/runner_traces.tsv` and
 //! `runner_traces_asserts.tsv`).
 //!
 //! Masked on both sides before comparing: thread ids (`id=N`, `#N`), thread
@@ -1411,6 +1411,45 @@ fn run_scenarios() -> String {
     );
     scenario(w, "params", &PARAMS, &[(s, "DEADBEEF")]);
     scenario(w, "params-formatted", &PARAMS_FORMATTED, &[(s, "DEADBEEF")]);
+    let b = "tests.useSquareBracketsForArgs";
+    scenario(w, "params-curly", &PARAMS, &[(s, "DEADBEEF"), (b, "false")]);
+    scenario(
+        w,
+        "params-formatted-curly",
+        &PARAMS_FORMATTED,
+        &[(s, "DEADBEEF"), (b, "false")],
+    );
+    scenario(
+        w,
+        "params-square",
+        &PARAMS_FORMATTED,
+        &[(s, "DEADBEEF"), (b, "true")],
+    );
+    let m = "tests.method";
+    scenario(
+        w,
+        "params-method",
+        &PARAMS,
+        &[(s, "DEADBEEF"), (m, "testTwo")],
+    );
+    scenario(
+        w,
+        "params-method-curly",
+        &PARAMS,
+        &[(s, "DEADBEEF"), (m, "testTwo"), (b, "false")],
+    );
+    scenario(
+        w,
+        "params-method-none",
+        &PARAMS,
+        &[(s, "DEADBEEF"), (m, "other")],
+    );
+    scenario(
+        w,
+        "repeat-append-seed-curly",
+        &SIMPLE,
+        &[(s, "DEADBEEF"), ("tests.appendseed", "true"), (b, "false")],
+    );
     scenario(w, "junit3-listeners", &JUNIT3_STYLE, &[(s, "DEADBEEF")]);
     scenario(w, "decorated", &DECORATED, &[(s, "DEADBEEF")]);
     scenario(

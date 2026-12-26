@@ -1,7 +1,7 @@
 //! The JDK behaviour that `com.carrotsearch.randomizedtesting` is written
 //! against.
 //!
-//! randomizedtesting 2.8.1 runs on the Java platform: its generators extend
+//! randomizedtesting 2.9.2 runs on the Java platform: its generators extend
 //! `java.util.Random`, its context is keyed by `java.lang.ThreadGroup`, and its
 //! helpers read `java.lang.System` properties and parse them with
 //! `Integer.parseInt` or `Double.parseDouble`. Rust has none of these, so each

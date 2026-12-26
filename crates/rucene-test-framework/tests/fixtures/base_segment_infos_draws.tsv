@@ -1,4 +1,8 @@
-# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.5.0, JDK 25): TestSegmentInfosSuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseFormatSuitesOracle, Lucene 10.6.1, JDK 25): TestSegmentInfosSuiteDraws, next random().nextLong() after each test and the class
+# property	os.arch	amd64
+# property	os.version	7.0.0-48-generic
+# property	java.vendor	Ubuntu
+# property	java.runtime.version	25.0.5.1+2-1-26.04.1-Ubuntu
 DEADBEEF	#class	next	-6732328021909988877
 DEADBEEF	#counts	run=17 fail=0 assume=0	-
 DEADBEEF	testAddsSelfToFiles	next	3911459745732666902
@@ -14,7 +18,7 @@ DEADBEEF	testHasBlocks	next	3997568256033749787
 DEADBEEF	testMergeStability	next	7097115897566610790
 DEADBEEF	testMultiClose	next	939768549329737948
 DEADBEEF	testRandom	next	4152261642518513809
-DEADBEEF	testRandomExceptions	next	-697186142386607911
+DEADBEEF	testRandomExceptions	next	6975566443355916005
 DEADBEEF	testSort	next	7396498067150194595
 DEADBEEF	testUniqueID	next	4932570485801101051
 DEADBEEF	testVersions	next	-4450910622485319040
@@ -33,7 +37,7 @@ DEADBEEF	testVersions	next	-4450910622485319040
 1	testMergeStability	next	-5159474936347104739
 1	testMultiClose	next	5023695660192295173
 1	testRandom	next	11093144948200004
-1	testRandomExceptions	next	3667557543962541175
+1	testRandomExceptions	next	-7680085066986516972
 1	testSort	next	-221872399276753606
 1	testUniqueID	next	7482208817050996300
 1	testVersions	next	3388516937688899727
@@ -52,7 +56,7 @@ C0FFEE	testHasBlocks	next	6690739575232705521
 C0FFEE	testMergeStability	next	8488212713076370617
 C0FFEE	testMultiClose	next	39453275133403513
 C0FFEE	testRandom	next	1208826827914947201
-C0FFEE	testRandomExceptions	next	-2118277062642448578
+C0FFEE	testRandomExceptions	next	2495324509616281668
 C0FFEE	testSort	next	3122173692238135266
 C0FFEE	testUniqueID	next	-4887353975452683513
 C0FFEE	testVersions	next	6614327497871047847

@@ -203,6 +203,7 @@ fn test_merge(inst: &mut TestSegmentMergerInstance) -> Result<()> {
         None,
     )?;
     merger.merge()?;
+    merger.cleanup_merge()?;
     let segment_info = merger.into_segment_info();
     let docs_merged = segment_info.max_doc()?;
     Assert::assert_true(docs_merged == 2);

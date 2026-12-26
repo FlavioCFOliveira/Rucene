@@ -2,7 +2,7 @@
 //!
 //! This is a scalar Rust port of `org.apache.lucene.codecs.lucene104.ForUtil`.
 //! It packs 256 integers per block using 1..32 bits per value, matching the
-//! on-disk layout of Lucene Core 10.5.0.
+//! on-disk layout of Lucene Core 10.6.1.
 
 use crate::error::{LuceneError, Result};
 use crate::store::DataOutput;

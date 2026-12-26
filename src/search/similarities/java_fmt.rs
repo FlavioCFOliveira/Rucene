@@ -6,75 +6,19 @@
 //! Lucene builds explanation descriptions by string concatenation, so the exact
 //! text depends on `Float.toString`, `Double.toString` and `Formatter`'s `%f`.
 //! Rust's own float rendering differs from all three, and the explanation tree
-//! is part of the contract this port has to reproduce, so the three renderings
-//! are implemented here rather than approximated:
+//! is part of the contract this port has to reproduce, so the renderings of
+//! [`crate::util::java_fmt`] are used:
 //!
 //! * Rust's `Display` prints `800` where Java prints `800.0`, and prints
-//!   `0.0000000001` where Java prints `1.0E-10`.
+//!   `0.0000000001` where Java prints `1.0E-10`; its shortest digits for
+//!   `Float.MIN_VALUE` are `1E-45`, where Java prints `1.4E-45`.
 //! * Rust's `{:.6}` rounds the exact binary expansion, ties to even, where
 //!   Java's `%f` rounds the `Double.toString` shortest digits half up.
 
 #![deny(unsafe_code)]
 
-/// Renders an `f32` the way `java.lang.Float.toString(float)` does.
-///
-/// Java uses the shortest decimal that round-trips — which is also what Rust's
-/// `Display` produces — but always keeps a fraction digit, and switches to
-/// "computerized scientific notation" when the magnitude leaves
-/// `[10^-3, 10^7)`.
-pub(crate) fn float_to_string(value: f32) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let magnitude = f64::from(value.abs());
-    if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) {
-        return with_fraction_digit(&format!("{value:E}"));
-    }
-    with_fraction_digit(&format!("{value}"))
-}
-
-/// Renders an `f64` the way `java.lang.Double.toString(double)` does.
-///
-/// The rules are the same as [`float_to_string`], applied to the shortest
-/// decimal that round-trips as a `double`.
-pub(crate) fn double_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let magnitude = value.abs();
-    if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) {
-        return with_fraction_digit(&format!("{value:E}"));
-    }
-    with_fraction_digit(&format!("{value}"))
-}
-
-/// Adds the fraction digit Java always prints and Rust omits: `800` becomes
-/// `800.0`, and the mantissa of `1E-10` becomes `1.0E-10`.
-fn with_fraction_digit(rendered: &str) -> String {
-    match rendered.find('E') {
-        Some(exponent) => {
-            let (mantissa, exponent) = rendered.split_at(exponent);
-            if mantissa.contains('.') {
-                rendered.to_string()
-            } else {
-                format!("{mantissa}.0{exponent}")
-            }
-        }
-        None => {
-            if rendered.contains('.') {
-                rendered.to_string()
-            } else {
-                format!("{rendered}.0")
-            }
-        }
-    }
-}
+/// `Float.toString(float)` and `Double.toString(double)`.
+pub(crate) use crate::util::java_fmt::{double_to_string, float_to_string};
 
 /// Renders `value` the way `String.format(Locale.ROOT, "%f", value)` does: six
 /// fraction digits, no grouping separators.

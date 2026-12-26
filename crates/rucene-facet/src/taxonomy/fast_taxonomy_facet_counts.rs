@@ -113,7 +113,10 @@ impl FastTaxonomyFacetCounts {
             };
             self.base.initialize_value_counters()?;
 
-            let mut bits_it = hits.bits.iterator()?;
+            let mut bits_it = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
             // `ConjunctionUtils.intersectIterators(Arrays.asList(hits.bits().iterator(), valuesIt))`;
             // the two-iterator conjunction is rebuilt for each step so that the
             // doc values stay readable between steps (it keeps no state).

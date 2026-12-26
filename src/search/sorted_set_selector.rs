@@ -6,7 +6,7 @@
 use crate::error::{LuceneError, Result};
 use crate::index::{DocValues, DocValuesIterator, SortedDocValues, SortedSetDocValues};
 use crate::search::doc_id_set_iterator::{DocIdSetIterator, NO_MORE_DOCS};
-use crate::util::{BytesRef, FixedBitSet};
+use crate::util::BytesRef;
 
 /// The type of selection to perform.
 ///
@@ -87,7 +87,7 @@ impl SortedSetSelector {
     /// When the field is single-valued in practice — `sorted_set` is a
     /// singleton view — the underlying single-valued doc values are returned
     /// directly, whatever the selector, as Java's `DocValues.unwrapSingleton`
-    /// shortcut does (`SortedSetSelector.java:70-75`).
+    /// shortcut does (`SortedSetSelector.java:69-74`).
     ///
     /// # Errors
     ///
@@ -196,9 +196,9 @@ impl DocIdSetIterator for SelectedValue {
         self.inner.cost()
     }
 
-    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
-        self.inner.into_bit_set(up_to, bit_set, offset)
-    }
+    // `into_bit_set` is deliberately not delegated: the default loop over
+    // `next_doc` keeps the position and the selected ordinal together
+    // (GITHUB#17107).
 
     fn doc_id_run_end(&mut self) -> Result<i32> {
         self.inner.doc_id_run_end()
@@ -259,7 +259,7 @@ mod tests {
     /// Regression for rmp #667: `SortedSetSelector.wrap` returns
     /// `DocValues.unwrapSingleton(sortedSet)` for a field that is
     /// single-valued in practice, whatever the selector
-    /// (`SortedSetSelector.java:70-75`), with the same ordinals; a
+    /// (`SortedSetSelector.java:69-74`), with the same ordinals; a
     /// multi-valued field gets the selector's view.
     #[test]
     fn wrap_returns_the_unwrapped_singleton() {

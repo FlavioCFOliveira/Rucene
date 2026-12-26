@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Comparative byTask benchmark: Lucene 10.5.0 (Java) vs Rucene on Reuters-21578.
+# Comparative byTask benchmark: Lucene 10.6.1 (Java) vs Rucene on Reuters-21578.
 #
 # Runs one byTask algorithm of conf/ (default micro-standard.alg, the default
 # of Lucene's `gradle run`) with both engines on the same dataset and prints
 # every report block side by side. See README.md.
 #
-# Usage: tools/bench-compare/run.sh [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|lucene|rucene|compare|all] [ALG]
+# Usage: tools/bench-compare/run.sh [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|prepare|lucene|rucene|compare|all] [ALG]
+#        tools/bench-compare/run.sh suite [ALG...]
+#        tools/bench-compare/run.sh table
 #   (default: all; ALG defaults to $ALG, then micro-standard.alg; the ".alg"
 #   suffix is optional)
 set -euo pipefail
@@ -13,8 +15,13 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOL="$REPO/tools/bench-compare"
 
+# The Lucene release Rucene is compared with: the jars, the tag of the clone
+# and the stamp of every input Lucene builds (see check_stamp).
+LUCENE_VERSION=10.6.1
+LUCENE_TAG="releases/lucene/$LUCENE_VERSION"
+
 BENCH_HOME="${BENCH_HOME:-/data/dev/github.com/FlavioCFOliveira/.rucene-perf/bench-compare}"
-LUCENE_SRC="${LUCENE_SRC:-/tmp/lucene1050}"
+LUCENE_SRC="${LUCENE_SRC:-/tmp/lucene1061}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/data/dev/github.com/FlavioCFOliveira/.rucene-dev-target}"
 TMPDIR="${TMPDIR_BENCH:-/data/dev/github.com/FlavioCFOliveira/.rucene-test-tmp/bench-compare}"
 RUCENE_CARGO="${RUCENE_CARGO:-$HOME/.local/bin/rucene-cargo}"
@@ -32,6 +39,9 @@ OUT_DIR="${OUT_DIR:-$RUNS/latest}" # run logs and the comparison table
 RUCENE_BUILD="${RUCENE_BUILD:-1}"  # 0: run the existing release binary
 
 DATASETS="${DATASETS:-$BENCH_HOME/datasets}"  # downloaded external datasets
+RUCENE_BIN="${RUCENE_BIN:-$CARGO_TARGET_DIR/release/benchmark}"
+SUITE_DIR="${SUITE_DIR:-$RUNS/suite-$LUCENE_VERSION}"  # one run directory per algorithm
+REFERENCE="$TOOL/reference-10.5.0.tsv"  # previous comparison; its algorithms are the suite
 INPUT_CAP="${INPUT_CAP:-3600}"     # kill cap of the one-off input builds (s)
 
 # Run-time property overrides, for the algorithms whose .alg names absolute
@@ -93,7 +103,7 @@ case "$ALG_NAME" in
   *) INPUT_INDEX=0 ;;
 esac
 
-# getReuters (gradle/datasets/external-datasets.gradle:137-166).
+# getReuters (lucene/benchmark/build.gradle:147-159, 200-206).
 REUTERS_URL="https://kdd.ics.uci.edu/databases/reuters21578/reuters21578.tar.gz"
 REUTERS_TGZ="$WORK/reuters21578.tar.gz"
 # SHA-256 of the archive as downloaded for rmp #673 (2026-11-24). Lucene's
@@ -103,25 +113,25 @@ REUTERS_OUT="$WORK/reuters-out"
 EXPECTED_DOCS=21578
 
 # The runtime class path of `:lucene:benchmark:run` (lucene/benchmark/build.gradle):
-# the module, its Lucene modules and third-party dependencies as the 10.5.0 POMs
+# the module, its Lucene modules and third-party dependencies as the 10.6.1 POMs
 # declare them (same jars as Module::Benchmark in tests/sprint17_oracle/mod.rs,
 # without the test framework).
 JARS=(
-  org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar
-  org/apache/lucene/lucene-benchmark/10.5.0/lucene-benchmark-10.5.0.jar
-  org/apache/lucene/lucene-analysis-common/10.5.0/lucene-analysis-common-10.5.0.jar
-  org/apache/lucene/lucene-facet/10.5.0/lucene-facet-10.5.0.jar
-  org/apache/lucene/lucene-highlighter/10.5.0/lucene-highlighter-10.5.0.jar
-  org/apache/lucene/lucene-memory/10.5.0/lucene-memory-10.5.0.jar
-  org/apache/lucene/lucene-queries/10.5.0/lucene-queries-10.5.0.jar
-  org/apache/lucene/lucene-queryparser/10.5.0/lucene-queryparser-10.5.0.jar
-  org/apache/lucene/lucene-spatial-extras/10.5.0/lucene-spatial-extras-10.5.0.jar
-  org/apache/lucene/lucene-spatial3d/10.5.0/lucene-spatial3d-10.5.0.jar
+  org/apache/lucene/lucene-core/$LUCENE_VERSION/lucene-core-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-benchmark/$LUCENE_VERSION/lucene-benchmark-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-analysis-common/$LUCENE_VERSION/lucene-analysis-common-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-facet/$LUCENE_VERSION/lucene-facet-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-highlighter/$LUCENE_VERSION/lucene-highlighter-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-memory/$LUCENE_VERSION/lucene-memory-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-queries/$LUCENE_VERSION/lucene-queries-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-queryparser/$LUCENE_VERSION/lucene-queryparser-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-spatial-extras/$LUCENE_VERSION/lucene-spatial-extras-$LUCENE_VERSION.jar
+  org/apache/lucene/lucene-spatial3d/$LUCENE_VERSION/lucene-spatial3d-$LUCENE_VERSION.jar
   org/locationtech/spatial4j/spatial4j/0.8/spatial4j-0.8.jar
   io/sgr/s2-geometry-library-java/1.0.0/s2-geometry-library-java-1.0.0.jar
   org/apache/commons/commons-compress/1.19/commons-compress-1.19.jar
   com/ibm/icu/icu4j/77.1/icu4j-77.1.jar
-  org/apache/lucene/lucene-analysis-icu/10.5.0/lucene-analysis-icu-10.5.0.jar
+  org/apache/lucene/lucene-analysis-icu/$LUCENE_VERSION/lucene-analysis-icu-$LUCENE_VERSION.jar
   net/sourceforge/nekohtml/nekohtml/1.9.17/nekohtml-1.9.17.jar
   xerces/xercesImpl/2.12.2/xercesImpl-2.12.2.jar
 )
@@ -147,11 +157,23 @@ capped() {
     -p MemorySwapMax=0 -- timeout "$KILL_CAP" "$@"
 }
 
+# What Lucene writes (inputs, run logs) carries the version that wrote it in
+# <path>.lucene-version, stamped only after the writer succeeded. Every reader
+# checks the stamp, so output of another Lucene, or of an interrupted build,
+# is refused and never reused silently.
+stamp() { echo "$LUCENE_VERSION" >"$1.lucene-version"; }
+check_stamp() { # <path> <command that builds it>
+  local v
+  v="$(cat "$1.lucene-version" 2>/dev/null || true)"
+  [[ "$v" == "$LUCENE_VERSION" ]] \
+    || die "$1 was not completed by Lucene $LUCENE_VERSION (stamp: ${v:-none}); remove it and run '$0 $2'"
+}
+
 check_lucene_src() {
-  [[ -d "$LUCENE_SRC/.git" ]] || die "Lucene 10.5.0 clone not found at $LUCENE_SRC (git clone --branch releases/lucene/10.5.0 --single-branch https://github.com/apache/lucene.git $LUCENE_SRC)"
+  [[ -d "$LUCENE_SRC/.git" ]] || die "Lucene $LUCENE_VERSION clone not found at $LUCENE_SRC (git clone --branch $LUCENE_TAG --single-branch https://github.com/apache/lucene.git $LUCENE_SRC)"
   local tag
   tag="$(git -C "$LUCENE_SRC" describe --tags --exact-match 2>/dev/null || true)"
-  [[ "$tag" == "releases/lucene/10.5.0" ]] || die "$LUCENE_SRC is not at tag releases/lucene/10.5.0 (found: ${tag:-none})"
+  [[ "$tag" == "$LUCENE_TAG" ]] || die "$LUCENE_SRC is not at tag $LUCENE_TAG (found: ${tag:-none})"
 }
 
 check_alg() {
@@ -200,7 +222,7 @@ cmd_fetch() {
 
 # Links the downloaded datasets where the .alg files read them, relative to
 # the cwd $BENCH_HOME (gradle's `run` uses lucene/benchmark as cwd and
-# external-datasets.gradle's dataDir "work"; the older algs still name the ant
+# build.gradle's dataDir "work"; the older algs still name the ant
 # layout temp/ and work/geonames, work/top100k-out). File symlinks are
 # followed by both engines (unlike a linked directory walked by collectFiles).
 link_dataset() { # <source in $DATASETS> <link relative to $BENCH_HOME>
@@ -236,7 +258,7 @@ cmd_enwiki_bz2() {
   mv "$xml.bz2.part" "$xml.bz2"
 }
 
-# work/reuters.lines.txt (indexLineFile.alg): built once by Lucene 10.5.0's
+# work/reuters.lines.txt (indexLineFile.alg): built once by Lucene's
 # WriteLineDoc from the 21578 Reuters documents, as createLineFile.alg
 # describes. ReutersContentSource never ends (it ignores
 # content.source.forever), so the count is bounded to one pass.
@@ -245,6 +267,7 @@ cmd_reuters_lines() {
   check_lucene_src
   [[ -d "$REUTERS_OUT" ]] || die "dataset missing: run '$0 fetch' first"
   [[ ! -e "$REUTERS_LINES" ]] || die "$REUTERS_LINES exists; remove it to rebuild"
+  rm -f "$REUTERS_LINES.lucene-version"
   mkdir -p "$TMPDIR" "$(run_dir)"
   local alg="$TMPDIR/reuters-lines.alg"
   cat >"$alg" <<ALG
@@ -256,16 +279,17 @@ content.source.forever=false
 ALG
   local out
   out="$(run_dir)/reuters-lines.out"
-  echo "Building $REUTERS_LINES with Lucene 10.5.0 -> $out"
+  echo "Building $REUTERS_LINES with Lucene $LUCENE_VERSION -> $out"
   timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
     org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
     || { tail -20 "$out" >&2; die "line file build failed (log: $out)"; }
   mv "$REUTERS_LINES.part" "$REUTERS_LINES"
+  stamp "$REUTERS_LINES"
   cp "$alg" "$(run_dir)/reuters-lines.alg"
 }
 
 # Input index of the INPUT_INDEX algorithms, at <work.dir>/index, built once
-# by Lucene 10.5.0 with the algorithm's own properties: highlighters-*: their
+# by Lucene with the algorithm's own properties: highlighters-*: their
 # own "Populate" block (4 parallel x 50000 docs from the .bz2 dump);
 # basicNRT: every document of its docs.file (its wiki.5M index is not
 # published; content.source.forever=false ends the pass).
@@ -274,6 +298,7 @@ cmd_input_index() {
   [[ "$INPUT_INDEX" == 1 ]] || die "$ALG_NAME reads no input index"
   check_dataset
   [[ ! -e "$ALG_WORK/index" ]] || die "$ALG_WORK/index exists; remove it to rebuild"
+  rm -f "$ALG_WORK/index.lucene-version"
   mkdir -p "$TMPDIR" "$(run_dir)"
   local alg="$(run_dir)/input-index.alg" last
   last="$(awk 'index($0, "=") > 1 {n = NR} END {print n + 0}' "$RUN_ALG")"
@@ -288,10 +313,11 @@ cmd_input_index() {
   } >"$alg"
   local out
   out="$(run_dir)/input-index.out"
-  echo "Building $ALG_WORK/index with Lucene 10.5.0 -> $out"
+  echo "Building $ALG_WORK/index with Lucene $LUCENE_VERSION -> $out"
   KILL_CAP="$INPUT_CAP" timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
     org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
     || { tail -20 "$out" >&2; die "input index build failed (log: $out)"; }
+  stamp "$ALG_WORK/index"
 }
 
 check_dataset() {
@@ -307,6 +333,7 @@ check_dataset() {
       *.bz2) die "missing $f: run '$0 enwiki-bz2' first" ;;
       *) die "missing dataset $BENCH_HOME/$f (expected under $DATASETS)" ;;
     esac
+    [[ "$f" != work/reuters.lines.txt ]] || check_stamp "$REUTERS_LINES" reuters-lines
   done
   # Algorithms with docs.dir=reuters21578 (resolved against work.dir, as
   # ReutersContentSource does) read the same extracted reuters-out. A symlink
@@ -318,6 +345,7 @@ check_dataset() {
     local dir="$ALG_WORK/reuters21578"
     [[ ! -L "$dir" ]] || die "$dir is a symlink; remove it (see check_dataset)"
     if [[ ! -d "$dir" ]]; then
+      mkdir -p "$ALG_WORK"
       rm -rf "$dir.part"
       cp -al "$REUTERS_OUT" "$dir.part"
       mv "$dir.part" "$dir"
@@ -332,6 +360,7 @@ check_dataset() {
 check_input_index() {
   if [[ "$INPUT_INDEX" == 1 ]]; then
     [[ -d "$ALG_WORK/index" ]] || die "input index $ALG_WORK/index missing: run '$0 input-index $ALG_NAME' first"
+    check_stamp "$ALG_WORK/index" "input-index $ALG_NAME"
   fi
 }
 
@@ -385,7 +414,7 @@ lucene_cp() {
 
 # Input index of addIndexes.alg (addindexes.input.dir=input/index, opened by
 # AddIndexesTask relative to the cwd). Lucene ships none: it is built once,
-# by Lucene 10.5.0, from the 21578 Reuters documents (StandardAnalyzer,
+# by Lucene, from the 21578 Reuters documents (StandardAnalyzer,
 # FSDirectory and the default codec, as addIndexes.alg configures its target),
 # and then read by both engines.
 ADDINDEXES_INPUT="$BENCH_HOME/input/index"
@@ -393,6 +422,7 @@ cmd_addindexes_input() {
   check_lucene_src
   [[ -d "$REUTERS_OUT" ]] || die "dataset missing: run '$0 fetch' first"
   [[ ! -e "$ADDINDEXES_INPUT" ]] || die "$ADDINDEXES_INPUT exists; remove it to rebuild"
+  rm -f "$ADDINDEXES_INPUT.lucene-version"
   mkdir -p "$TMPDIR" "$(run_dir)"
   local alg="$TMPDIR/addIndexes-input.alg"
   cat >"$alg" <<ALG
@@ -411,10 +441,11 @@ RepSumByName
 ALG
   local out
   out="$(run_dir)/addindexes-input.out"
-  echo "Building $ADDINDEXES_INPUT with Lucene 10.5.0 -> $out"
+  echo "Building $ADDINDEXES_INPUT with Lucene $LUCENE_VERSION -> $out"
   timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$(lucene_cp)" \
     org.apache.lucene.benchmark.byTask.Benchmark "$alg" \
     || { tail -20 "$out" >&2; die "input index build failed (log: $out)"; }
+  stamp "$ADDINDEXES_INPUT"
   cp "$alg" "$(run_dir)/addIndexes-input.alg"
 }
 
@@ -422,6 +453,7 @@ check_addindexes_input() {
   if [[ -n "$(alg_prop 'addindexes\.input\.dir' '')" ]]; then
     [[ -d "$BENCH_HOME/$(alg_prop 'addindexes\.input\.dir' '')" ]] \
       || die "addIndexes input index missing: run '$0 addindexes-input' first"
+    check_stamp "$BENCH_HOME/$(alg_prop 'addindexes\.input\.dir' '')" addindexes-input
   fi
 }
 
@@ -433,13 +465,15 @@ cmd_lucene() {
   cp="$(lucene_cp)"
   local out
   out="$(run_dir)/lucene.out"
+  rm -f "$out" "$out".*
   wipe_index
-  echo "Running Lucene 10.5.0 ($("$JAVA" -version 2>&1 | head -1)) on $ALG_NAME -> $out"
+  echo "Running Lucene $LUCENE_VERSION ($("$JAVA" -version 2>&1 | head -1)) on $ALG_NAME -> $out"
   local rc=0
   timed_run "$out" "$JAVA" -Xmx1g "${JAXP_LIMITS[@]}" -Djava.io.tmpdir="$TMPDIR" -cp "$cp" \
     org.apache.lucene.benchmark.byTask.Benchmark "$RUN_ALG" || rc=$?
   post_run "$out"
   [[ "$rc" == 0 ]] || { tail -20 "$out" >&2; die "Lucene run failed, status $rc (log: $out)"; }
+  stamp "$out"
 }
 
 cmd_rucene() {
@@ -451,25 +485,90 @@ cmd_rucene() {
     echo "Building rucene-benchmark (release) ..."
     (cd "$REPO" && "$RUCENE_CARGO" build --release -j 6 -p rucene-benchmark --bin benchmark)
   fi
-  local bin="$CARGO_TARGET_DIR/release/benchmark"
+  local bin="$RUCENE_BIN"
   [[ -x "$bin" ]] || die "missing $bin (run with RUCENE_BUILD=1)"
   local out
   out="$(run_dir)/rucene.out"
+  rm -f "$out" "$out".*
   wipe_index
   echo "Running Rucene ($bin) on $ALG_NAME -> $out"
   local rc=0
   timed_run "$out" "$bin" "$RUN_ALG" || rc=$?
   post_run "$out"
   [[ "$rc" == 0 ]] || { tail -20 "$out" >&2; die "Rucene run failed, status $rc (log: $out)"; }
+  touch "$out.ok"
 }
 
 cmd_compare() {
   local d="$OUT_DIR"
   [[ -f "$d/lucene.out" && -f "$d/rucene.out" ]] || die "run '$0 lucene' and '$0 rucene' first"
+  check_stamp "$d/lucene.out" "lucene $ALG_NAME"
   python3 -I "$TOOL/compare.py" "$d/lucene.out" "$d/rucene.out" | tee "$d/compare.txt"
 }
 
+# Builds the inputs of the algorithm that are missing and checks all of them.
+# An input of another Lucene version is refused, not deleted.
+cmd_prepare() {
+  check_alg
+  lucene_cp >/dev/null
+  [[ -d "$REUTERS_OUT" ]] || cmd_fetch
+  if [[ -n "$(alg_prop 'addindexes\.input\.dir' '')" && ! -e "$ADDINDEXES_INPUT" ]]; then
+    cmd_addindexes_input
+  fi
+  if [[ "$(alg_prop 'docs\.file' '')" == work/reuters.lines.txt && ! -e "$REUTERS_LINES" ]]; then
+    cmd_reuters_lines
+  fi
+  check_dataset
+  if [[ "$INPUT_INDEX" == 1 && ! -e "$ALG_WORK/index" ]]; then
+    cmd_input_index
+  fi
+  check_input_index
+}
+
+# The whole comparison: every algorithm of $REFERENCE (or those given), one
+# run per engine, each in $SUITE_DIR/<algorithm>. Every input is prepared
+# before the first measurement. The engines run from a private copy of the
+# binary, so that another build in $CARGO_TARGET_DIR cannot replace it midway.
+cmd_suite() {
+  local algs=("$@") a d failed=()
+  if [[ ${#algs[@]} -eq 0 ]]; then
+    mapfile -t algs < <(grep -v '^#' "$REFERENCE" | tail -n +2 | cut -f1)
+  fi
+  algs=("${algs[@]%.alg}")
+  for a in "${algs[@]}"; do
+    OUT_DIR="$SUITE_DIR/$a" "$0" prepare "$a" || die "inputs of $a are not ready"
+  done
+  echo "Building rucene-benchmark (release) ..."
+  (cd "$REPO" && "$RUCENE_CARGO" build --release -j 6 -p rucene-benchmark --bin benchmark)
+  local commit
+  commit="$(git -C "$REPO" describe --always --dirty --exclude='*')"
+  cp "$CARGO_TARGET_DIR/release/benchmark" "$SUITE_DIR/benchmark"
+  export RUCENE_BUILD=0 RUCENE_BIN="$SUITE_DIR/benchmark"
+  for a in "${algs[@]}"; do
+    d="$SUITE_DIR/$a"
+    mkdir -p "$d"
+    rm -f "$d"/lucene.out* "$d"/rucene.out* "$d/compare.txt" "$d/rucene.commit"
+    echo "$commit" >"$d/rucene.commit"
+    if OUT_DIR="$d" "$0" lucene "$a" && OUT_DIR="$d" "$0" rucene "$a"; then
+      # Non-zero when the reports differ in shape or the algorithm prints
+      # none; the table notes it.
+      OUT_DIR="$d" "$0" compare "$a" >/dev/null || true
+    else
+      failed+=("$a")
+    fi
+  done
+  cmd_table || true  # non-zero when an algorithm is not measured
+  [[ ${#failed[@]} -eq 0 ]] || die "failed: ${failed[*]}"
+}
+
+cmd_table() {
+  python3 -I "$TOOL/suite_table.py" "$LUCENE_VERSION" "$SUITE_DIR" "$REFERENCE" | tee "$SUITE_DIR/table.md"
+}
+
 case "${1:-all}" in
+  suite) shift; cmd_suite "$@" ;;
+  table) cmd_table ;;
+  prepare) cmd_prepare ;;
   fetch) cmd_fetch ;;
   addindexes-input) cmd_addindexes_input ;;
   enwiki-bz2) cmd_enwiki_bz2 ;;
@@ -485,5 +584,5 @@ case "${1:-all}" in
     cmd_rucene
     cmd_compare
     ;;
-  *) die "usage: $0 [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|layout|lucene|rucene|compare|all] [ALG]" ;;
+  *) die "usage: $0 [fetch|addindexes-input|enwiki-bz2|reuters-lines|input-index|layout|prepare|lucene|rucene|compare|all] [ALG] | suite [ALG...] | table" ;;
 esac

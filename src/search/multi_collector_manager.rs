@@ -16,7 +16,7 @@ use crate::search::weight::Weight;
 
 /// A [`Collector`] whose concrete type has been erased but can be recovered.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `MultiCollectorManager` holds
+/// **Divergence from Lucene 10.6.1.** Java's `MultiCollectorManager` holds
 /// `CollectorManager<Collector, ?>[]`, hands out plain `Collector`s and, in
 /// `reduce`, passes them straight back to the sub-managers — a cast that Rust
 /// cannot perform on a `Box<dyn Collector>`. This type therefore stores the

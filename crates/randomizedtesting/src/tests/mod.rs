@@ -16,6 +16,7 @@ mod context;
 mod generators;
 mod helpers;
 mod java_lang;
+mod jdk_oracle;
 mod random_draws;
 mod reflect_dispatch;
 mod runner_parts;

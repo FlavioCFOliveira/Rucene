@@ -13,10 +13,10 @@
 //!
 //! # Why this module carries no code
 //!
-//! In Lucene Core 10.5.0 `MultiLeafReader` is a `public class` with nothing but
+//! In Lucene Core 10.6.1 `MultiLeafReader` is a `public class` with nothing but
 //! a private constructor — verified against
 //! `lucene/core/src/java/org/apache/lucene/index/MultiLeafReader.java` at tag
-//! `releases/lucene/10.5.0`, which is 32 lines of which only the class
+//! `releases/lucene/10.6.1`, which is 32 lines of which only the class
 //! declaration and `private MultiLeafReader() {}` are code. Nothing in Lucene
 //! Core references it. The class survives as the documentation anchor for the
 //! flattening helpers, which live on the types that produce them.

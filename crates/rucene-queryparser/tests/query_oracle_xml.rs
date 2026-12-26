@@ -16,7 +16,7 @@
  */
 
 //! The parser parity of the XML query parser (rmp #475, #493): Lucene
-//! 10.5.0's and Rucene's `CoreParser`, `CorePlusQueriesParser` and
+//! 10.6.1's and Rucene's `CoreParser`, `CorePlusQueriesParser` and
 //! `CorePlusExtensionsParser` parse
 //!
 //! * every test XML of Lucene's `queryparser.xml` tests, read from the same
@@ -61,7 +61,7 @@ fn parse_call(method: &str, parser: &str, stream: &str) -> String {
     }
 }
 
-/// The resources and the SHA-1 of each in Lucene 10.5.0's
+/// The resources and the SHA-1 of each in Lucene 10.6.1's
 /// `lucene/queryparser/src/test/org/apache/lucene/queryparser/xml/`.
 const RESOURCES: [(&str, &str); 25] = [
     (
@@ -263,7 +263,7 @@ fn assert_parity(oracle: &ParseOracle, what: &str) {
         std::fs::write(format!("{dir}/{name}.rust"), &rust).expect("write the Rust dump");
     }
     if let Err(diff) = compare(&java, &rust) {
-        panic!("{what}: XML parser parity with Lucene 10.5.0 fails:\n{diff}");
+        panic!("{what}: XML parser parity with Lucene 10.6.1 fails:\n{diff}");
     }
 }
 

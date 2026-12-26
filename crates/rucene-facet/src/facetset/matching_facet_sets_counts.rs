@@ -68,7 +68,18 @@ impl PriorityQueueComparator<Entry> for EntryLessThan {
 /// shared between the conjunction and the counting loop.
 struct SharedBinary(Rc<RefCell<Box<dyn BinaryDocValues>>>);
 
+/// Every call reaches the shared values, as it does on Java's one object.
+/// [`DocIdSetIterator::disi_as_any`] is the exception: a value cannot be lent
+/// out of the shared cell.
 impl DocIdSetIterator for SharedBinary {
+    fn java_to_string(&self) -> String {
+        self.0.borrow().java_to_string()
+    }
+
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.0.borrow().wraps_two_phase_iterator()
+    }
+
     fn doc_id(&self) -> i32 {
         self.0.borrow().doc_id()
     }
@@ -83,6 +94,23 @@ impl DocIdSetIterator for SharedBinary {
 
     fn cost(&self) -> i64 {
         self.0.borrow().cost()
+    }
+
+    fn into_bit_set(
+        &mut self,
+        up_to: i32,
+        bit_set: &mut rucene::util::FixedBitSet,
+        offset: i32,
+    ) -> Result<()> {
+        self.0.borrow_mut().into_bit_set(up_to, bit_set, offset)
+    }
+
+    fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+        self.0.borrow_mut().into_array(up_to, docs)
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.0.borrow_mut().doc_id_run_end()
     }
 }
 
@@ -318,5 +346,99 @@ impl Facets for MatchingFacetSetsCounts {
             .get_top_children(top_n, &self.field, &[])?
             .into_iter()
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rucene::index::DocValuesIterator;
+    use rucene::util::{BytesRef, FixedBitSet};
+
+    use super::*;
+
+    /// Doc values whose bulk methods note their call and answer what no
+    /// default implementation answers.
+    struct Recording {
+        calls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl DocIdSetIterator for Recording {
+        fn java_to_string(&self) -> String {
+            "Recording".to_string()
+        }
+
+        fn doc_id(&self) -> i32 {
+            5
+        }
+
+        fn next_doc(&mut self) -> Result<i32> {
+            Ok(NO_MORE_DOCS)
+        }
+
+        fn advance(&mut self, _target: i32) -> Result<i32> {
+            Ok(NO_MORE_DOCS)
+        }
+
+        fn cost(&self) -> i64 {
+            9
+        }
+
+        fn into_bit_set(&mut self, up_to: i32, bits: &mut FixedBitSet, offset: i32) -> Result<()> {
+            let call = format!("into_bit_set({up_to}, {offset})");
+            self.calls.borrow_mut().push(call);
+            bits.set(3);
+            Ok(())
+        }
+
+        fn into_array(&mut self, up_to: i32, docs: &mut [i32]) -> Result<usize> {
+            let call = format!("into_array({up_to}, {})", docs.len());
+            self.calls.borrow_mut().push(call);
+            docs[0] = 41;
+            Ok(1)
+        }
+
+        fn doc_id_run_end(&mut self) -> Result<i32> {
+            self.calls.borrow_mut().push("doc_id_run_end()".to_string());
+            Ok(77)
+        }
+    }
+
+    impl DocValuesIterator for Recording {
+        fn advance_exact(&mut self, _target: i32) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    impl BinaryDocValues for Recording {
+        fn binary_value(&self) -> Result<BytesRef> {
+            Ok(BytesRef::new(Vec::new()))
+        }
+    }
+
+    /// Java passes the doc values themselves to `createIterator`, so their
+    /// bulk methods and their `toString` are the ones a conjunction reaches.
+    #[test]
+    fn shared_binary_forwards_the_bulk_methods() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut shared = SharedBinary(Rc::new(RefCell::new(Box::new(Recording {
+            calls: Rc::clone(&calls),
+        }))));
+        assert_eq!(shared.java_to_string(), "Recording");
+        assert_eq!((shared.doc_id(), shared.cost()), (5, 9));
+        let mut bits = FixedBitSet::new(8);
+        shared.into_bit_set(20, &mut bits, 4).unwrap();
+        assert!(bits.get(3));
+        let mut docs = [0; 6];
+        assert_eq!(shared.into_array(30, &mut docs).unwrap(), 1);
+        assert_eq!(docs[0], 41);
+        assert_eq!(shared.doc_id_run_end().unwrap(), 77);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                "into_bit_set(20, 4)",
+                "into_array(30, 6)",
+                "doc_id_run_end()"
+            ]
+        );
     }
 }

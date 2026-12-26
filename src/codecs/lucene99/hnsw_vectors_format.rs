@@ -19,7 +19,8 @@ use crate::codecs::codec_util::{
 };
 use crate::codecs::hnsw::flat_vectors::{
     DocsWithFieldSet, FlatFieldVectorWriter, FlatFieldVectorsWriter, FlatVectorScorerUtil,
-    FlatVectorsFormat, FlatVectorsReader, FlatVectorsWriter, SharedFlatFieldVectorsWriter,
+    FlatVectorsFormat, FlatVectorsReader, FlatVectorsWriter, MergeScorerData,
+    SharedFlatFieldVectorsWriter,
 };
 use crate::codecs::hnsw::graph_provider::HnswGraphProvider;
 use crate::codecs::knn_vectors::{
@@ -32,7 +33,7 @@ use crate::codecs::state::{OwnedSegmentWriteState, SegmentReadState, SegmentWrit
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
 use crate::index::vector_values::{
-    ByteVectorValues, DocIndexIterator, FloatVectorValues, KnnVectorValues,
+    from_byte_list, from_float_list, ByteVectorValues, FloatVectorValues, KnnVectorValues,
 };
 use crate::index::{segment_file_name, FieldInfos, VectorEncoding, VectorSimilarityFunction};
 use crate::internal::hppc::IntObjectHashMap;
@@ -40,6 +41,7 @@ use crate::search::knn::KnnCollector;
 use crate::search::{AcceptDocs, DocIdSetIterator, TaskExecutor, NO_MORE_DOCS};
 use crate::store::SharedIndexInput;
 use crate::store::{DataInput, IndexInput, IndexOutput};
+use crate::util::hnsw::builder::AbortCheck;
 use crate::util::hnsw::{
     ArrayNodesIterator, CloseableRandomVectorScorerSupplier, ConcurrentHnswMerger,
     DenseNodesIterator, EmptyHnswGraph, HnswBuilder, HnswGraph, HnswGraphBuilder, HnswGraphMerger,
@@ -130,7 +132,7 @@ pub struct Lucene99HnswVectorsFormat {
     ///
     /// Equivalent to `Lucene99HnswVectorsFormat.mergeExec`, the
     /// `TaskExecutor` the constructor wraps around the `ExecutorService` it is
-    /// given (`Lucene99HnswVectorsFormat.java:291-295`).
+    /// given (`Lucene99HnswVectorsFormat.java:294-298`).
     merge_exec: Option<Arc<TaskExecutor>>,
     tiny_segments_threshold: i32,
     write_version: i32,
@@ -164,7 +166,7 @@ impl Lucene99HnswVectorsFormat {
     /// Constructs a format using the given graph construction parameters.
     ///
     /// Equivalent to `Lucene99HnswVectorsFormat(int maxConn, int beamWidth, int
-    /// tinySegmentsThreshold)` (`Lucene99HnswVectorsFormat.java:194-205`):
+    /// tinySegmentsThreshold)` (`Lucene99HnswVectorsFormat.java:197-208`):
     /// `this(maxConn, beamWidth, DEFAULT_NUM_MERGE_WORKER, null,
     /// tinySegmentsThreshold, VERSION_CURRENT)`.
     ///
@@ -191,7 +193,7 @@ impl Lucene99HnswVectorsFormat {
     /// scheduler's intra-merge executor.
     ///
     /// Equivalent to `Lucene99HnswVectorsFormat(int, int, int, ExecutorService)`
-    /// (`Lucene99HnswVectorsFormat.java:218-221`); an `ExecutorService` is an
+    /// (`Lucene99HnswVectorsFormat.java:221-224`); an `ExecutorService` is an
     /// [`Executor`](crate::search::Executor) here.
     ///
     /// # Panics
@@ -217,7 +219,7 @@ impl Lucene99HnswVectorsFormat {
     /// threshold.
     ///
     /// Equivalent to `Lucene99HnswVectorsFormat(int, int, int, ExecutorService, int)`
-    /// (`Lucene99HnswVectorsFormat.java:237-244`).
+    /// (`Lucene99HnswVectorsFormat.java:240-247`).
     ///
     /// # Panics
     ///
@@ -243,7 +245,7 @@ impl Lucene99HnswVectorsFormat {
     ///
     /// Equivalent to the package-private
     /// `Lucene99HnswVectorsFormat(int, int, int, ExecutorService, int, int)`
-    /// (`Lucene99HnswVectorsFormat.java:261-296`).
+    /// (`Lucene99HnswVectorsFormat.java:264-299`).
     ///
     /// # Panics
     ///
@@ -284,7 +286,7 @@ impl Lucene99HnswVectorsFormat {
     }
 
     /// `Lucene99HnswVectorsFormat.flatVectorsFormat`
-    /// (`Lucene99HnswVectorsFormat.java:152-153`).
+    /// (`Lucene99HnswVectorsFormat.java:155-156`).
     fn flat_format(&self) -> Lucene99FlatVectorsFormat {
         Lucene99FlatVectorsFormat::with_shared_scorer(
             FlatVectorScorerUtil::get_lucene99_flat_vectors_scorer(),
@@ -303,6 +305,11 @@ impl KnnVectorsFormat for Lucene99HnswVectorsFormat {
         NAME
     }
 
+    /// `toString()`: the format's [`Display`](std::fmt::Display).
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
+
     fn fields_writer(&self, state: &OwnedSegmentWriteState) -> Result<Box<dyn KnnVectorsWriter>> {
         ensure_registered();
         Ok(Box::new(Lucene99HnswVectorsWriter::new(
@@ -318,7 +325,12 @@ impl KnnVectorsFormat for Lucene99HnswVectorsFormat {
 
     fn fields_reader<'a>(&self, state: &SegmentReadState<'a>) -> Result<Box<dyn KnnVectorsReader>> {
         ensure_registered();
-        let flat_reader = self.flat_format().fields_reader_flat(state)?;
+        let context = state
+            .context
+            .with_hints(&crate::store::random_knn_vector_data_hints());
+        let flat_reader = self
+            .flat_format()
+            .fields_reader_flat(&state.with_context(context.as_ref()))?;
         Ok(Box::new(Lucene99HnswVectorsReader::new(
             state,
             flat_reader,
@@ -344,7 +356,7 @@ enum GraphMergerChoice {
 }
 
 /// The selection of `Lucene99HnswVectorsWriter.createGraphMerger`
-/// (`Lucene99HnswVectorsWriter.java:628-647`): a `ConcurrentHnswMerger` when
+/// (`Lucene99HnswVectorsWriter.java:670-691`): a `ConcurrentHnswMerger` when
 /// the writer has its own `mergeExec`, or when the merge has an intra-merge
 /// executor and more than one worker was asked for; otherwise an
 /// `IncrementalHnswGraphMerger`.
@@ -367,10 +379,10 @@ fn choose_graph_merger(
 ///
 /// Equivalent to `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsWriter`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `mergeOneField` returns an
+/// **Divergence from Lucene 10.6.1.** Java's `mergeOneField` returns an
 /// `IORunnable` closure that captures the writer itself, and
 /// `KnnVectorsWriter.merge` runs it only after every field has been through
-/// its first phase (`Lucene99HnswVectorsWriter.java:423-461`). A Rust closure
+/// its first phase (`Lucene99HnswVectorsWriter.java:437-501`). A Rust closure
 /// cannot hold the writer while the merge still calls it, so the writer's state
 /// lives behind an `Arc<Mutex<_>>` that the writer and its deferred merge work
 /// share; every method locks it for its own duration. The work done, and its
@@ -386,7 +398,7 @@ struct HnswWriterState {
     ///
     /// Equivalent to Lucene's `final SegmentWriteState segmentWriteState`,
     /// held so that the deferred merge work can reopen the flat vectors it
-    /// wrote (`Lucene99HnswVectorsWriter.java:499-511`).
+    /// wrote (`Lucene99HnswVectorsWriter.java:540-553`).
     segment_write_state: OwnedSegmentWriteState,
     meta: Option<Box<dyn IndexOutput>>,
     vector_index: Option<Box<dyn IndexOutput>>,
@@ -417,6 +429,11 @@ struct HnswWriterState {
     /// `List<FieldWriter<?>>` the writer keeps for `flush` and
     /// `ramBytesUsed`.
     fields: Vec<Arc<Mutex<dyn HnswFieldWriterOps>>>,
+    /// The scorer data the flat writer prepared for the merged fields, in merge
+    /// order, until [`close`](Self::close) releases what no graph build took.
+    ///
+    /// Equivalent to `Lucene99HnswVectorsWriter.preparedMergeScorers`.
+    prepared_merge_scorers: Vec<Box<dyn MergeScorerData>>,
     finished: bool,
 }
 
@@ -436,22 +453,22 @@ impl fmt::Debug for Lucene99HnswVectorsWriter {
 }
 
 /// `RamUsageEstimator.shallowSizeOfInstance(Lucene99HnswVectorsWriter.class)`
-/// (`Lucene99HnswVectorsWriter.java:77-78`) on a 64-bit JVM with compressed
-/// oops: a 12-byte header, eight references (`segmentWriteState`, `meta`,
+/// (`Lucene99HnswVectorsWriter.java:82-83`) on a 64-bit JVM with compressed
+/// oops: a 12-byte header, nine references (`segmentWriteState`, `meta`,
 /// `vectorIndex`, `flatVectorWriter`, `flatVectorsFormat`,
-/// `flatVectorsReader`, `mergeExec`, `fields`), five `int`s (`M`,
-/// `beamWidth`, `numMergeWorkers`, `tinySegmentsThreshold`, `version`) and two
-/// `boolean`s (`flatWriterClosed`, `finished`), aligned to 8: 72 bytes, as
-/// measured on the JDK 25 oracle.
+/// `flatVectorsReader`, `mergeExec`, `fields`, `preparedMergeScorers`), five
+/// `int`s (`M`, `beamWidth`, `numMergeWorkers`, `tinySegmentsThreshold`,
+/// `version`) and two `boolean`s (`flatWriterClosed`, `finished`), aligned to
+/// 8: 72 bytes.
 const HNSW_VECTORS_WRITER_SHALLOW_SIZE: i64 = crate::util::RamUsageEstimator::align_object_size(
     crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-        + 8 * crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 9 * crate::util::RamUsageEstimator::NUM_BYTES_OBJECT_REF
         + 5 * 4
         + 2,
 );
 
 /// `RamUsageEstimator.shallowSizeOfInstance(FieldWriter.class)`
-/// (`Lucene99HnswVectorsWriter.java:677-678`): a 12-byte header, five
+/// (`Lucene99HnswVectorsWriter.java:728-729`): a 12-byte header, five
 /// references (`fieldInfo`, `hnswGraphBuilder`, `flatFieldVectorsWriter`,
 /// `infoStream`, `scorerSupplier`) and five `int`s (`lastDocID`, `node`,
 /// `graphThreshold`, `M`, `beamWidth`), aligned to 8: 56 bytes, as measured on
@@ -466,7 +483,7 @@ const HNSW_FIELD_WRITER_SHALLOW_SIZE: i64 = crate::util::RamUsageEstimator::alig
 /// flat field writer and inserts it into the field's graph as it arrives.
 ///
 /// Equivalent to `Lucene99HnswVectorsWriter.FieldWriter<T>`
-/// (`Lucene99HnswVectorsWriter.java:675-814`). The graph builder is created
+/// (`Lucene99HnswVectorsWriter.java:726-869`). The graph builder is created
 /// lazily once the field holds enough vectors to be worth a graph
 /// (`tinySegmentsThreshold`), replaying the vectors buffered so far, and from
 /// then on each `addValue` adds its node; so the graph grows, and is counted
@@ -489,7 +506,7 @@ struct HnswFieldWriter<T> {
 
 impl<T> HnswFieldWriter<T> {
     /// Equivalent to the `FieldWriter` constructor
-    /// (`Lucene99HnswVectorsWriter.java:725-754`), which receives the scorer
+    /// (`Lucene99HnswVectorsWriter.java:776-805`), which receives the scorer
     /// supplier built over `flatFieldVectorsWriter.asKnnVectorValues(...)` and
     /// creates the graph builder at once when the tiny-segment optimisation is
     /// disabled.
@@ -523,7 +540,7 @@ impl<T> HnswFieldWriter<T> {
     }
 
     /// Equivalent to `FieldWriter.initializeGraphBuilder()`
-    /// (`Lucene99HnswVectorsWriter.java:756-763`): a builder over a graph of
+    /// (`Lucene99HnswVectorsWriter.java:807-814`): a builder over a graph of
     /// unknown size, seeded with `HnswGraphBuilder.randSeed`.
     fn initialize_graph_builder(&mut self) -> Result<()> {
         if self.hnsw_graph_builder.is_some() {
@@ -551,9 +568,9 @@ impl<T> HnswFieldWriter<T> {
 
 impl<T: Clone> HnswFieldWriter<T> {
     /// Equivalent to `FieldWriter.replayBufferedVectors()`
-    /// (`Lucene99HnswVectorsWriter.java:765-769`).
+    /// (`Lucene99HnswVectorsWriter.java:811-815`).
     fn replay_buffered_vectors(&mut self) -> Result<()> {
-        let count = self.flat().vector_count();
+        let count = self.flat().vectors().size();
         if let Some(builder) = self.hnsw_graph_builder.as_mut() {
             for i in 0..count {
                 builder.add_graph_node(i as i32)?;
@@ -565,7 +582,7 @@ impl<T: Clone> HnswFieldWriter<T> {
 
 impl<T: Clone + Send + 'static> HnswFieldWriter<T> {
     /// Equivalent to `FieldWriter.addValue(int, T)`
-    /// (`Lucene99HnswVectorsWriter.java:771-790`).
+    /// (`Lucene99HnswVectorsWriter.java:822-841`).
     fn add_value(&mut self, doc_id: i32, vector_value: T) -> Result<()> {
         if doc_id == self.last_doc_id {
             return Err(LuceneError::illegal_argument(format!(
@@ -591,11 +608,19 @@ impl<T: Clone + Send + 'static> HnswFieldWriter<T> {
         Ok(())
     }
 
-    /// Equivalent to `FieldWriter.ramBytesUsed()`
-    /// (`Lucene99HnswVectorsWriter.java:806-813`): the shallow size, the flat
-    /// field writer and, once it exists, the graph being built.
+    /// Equivalent to `FieldWriter.ramBytesUsed()`: what this writer holds
+    /// itself plus the flat field writer.
     fn ram_bytes_used(&self) -> i64 {
-        let mut total = HNSW_FIELD_WRITER_SHALLOW_SIZE + self.flat().ram_bytes_used();
+        self.own_ram_bytes_used() + self.flat().ram_bytes_used()
+    }
+
+    /// What this writer holds itself, without the flat field writer, which the
+    /// flat writer accounts for: the shallow size and, once it exists, the
+    /// graph being built.
+    ///
+    /// Equivalent to `FieldWriter.ownRamBytesUsed()`.
+    fn own_ram_bytes_used(&self) -> i64 {
+        let mut total = HNSW_FIELD_WRITER_SHALLOW_SIZE;
         if let Some(builder) = self.hnsw_graph_builder.as_ref() {
             total += crate::util::Accountable::ram_bytes_used(builder.get_graph());
         }
@@ -608,15 +633,14 @@ impl<T: Clone + Send + 'static> HnswFieldWriter<T> {
 trait HnswFieldWriterOps: Send {
     /// `FieldWriter.fieldInfo`.
     fn field_info(&self) -> &FieldInfo;
-    /// `FieldWriter.getDocsWithFieldSet()`, copied out of the flat writer's
-    /// lock.
-    fn docs_with_field_set(&self) -> DocsWithFieldSet;
-    /// `FieldWriter.getGraph()` (`Lucene99HnswVectorsWriter.java:796-804`):
+    /// `FieldWriter.getDocsWithFieldSet()`.
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet>;
+    /// `FieldWriter.getGraph()` (`Lucene99HnswVectorsWriter.java:847-855`):
     /// the completed graph, or `None` when no graph was built or no vector
     /// was added.
     fn get_graph(&mut self) -> Result<Option<&OnHeapHnswGraph>>;
-    /// `FieldWriter.ramBytesUsed()`.
-    fn field_ram_bytes_used(&self) -> i64;
+    /// `FieldWriter.ownRamBytesUsed()`.
+    fn field_own_ram_bytes_used(&self) -> i64;
 }
 
 impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
@@ -624,8 +648,8 @@ impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
         &self.field_info
     }
 
-    fn docs_with_field_set(&self) -> DocsWithFieldSet {
-        self.flat().docs_with_field_set().into_owned()
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        self.flat().docs_with_field_set()
     }
 
     fn get_graph(&mut self) -> Result<Option<&OnHeapHnswGraph>> {
@@ -638,8 +662,8 @@ impl<T: Clone + Send + 'static> HnswFieldWriterOps for HnswFieldWriter<T> {
         }
     }
 
-    fn field_ram_bytes_used(&self) -> i64 {
-        HnswFieldWriter::ram_bytes_used(self)
+    fn field_own_ram_bytes_used(&self) -> i64 {
+        self.own_ram_bytes_used()
     }
 }
 
@@ -669,124 +693,6 @@ impl<T: Clone + Send + 'static> KnnFieldVectorsWriter<T> for HnswFieldWriterHand
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ram_bytes_used()
     }
-}
-
-/// Java's `FloatVectorValues.fromFloats(flatFieldVectorsWriter.getVectors(),
-/// dim)` as `FlatFieldVectorsWriter.asKnnVectorValues` builds it for the HNSW
-/// field writer (`FlatFieldVectorsWriter.java:52-56`): a view over the very
-/// list the flat field writer appends to, so the graph builder scores vectors
-/// added after the view was made.
-#[derive(Clone)]
-struct LiveFloatVectorValues {
-    writer: SharedFlatFieldVectorsWriter<Vec<f32>>,
-    dimension: i32,
-}
-
-impl KnnVectorValues for LiveFloatVectorValues {
-    fn dimension(&self) -> i32 {
-        self.dimension
-    }
-
-    fn size(&self) -> i32 {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .vector_count() as i32
-    }
-
-    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-
-    fn encoding(&self) -> VectorEncoding {
-        VectorEncoding::FLOAT32
-    }
-
-    fn iterator(&self) -> Result<Box<dyn DocIndexIterator>> {
-        Ok(Box::new(
-            crate::index::vector_values::DenseDocIndexIterator::new(self.size()),
-        ))
-    }
-}
-
-impl FloatVectorValues for LiveFloatVectorValues {
-    /// `vectors.get(ord)`, which raises `IndexOutOfBoundsException` outside
-    /// the list.
-    fn vector_value(&self, ord: i32) -> Result<Vec<f32>> {
-        let writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        usize::try_from(ord)
-            .ok()
-            .and_then(|ord| writer.vector_at(ord))
-            .ok_or_else(|| list_index_out_of_bounds(ord, writer.vector_count()))
-    }
-
-    /// Java's `fromFloats` returns `this` from `copy()`; the clone shares the
-    /// same live list.
-    fn copy_float(&self) -> Result<Box<dyn FloatVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-}
-
-/// [`LiveFloatVectorValues`] for byte vectors: `ByteVectorValues.fromBytes`.
-#[derive(Clone)]
-struct LiveByteVectorValues {
-    writer: SharedFlatFieldVectorsWriter<Vec<u8>>,
-    dimension: i32,
-}
-
-impl KnnVectorValues for LiveByteVectorValues {
-    fn dimension(&self) -> i32 {
-        self.dimension
-    }
-
-    fn size(&self) -> i32 {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .vector_count() as i32
-    }
-
-    fn copy(&self) -> Result<Box<dyn KnnVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-
-    fn encoding(&self) -> VectorEncoding {
-        VectorEncoding::BYTE
-    }
-
-    fn iterator(&self) -> Result<Box<dyn DocIndexIterator>> {
-        Ok(Box::new(
-            crate::index::vector_values::DenseDocIndexIterator::new(self.size()),
-        ))
-    }
-}
-
-impl ByteVectorValues for LiveByteVectorValues {
-    fn vector_value(&self, ord: i32) -> Result<Vec<u8>> {
-        let writer = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        usize::try_from(ord)
-            .ok()
-            .and_then(|ord| writer.vector_at(ord))
-            .ok_or_else(|| list_index_out_of_bounds(ord, writer.vector_count()))
-    }
-
-    fn copy_byte(&self) -> Result<Box<dyn ByteVectorValues>> {
-        Ok(Box::new(self.clone()))
-    }
-}
-
-/// The `IndexOutOfBoundsException` `ArrayList.get(index)` raises.
-fn list_index_out_of_bounds(index: i32, size: usize) -> LuceneError {
-    LuceneError::unchecked(
-        "java.lang.IndexOutOfBoundsException",
-        format!("Index {index} out of bounds for length {size}"),
-    )
 }
 
 impl Lucene99HnswVectorsWriter {
@@ -895,20 +801,24 @@ impl HnswWriterState {
         // `IOUtils.closeWhileHandlingException(this)` runs `close()`, which
         // is `IOUtils.close(meta, vectorIndex, flatVectorWriter,
         // flatVectorsReader)` with no flat reader open yet
-        // (`Lucene99HnswVectorsWriter.java:167-190, 650-656`).
+        // (`Lucene99HnswVectorsWriter.java:179-204, 694-703`).
         let mut flat_vector_writer = flat_vector_writer;
         let mut meta_opt: Option<Box<dyn IndexOutput>> = None;
         let mut vector_index_opt: Option<Box<dyn IndexOutput>> = None;
-        let result = (|| -> Result<()> {
+        let result = IOUtils::try_block(|| -> Result<()> {
             let meta = meta_opt.insert(
                 state
                     .directory
                     .create_output(&meta_file_name, state.context)?,
             );
             let vector_index = vector_index_opt.insert(
-                state
-                    .directory
-                    .create_output(&vector_index_file_name, state.context)?,
+                state.directory.create_output(
+                    &vector_index_file_name,
+                    state
+                        .context
+                        .union(&crate::store::knn_vector_data_hints())
+                        .as_ref(),
+                )?,
             );
             write_index_header(
                 meta.as_mut(),
@@ -925,7 +835,7 @@ impl HnswWriterState {
                 &state.segment_suffix,
             )?;
             Ok(())
-        })();
+        });
 
         if let Err(error) = result {
             IOUtils::close_while_handling_exception([Some(|| {
@@ -939,7 +849,7 @@ impl HnswWriterState {
                     IOUtils::closeable(|| flat_vector_writer.close()),
                 ])
             })])?;
-            return Err(error);
+            return Err(error.rethrow());
         }
         Ok(Self {
             segment_write_state: owned_state.with_new_suffix(owned_state.segment_suffix.clone()),
@@ -956,6 +866,7 @@ impl HnswWriterState {
             tiny_segments_threshold,
             version,
             fields: Vec::new(),
+            prepared_merge_scorers: Vec::new(),
             finished: false,
         })
     }
@@ -1256,7 +1167,7 @@ impl HnswWriterState {
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsWriter#buildAndWriteGraph`.
     /// Each source reader goes to the merger as it sits in the merge state
-    /// (`Lucene99HnswVectorsWriter.java:481-486`); the merger reuses the graph
+    /// (`Lucene99HnswVectorsWriter.java:522-527`); the merger reuses the graph
     /// of every reader that is an `HnswGraphProvider`
     /// ([`KnnVectorsReader::as_hnsw_graph_provider`]).
     fn build_and_write_graph(
@@ -1273,12 +1184,13 @@ impl HnswWriterState {
             .expect("INVARIANT: the writer holds its outputs for its whole life")
             .file_pointer();
         let mut merger =
-            // `Lucene99HnswVectorsWriter.java:474-480`.
+            // `Lucene99HnswVectorsWriter.java:513-521`.
             self.create_graph_merger(
                 field_info,
                 scorer_supplier,
                 merge_state.intra_merge_task_executor.as_ref(),
                 self.num_merge_workers,
+                abort_check(merge_state),
             );
         for i in 0..merge_state.live_docs.len() {
             if !MergedVectorValues::has_vector_values(&merge_state.field_infos[i], &field_info.name)
@@ -1324,14 +1236,17 @@ impl HnswWriterState {
     ///
     /// `parallel_merge_task_executor` is the merge's
     /// `MergeState.intraMergeTaskExecutor`, `None` where Java passes `null`
-    /// (`Lucene99HnswVectorsWriter.java:477-479`); see
-    /// [`choose_graph_merger`] for the selection.
+    /// (`Lucene99HnswVectorsWriter.java:517-519`); see
+    /// [`choose_graph_merger`] for the selection. `abort_check` is what the
+    /// merger and its builders call periodically, `None` when there is no merge
+    /// to abort.
     fn create_graph_merger(
         &self,
         field_info: &FieldInfo,
         scorer_supplier: Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
         parallel_merge_task_executor: Option<&Arc<dyn crate::search::Executor>>,
         num_parallel_merge_workers: i32,
+        abort_check: Option<AbortCheck>,
     ) -> Box<dyn HnswGraphMerger> {
         if choose_graph_merger(
             self.merge_exec.as_ref(),
@@ -1341,7 +1256,7 @@ impl HnswWriterState {
         {
             // `mergeExec` with `numMergeWorkers` when the writer has one, and
             // otherwise a `TaskExecutor` over the merge's intra-merge executor
-            // with `numParallelMergeWorkers` (`Lucene99HnswVectorsWriter.java:628-647`).
+            // with `numParallelMergeWorkers` (`Lucene99HnswVectorsWriter.java:670-691`).
             let (task_executor, num_worker) = match (&self.merge_exec, parallel_merge_task_executor)
             {
                 (Some(merge_exec), _) => (Arc::clone(merge_exec), self.num_merge_workers),
@@ -1351,20 +1266,22 @@ impl HnswWriterState {
                 ),
                 (None, None) => unreachable!("INVARIANT: choose_graph_merger needs an executor"),
             };
-            Box::new(ConcurrentHnswMerger::new(
+            Box::new(ConcurrentHnswMerger::with_abort_check(
                 field_info.clone(),
                 scorer_supplier,
                 self.m,
                 self.beam_width,
                 task_executor,
                 num_worker,
+                abort_check,
             ))
         } else {
-            Box::new(IncrementalHnswGraphMerger::new(
+            Box::new(IncrementalHnswGraphMerger::with_abort_check(
                 field_info.clone(),
                 scorer_supplier,
                 self.m,
                 self.beam_width,
+                abort_check,
             ))
         }
     }
@@ -1381,18 +1298,21 @@ impl HnswWriterState {
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsWriter#ensureFlatReaderOpen`
-    /// (`Lucene99HnswVectorsWriter.java:499-511`).
+    /// (`Lucene99HnswVectorsWriter.java:540-553`).
     fn ensure_flat_reader_open(&mut self) -> Result<()> {
         if self.flat_vectors_reader.is_none() {
             self.flat_vector_writer.finish()?;
             self.flat_vector_writer.close()?;
             self.flat_writer_closed = true;
             let state = &self.segment_write_state;
+            let context = state
+                .context
+                .union(&crate::store::random_knn_vector_data_hints());
             let read_state = SegmentReadState::with_suffix(
-                &*state.directory,
+                state.directory.clone(),
                 &state.segment_info,
                 &state.field_infos,
-                &*state.context,
+                context.as_ref(),
                 state.segment_suffix.clone(),
             );
             self.flat_vectors_reader =
@@ -1431,10 +1351,10 @@ impl HnswWriterState {
 
 impl HnswWriterState {
     /// Equivalent to `Lucene99HnswVectorsWriter.addField(FieldInfo)`
-    /// (`Lucene99HnswVectorsWriter.java:194-207`): the flat writer adds the
+    /// (`Lucene99HnswVectorsWriter.java:208-221`): the flat writer adds the
     /// field, and a [`HnswFieldWriter`] over its field writer, scoring with
     /// the flat writer's scorer (`FieldWriter.create`,
-    /// `Lucene99HnswVectorsWriter.java:690-723`), joins the field list and is
+    /// `Lucene99HnswVectorsWriter.java:742-774`), joins the field list and is
     /// returned.
     fn add_field(&mut self, field_info: &FieldInfo) -> Result<FieldVectorWriter> {
         let flat_field_vectors_writer =
@@ -1443,12 +1363,13 @@ impl HnswWriterState {
         let scorer = self.flat_vector_writer.get_flat_vector_scorer();
         Ok(match flat_field_vectors_writer {
             FlatFieldVectorWriter::Float(writer) => {
+                let vectors = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .vectors();
                 let supplier = scorer.get_random_vector_scorer_supplier_float(
                     field_info.vector_similarity_function,
-                    Box::new(LiveFloatVectorValues {
-                        writer: Arc::clone(&writer),
-                        dimension: field_info.vector_dimension,
-                    }),
+                    Box::new(from_float_list(vectors, field_info.vector_dimension)),
                 )?;
                 let field = Arc::new(Mutex::new(HnswFieldWriter::new(
                     supplier,
@@ -1463,12 +1384,13 @@ impl HnswWriterState {
                 FieldVectorWriter::Float(Box::new(HnswFieldWriterHandle(field)))
             }
             FlatFieldVectorWriter::Byte(writer) => {
+                let vectors = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .vectors();
                 let supplier = scorer.get_random_vector_scorer_supplier_byte(
                     field_info.vector_similarity_function,
-                    Box::new(LiveByteVectorValues {
-                        writer: Arc::clone(&writer),
-                        dimension: field_info.vector_dimension,
-                    }),
+                    Box::new(from_byte_list(vectors, field_info.vector_dimension)),
                 )?;
                 let field = Arc::new(Mutex::new(HnswFieldWriter::new(
                     supplier,
@@ -1486,7 +1408,7 @@ impl HnswWriterState {
     }
 
     /// Equivalent to `Lucene99HnswVectorsWriter.flush(int, Sorter.DocMap)`
-    /// (`Lucene99HnswVectorsWriter.java:209-219`): the flat writer writes every
+    /// (`Lucene99HnswVectorsWriter.java:223-233`): the flat writer writes every
     /// field's vectors, then each field's graph — built as the values arrived
     /// — and metadata are written.
     fn flush(&mut self, max_doc: i32, sort_map: Option<&SorterDocMap>) -> Result<()> {
@@ -1513,7 +1435,7 @@ impl HnswWriterState {
     /// Writes one field's graph and metadata.
     ///
     /// Equivalent to `Lucene99HnswVectorsWriter.writeField(FieldWriter)`
-    /// (`Lucene99HnswVectorsWriter.java:251-265`), with the field's vector
+    /// (`Lucene99HnswVectorsWriter.java:265-279`), with the field's vector
     /// count and its graph, `None` when the field has none.
     fn write_field(
         &mut self,
@@ -1549,12 +1471,12 @@ impl HnswWriterState {
     /// Writes the end-of-fields marker and both footers.
     ///
     /// Equivalent to `Lucene99HnswVectorsWriter.finish()`
-    /// (`Lucene99HnswVectorsWriter.java:221-238`): the flat writer is finished
+    /// (`Lucene99HnswVectorsWriter.java:235-252`): the flat writer is finished
     /// here only when a merge's deferred work has not already finished and
     /// closed it to reopen its vectors.
     fn finish(&mut self) -> Result<()> {
         if self.finished {
-            // Lucene99HnswVectorsWriter.java:223-225.
+            // Lucene99HnswVectorsWriter.java:237-239.
             return Err(LuceneError::illegal_state("already finished".to_string()));
         }
         self.finished = true;
@@ -1576,10 +1498,12 @@ impl HnswWriterState {
     ///
     /// Equivalent to the body of the `IORunnable` that
     /// `Lucene99HnswVectorsWriter.mergeOneField` returns
-    /// (`Lucene99HnswVectorsWriter.java:425-460`): reopen the flat vectors just
+    /// (`Lucene99HnswVectorsWriter.java:444-478`): reopen the flat vectors just
     /// written, then either build the field's graph and write it with its
     /// metadata, or — when there are no vectors or too few to be worth a graph
-    /// — write a metadata entry with no graph.
+    /// — write a metadata entry with no graph. `prepared` is the index in
+    /// [`prepared_merge_scorers`](Self::prepared_merge_scorers) of the data the
+    /// first phase prepared for this field.
     ///
     /// # Errors
     ///
@@ -1589,7 +1513,11 @@ impl HnswWriterState {
         &mut self,
         field_info: &FieldInfo,
         merge_state: &MergeState,
+        prepared: Option<usize>,
     ) -> Result<()> {
+        // Bail out before the potentially heavy graph build if the merge was
+        // already aborted
+        merge_state.check_aborted()?;
         // Lazily finish flat writer and open a reader for the written segment
         self.ensure_flat_reader_open()?;
         let flat_vectors_reader = self
@@ -1607,48 +1535,35 @@ impl HnswWriterState {
                     .map(|values| values as Box<dyn crate::index::vector_values::KnnVectorValues>),
             };
         let total_vector_count = vector_values.as_ref().map_or(0, |values| values.size());
-        if let Some(vector_values) = vector_values.filter(|_| {
-            total_vector_count > 0
-                && should_create_graph(self.tiny_segments_threshold, total_vector_count)
-        }) {
-            let quantized_vectors_reader = match field_info.vector_encoding {
-                VectorEncoding::FLOAT32 => flat_vectors_reader.as_quantized_vectors_reader(),
-                VectorEncoding::BYTE => None,
-            };
-            if let Some(quantized_vectors_reader) = quantized_vectors_reader {
-                let scorer_supplier: Arc<dyn CloseableRandomVectorScorerSupplier> = Arc::from(
-                    quantized_vectors_reader
-                        .get_random_vector_scorer_supplier_for_merge(
+        if let Some(vector_values) =
+            vector_values.filter(|_| builds_graph(self.tiny_segments_threshold, total_vector_count))
+        {
+            if let Some(merge_scorer) = self.merge_scorer_supplier(field_info, prepared)? {
+                let scorer_supplier: Arc<dyn CloseableRandomVectorScorerSupplier> =
+                    Arc::from(merge_scorer);
+                // `catch (Throwable t)`:
+                // `IOUtils.closeWhileSuppressingExceptions(t, scorerSupplier)`,
+                // then `throw t`.
+                IOUtils::try_catch(
+                    self,
+                    |writer| {
+                        writer.build_and_write_graph(
                             field_info,
-                            &self.segment_write_state.borrow(),
-                        )?
-                        // A `null` supplier dereferenced: the JVM's
-                        // `NullPointerException`.
-                        .ok_or_else(LuceneError::null_pointer)?,
-                );
-                let built = self.build_and_write_graph(
-                    field_info,
-                    merge_state,
-                    vector_values.as_ref(),
-                    Arc::clone(&scorer_supplier)
-                        as Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
-                    total_vector_count,
-                );
-                let close_supplier = || scorer_supplier.close();
-                match built {
-                    // `IOUtils.closeWhileSuppressingExceptions(t,
-                    // scorerSupplier)`, then `throw t`
-                    // (`Lucene99HnswVectorsWriter.java:441-447`).
-                    Err(t) => {
-                        return Err(IOUtils::close_while_suppressing_exceptions(
-                            t,
-                            [Some(close_supplier)],
-                        ))
-                    }
-                    // `IOUtils.close(scorerSupplier)` (`:448`).
-                    Ok(()) => IOUtils::close([Some(close_supplier)])?,
-                }
+                            merge_state,
+                            vector_values.as_ref(),
+                            Arc::clone(&scorer_supplier)
+                                as Arc<dyn crate::util::hnsw::RandomVectorScorerSupplier>,
+                            total_vector_count,
+                        )
+                    },
+                    |_| scorer_supplier.close(),
+                )?;
+                IOUtils::close([Some(|| scorer_supplier.close())])?;
             } else {
+                let flat_vectors_reader = self
+                    .flat_vectors_reader
+                    .as_ref()
+                    .expect("ensure_flat_reader_open opened the reader");
                 let scorer = flat_vectors_reader.get_flat_vector_scorer(&field_info.name)?;
                 let scorer_supplier: Box<dyn crate::util::hnsw::RandomVectorScorerSupplier> =
                     match field_info.vector_encoding {
@@ -1691,29 +1606,73 @@ impl HnswWriterState {
         Ok(())
     }
 
-    /// Equivalent to `Lucene99HnswVectorsWriter.ramBytesUsed()`
-    /// (`Lucene99HnswVectorsWriter.java:240-248`): the writer's shallow size
-    /// plus every field writer's footprint (shallow size, flat field writer
-    /// and the graph built so far). As in Java, the flat writer itself is not
-    /// counted, and the fields stay counted after `flush`.
+    /// Returns the merge scorer the flat writer prepared, or the one the reader
+    /// builds from the merged vectors; `None` if neither path supports the
+    /// field. The flat reader must be open.
+    ///
+    /// Equivalent to
+    /// `Lucene99HnswVectorsWriter.mergeScorerSupplier(FieldInfo, MergeScorerData)`.
+    fn merge_scorer_supplier(
+        &mut self,
+        field_info: &FieldInfo,
+        prepared: Option<usize>,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>> {
+        let flat_vectors_reader = self
+            .flat_vectors_reader
+            .as_ref()
+            .expect("ensure_flat_reader_open opened the reader");
+        if let Some(prepared) = prepared {
+            let supplier = self.prepared_merge_scorers[prepared]
+                .scorer_supplier(flat_vectors_reader.as_ref())?;
+            if supplier.is_some() {
+                return Ok(supplier);
+            }
+        }
+        match flat_vectors_reader.as_quantized_vectors_reader() {
+            Some(quantized_vectors_reader)
+                if field_info.vector_encoding == VectorEncoding::FLOAT32 =>
+            {
+                let context = self
+                    .segment_write_state
+                    .context
+                    .with_hints(&crate::store::random_knn_vector_data_hints());
+                quantized_vectors_reader.get_random_vector_scorer_supplier_for_merge(
+                    field_info,
+                    &self
+                        .segment_write_state
+                        .borrow()
+                        .with_context(context.as_ref()),
+                )
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Equivalent to `Lucene99HnswVectorsWriter.ramBytesUsed()`: the writer's
+    /// shallow size, the flat writer with all its field writers, and what each
+    /// field writer of this writer holds itself (its shallow size and the graph
+    /// built so far). As in Java, the fields stay counted after `flush`.
     fn ram_bytes_used(&self) -> i64 {
-        let mut total = HNSW_VECTORS_WRITER_SHALLOW_SIZE;
+        let mut total = HNSW_VECTORS_WRITER_SHALLOW_SIZE + self.flat_vector_writer.ram_bytes_used();
         for field in &self.fields {
-            // The field tracks the delegate field usage.
+            // The flat writer tracks the delegate field usage.
             total += field
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .field_ram_bytes_used();
+                .field_own_ram_bytes_used();
         }
         total
     }
 
-    /// Equivalent to `Lucene99HnswVectorsWriter.close()`
-    /// (`Lucene99HnswVectorsWriter.java:648-656`): `IOUtils.close(meta,
-    /// vectorIndex, flatVectorWriter, flatVectorsReader)`, without the flat
-    /// writer once `ensureFlatReaderOpen` has closed it.
+    /// Equivalent to `Lucene99HnswVectorsWriter.close()`: `IOUtils.close(meta,
+    /// vectorIndex, flatVectorWriter, flatVectorsReader, handles)`, without the
+    /// flat writer once `ensureFlatReaderOpen` has closed it. The handles are
+    /// the prepared merge scorers left by aborted merges, by fields that built
+    /// no graph after deletions, and by fields skipped after another graph
+    /// build failed.
     fn close(&mut self) -> Result<()> {
         let flat_writer_closed = self.flat_writer_closed;
+        let prepared_merge_scorers = &mut self.prepared_merge_scorers;
         IOUtils::close([
             self.meta
                 .as_mut()
@@ -1727,8 +1686,24 @@ impl HnswWriterState {
             self.flat_vectors_reader
                 .as_mut()
                 .and_then(|r| IOUtils::closeable(move || r.close())),
+            IOUtils::closeable(move || {
+                IOUtils::close(
+                    prepared_merge_scorers
+                        .iter_mut()
+                        .map(|handle| Some(move || handle.close())),
+                )
+            }),
         ])
     }
+}
+
+/// `mergeState::checkAborted`, as the merger and its builders hold it.
+///
+/// The Java method reference keeps the merge state; here the check keeps a
+/// clone of the state's `one_merge`, which shares the merge's abort flag.
+fn abort_check(merge_state: &MergeState) -> Option<AbortCheck> {
+    let one_merge = merge_state.one_merge.clone()?;
+    Some(Arc::new(move || one_merge.check_aborted()))
 }
 
 /// The error for flat vectors that vanished between counting them and scoring
@@ -1754,20 +1729,33 @@ impl KnnVectorsWriter for Lucene99HnswVectorsWriter {
     /// its graph, to be run once every field has been merged.
     ///
     /// Equivalent to `Lucene99HnswVectorsWriter.mergeOneField(FieldInfo, MergeState)`
-    /// (`Lucene99HnswVectorsWriter.java:422-461`), which always returns the
+    /// (`Lucene99HnswVectorsWriter.java:436-501`), which always returns the
     /// deferred `IORunnable`; `HnswDeferredMerge` is that runnable.
     fn merge_one_field<'m>(
         &mut self,
         field_info: &FieldInfo,
         merge_state: &'m MergeState,
     ) -> Result<Option<Box<dyn crate::codecs::knn_vectors::IORunnable + 'm>>> {
-        self.lock()?
-            .flat_vector_writer
-            .merge_one_flat_vector_field(field_info, merge_state)?;
+        let prepared = {
+            let mut state = self.lock()?;
+            let tiny_segments_threshold = state.tiny_segments_threshold;
+            let merge_scorer_data = state
+                .flat_vector_writer
+                .merge_one_flat_vector_field_for_merge_scorer(
+                    field_info,
+                    merge_state,
+                    &|num_vectors| builds_graph(tiny_segments_threshold, num_vectors),
+                )?;
+            merge_scorer_data.map(|data| {
+                state.prepared_merge_scorers.push(data);
+                state.prepared_merge_scorers.len() - 1
+            })
+        };
         Ok(Some(Box::new(HnswDeferredMerge {
             state: Arc::clone(&self.state),
             field_info: field_info.clone(),
             merge_state,
+            prepared,
         })))
     }
 
@@ -1778,21 +1766,28 @@ impl KnnVectorsWriter for Lucene99HnswVectorsWriter {
         }
     }
 
+    /// Closes the writer whatever a panic left of it: `SegmentMerger` closes
+    /// it when the merge throws, as Java's try-with-resources does.
     fn close(&mut self) -> Result<()> {
-        self.lock()?.close()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close()
     }
 }
 
 /// The deferred second phase of merging one field into an HNSW segment.
 ///
 /// Equivalent to the lambda `Lucene99HnswVectorsWriter.mergeOneField` returns
-/// (`Lucene99HnswVectorsWriter.java:425-460`), which captures the writer, the
+/// (`Lucene99HnswVectorsWriter.java:444-478`), which captures the writer, the
 /// field and the merge state; this holds the writer's shared state instead of
 /// the writer.
 struct HnswDeferredMerge<'m> {
     state: Arc<Mutex<HnswWriterState>>,
     field_info: FieldInfo,
     merge_state: &'m MergeState,
+    /// Where the writer keeps the `mergeScorerData` the lambda captures.
+    prepared: Option<usize>,
 }
 
 impl crate::codecs::knn_vectors::IORunnable for HnswDeferredMerge<'_> {
@@ -1800,7 +1795,7 @@ impl crate::codecs::knn_vectors::IORunnable for HnswDeferredMerge<'_> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .merge_one_field_deferred(&self.field_info, self.merge_state)
+            .merge_one_field_deferred(&self.field_info, self.merge_state, self.prepared)
     }
 }
 
@@ -1866,6 +1861,15 @@ fn write_int_le_bytes(out: &mut dyn IndexOutput, v: i32, n: usize) -> Result<()>
     out.write_bytes(&bytes, 0, n)
 }
 
+/// Whether a merged field of `num_vectors` vectors gets a graph.
+///
+/// Equivalent to `Lucene99HnswVectorsWriter.buildsGraph(int)`; the threshold is
+/// a parameter so that the flat writer can apply the test while the graph
+/// writer's state is borrowed.
+fn builds_graph(tiny_segments_threshold: i32, num_vectors: i32) -> bool {
+    num_vectors > 0 && should_create_graph(tiny_segments_threshold, num_vectors)
+}
+
 fn should_create_graph(k: i32, num_nodes: i32) -> bool {
     if k <= 0 {
         return true;
@@ -1915,7 +1919,7 @@ fn read_vector_encoding(ordinal: i32) -> Option<VectorEncoding> {
 /// Reads a vector encoding from the metadata stream.
 ///
 /// Equivalent to `Lucene99HnswVectorsReader.readVectorEncoding(DataInput)`
-/// (`Lucene99HnswVectorsReader.java:240-246`), which the flat and scalar
+/// (`Lucene99HnswVectorsReader.java:244-250`), which the flat and scalar
 /// quantized readers import as well.
 ///
 /// # Errors
@@ -1985,7 +1989,7 @@ impl Lucene99HnswVectorsReader {
     /// `VectorSimilarityFunction`.
     ///
     /// Equivalent to `Lucene99HnswVectorsReader.SIMILARITY_FUNCTIONS`
-    /// (`Lucene99HnswVectorsReader.java:222-229`), a `List.of(...)`.
+    /// (`Lucene99HnswVectorsReader.java:226-233`), a `List.of(...)`.
     pub const SIMILARITY_FUNCTIONS: [VectorSimilarityFunction; 4] = [
         VectorSimilarityFunction::EUCLIDEAN,
         VectorSimilarityFunction::DOT_PRODUCT,
@@ -2051,7 +2055,7 @@ impl Lucene99HnswVectorsReader {
         flat_vectors_reader: Box<dyn FlatVectorsReader>,
     ) -> Result<Self> {
         let flat_vectors_reader = flat_vectors_reader;
-        match Self::open(state) {
+        match IOUtils::try_block(|| Self::open(state)) {
             Ok((fields, vector_index, version_meta, data_context)) => Ok(Self {
                 flat_vectors_reader,
                 field_infos: state.field_infos.clone(),
@@ -2064,7 +2068,7 @@ impl Lucene99HnswVectorsReader {
                 IOUtils::close_while_handling_exception([Some(|| {
                     IOUtils::close([Some(|| flat_vectors_reader.close())])
                 })])?;
-                Err(error)
+                Err(error.rethrow())
             }
         }
     }
@@ -2089,20 +2093,25 @@ impl Lucene99HnswVectorsReader {
         // The `try` block of the try-with-resources over `meta`, whose failure
         // `CodecUtil.checkFooter(meta, priorE)` weighs in the `finally`
         // (`Lucene99HnswVectorsReader.java:97-112`).
-        let read = (|| -> Result<_> {
-            let version_meta = check_index_header(
-                meta_checksum.as_mut(),
-                META_CODEC_NAME,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
-            Ok((version_meta, fields))
-        })();
-        let read = check_footer_after(meta_checksum.as_mut(), read);
-        let (version_meta, fields) = crate::store::close_after(meta_checksum.as_mut(), read)?;
+        let (version_meta, fields) = IOUtils::try_with_resource(
+            &mut meta_checksum,
+            |meta_checksum| {
+                let read = IOUtils::try_block(|| -> Result<_> {
+                    let version_meta = check_index_header(
+                        meta_checksum.as_mut(),
+                        META_CODEC_NAME,
+                        VERSION_START,
+                        VERSION_CURRENT,
+                        &state.segment_info.id(),
+                        &state.segment_suffix,
+                    )?;
+                    let fields = read_fields(meta_checksum.as_mut(), state.field_infos)?;
+                    Ok((version_meta, fields))
+                });
+                check_footer_after(meta_checksum.as_mut(), read)
+            },
+            |meta_checksum| meta_checksum.close(),
+        )?;
 
         // Even though this input is referred to as `indexIn`, it does not
         // qualify as `FileTypeHint.INDEX` since it is a large file
@@ -2142,37 +2151,43 @@ impl Lucene99HnswVectorsReader {
             file_extension,
         );
         let mut input = state.directory.open_input(&file_name, context)?;
-        let checked = (|| -> Result<()> {
-            let version_vector_data = check_index_header(
-                input.as_mut(),
-                codec_name,
-                VERSION_START,
-                VERSION_CURRENT,
-                &state.segment_info.id(),
-                &state.segment_suffix,
-            )?;
-            if version_meta != version_vector_data {
-                // Lucene99HnswVectorsReader.java:176-183.
-                return Err(LuceneError::corrupt_index(
-                    format!(
-                        "Format versions mismatch: meta={version_meta}, \
+        // `IOUtils.closeWhileHandlingException(in)` when a check fails
+        // (`Lucene99HnswVectorsReader.java:192-194`).
+        IOUtils::try_or_close(
+            &mut input,
+            |input| {
+                let version_vector_data = check_index_header(
+                    input.as_mut(),
+                    codec_name,
+                    VERSION_START,
+                    VERSION_CURRENT,
+                    &state.segment_info.id(),
+                    &state.segment_suffix,
+                )?;
+                if version_meta != version_vector_data {
+                    // Lucene99HnswVectorsReader.java:180-187.
+                    return Err(LuceneError::corrupt_index(
+                        format!(
+                            "Format versions mismatch: meta={version_meta}, \
                          {codec_name}={version_vector_data}"
-                    ),
-                    input.resource_description(),
-                ));
-            }
-            retrieve_checksum(input.as_mut())?;
-            Ok(())
-        })();
-        match checked {
-            Ok(()) => Ok(input),
-            Err(error) => {
-                // `IOUtils.closeWhileHandlingException(in)`
-                // (`Lucene99HnswVectorsReader.java:188-192`).
-                IOUtils::close_while_handling_exception([Some(|| input.close())])?;
-                Err(error)
-            }
-        }
+                        ),
+                        input.resource_description(),
+                    ));
+                }
+                retrieve_checksum(input.as_mut())?;
+                Ok(())
+            },
+            |input| input.close(),
+        )?;
+        Ok(input)
+    }
+
+    /// Returns the reader of the flat vectors this reader wraps.
+    ///
+    /// Equivalent to
+    /// `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsReader#getFlatVectorsReader`.
+    pub fn get_flat_vectors_reader(&self) -> &dyn FlatVectorsReader {
+        self.flat_vectors_reader.as_ref()
     }
 
     /// Returns the quantizer the vectors of `field` were compressed with, or
@@ -2258,7 +2273,7 @@ impl Lucene99HnswVectorsReader {
     }
 
     /// Equivalent to `Lucene99HnswVectorsReader.getFieldEntryOrThrow(String)`
-    /// (`Lucene99HnswVectorsReader.java:286-293`): the same
+    /// (`Lucene99HnswVectorsReader.java:296-303`): the same
     /// `IllegalArgumentException` for an unknown field and for a field with
     /// no entry.
     fn get_field_entry_or_throw(&self, field: &str) -> Result<&FieldEntry> {
@@ -2275,7 +2290,7 @@ impl Lucene99HnswVectorsReader {
     ) -> Result<&FieldEntry> {
         let entry = self.get_field_entry_or_throw(field)?;
         if entry.vector_encoding != expected_encoding {
-            // Lucene99HnswVectorsReader.java:295-307; `VectorEncoding.toString()`
+            // Lucene99HnswVectorsReader.java:305-317; `VectorEncoding.toString()`
             // is the constant name, which `Debug` prints.
             return Err(LuceneError::illegal_argument(format!(
                 "field=\"{field}\" is encoded as: {entry_vector_encoding:?} expected: \
@@ -2313,16 +2328,16 @@ impl Lucene99HnswVectorsReader {
     ///
     /// Equivalent to the private `Lucene99HnswVectorsReader.search(FieldEntry,
     /// KnnCollector, AcceptDocs, IOSupplier<RandomVectorScorer>)`
-    /// (`Lucene99HnswVectorsReader.java:331-384`): the graph search collects
+    /// (`Lucene99HnswVectorsReader.java:341-403`): the graph search collects
     /// through an `OrdinalTranslatedKnnCollector` wrapping the caller's
     /// collector, which translates each ordinal to its document as it is
     /// collected; the exhaustive scan collects into the caller's collector
     /// directly, translating with `scorer.ordToDoc`. As Java's
     /// `scorerSupplier.get()`, `scorer_supplier` builds the scorer only once
     /// an empty field or a `k` of zero has returned
-    /// (`Lucene99HnswVectorsReader.java:337-341`).
+    /// (`Lucene99HnswVectorsReader.java:347-351`).
     ///
-    /// # Divergence from Lucene 10.5.0
+    /// # Divergence from Lucene 10.6.1
     ///
     /// Java's translation function is `scorer::ordToDoc`. A [`KnnCollector`]
     /// is `Send`, and a [`RandomVectorScorer`] is neither `Send` nor shareable
@@ -2452,7 +2467,7 @@ impl Lucene99HnswVectorsReader {
 /// one.
 ///
 /// Equivalent to `Lucene99HnswVectorsReader implements QuantizedVectorsReader`
-/// (`Lucene99HnswVectorsReader.java:74, 428-452`); each method forwards to the
+/// (`Lucene99HnswVectorsReader.java:74, 444-467`); each method forwards to the
 /// inherent one of the same name.
 impl crate::util::quantization::QuantizedVectorsReader for Lucene99HnswVectorsReader {
     fn get_quantized_vector_values(
@@ -2500,7 +2515,7 @@ impl HnswGraphProvider for Lucene99HnswVectorsReader {
 }
 
 /// Equivalent to `Lucene99HnswVectorsReader.ramBytesUsed()`
-/// (`Lucene99HnswVectorsReader.java:264-270`): the shallow size, the field
+/// (`Lucene99HnswVectorsReader.java:268-274`): the shallow size, the field
 /// entries and the flat vectors reader.
 ///
 /// `SHALLOW_SIZE` is `shallowSizeOfInstance(Lucene99HnswVectorsFormat.class)`
@@ -2553,6 +2568,17 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
         self.flat_vectors_reader.get_float_vector_values(field)
     }
 
+    /// Equivalent to
+    /// `Lucene99HnswVectorsReader.getFloatVectorValues(String, DataAccessHint)`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.flat_vectors_reader
+            .get_float_vector_values_with_access(field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         self.flat_vectors_reader.get_byte_vector_values(field)
     }
@@ -2573,7 +2599,7 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
                 .flat_vectors_reader
                 .get_random_vector_scorer_float(field, target)?
                 // A `null` scorer: `scorer::ordToDoc` dereferences it
-                // (Lucene99HnswVectorsReader.java:340-342).
+                // (Lucene99HnswVectorsReader.java:350-352).
                 .ok_or_else(LuceneError::null_pointer)?;
             let values = self.field_values(field, VectorEncoding::FLOAT32)?;
             Ok((scorer, values))
@@ -2595,7 +2621,7 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
                 .flat_vectors_reader
                 .get_random_vector_scorer_byte(field, target)?
                 // A `null` scorer: `scorer::ordToDoc` dereferences it
-                // (Lucene99HnswVectorsReader.java:340-342).
+                // (Lucene99HnswVectorsReader.java:350-352).
                 .ok_or_else(LuceneError::null_pointer)?;
             let values = self.field_values(field, VectorEncoding::BYTE)?;
             Ok((scorer, values))
@@ -2609,12 +2635,17 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
 
     /// Equivalent to `Lucene99HnswVectorsReader.finishMerge()`
     /// (`Lucene99HnswVectorsReader.java:150-153`): the flat reader's.
-    fn finish_merge(&mut self) -> Result<()> {
+    fn finish_merge(&self) -> Result<()> {
         self.flat_vectors_reader.finish_merge()
     }
 
+    /// Equivalent to `Lucene99HnswVectorsReader.getVectorCount(FieldInfo)`.
+    fn get_vector_count(&self, field_info: &FieldInfo) -> Result<i32> {
+        Ok(self.get_field_entry_or_throw(&field_info.name)?.size)
+    }
+
     /// Equivalent to `Lucene99HnswVectorsReader.close()`
-    /// (`Lucene99HnswVectorsReader.java:424-427`): `IOUtils.close(flatVectorsReader,
+    /// (`Lucene99HnswVectorsReader.java:439-442`): `IOUtils.close(flatVectorsReader,
     /// vectorIndex)`.
     fn close(&self) -> Result<()> {
         IOUtils::close([
@@ -2624,7 +2655,7 @@ impl KnnVectorsReader for Lucene99HnswVectorsReader {
     }
 
     /// Equivalent to `Lucene99HnswVectorsReader.getOffHeapByteSize(FieldInfo)`
-    /// (`Lucene99HnswVectorsReader.java:416-422`): the field entry is looked
+    /// (`Lucene99HnswVectorsReader.java:426-437`): the field entry is looked
     /// up first, raising `IllegalArgumentException` for an unknown field, then
     /// the flat reader's map is merged with the graph's.
     fn get_off_heap_byte_size(&self, field_info: &FieldInfo) -> Result<HashMap<String, i64>> {
@@ -2680,7 +2711,7 @@ fn score_batch_exhaustive(
 }
 
 /// Equivalent to `Lucene99HnswVectorsReader.readFields(ChecksumIndexInput)`
-/// (`Lucene99HnswVectorsReader.java:196-206`).
+/// (`Lucene99HnswVectorsReader.java:200-210`).
 fn read_fields(
     input: &mut dyn DataInput,
     field_infos: &FieldInfos,
@@ -2715,7 +2746,7 @@ fn read_field(input: &mut dyn DataInput, info: &FieldInfo) -> Result<FieldEntry>
     let vector_encoding = read_vector_encoding_input(input)?;
     let similarity_function = read_similarity_function(input)?;
     if similarity_function != info.vector_similarity_function {
-        // Lucene99HnswVectorsReader.java:251-259; the enum's `toString()` is
+        // Lucene99HnswVectorsReader.java:255-263; the enum's `toString()` is
         // its constant name, which `Debug` prints.
         return Err(LuceneError::illegal_state(format!(
             "Inconsistent vector similarity function for field=\"{}\"; {:?} != {:?}",
@@ -2731,7 +2762,7 @@ fn read_field(input: &mut dyn DataInput, info: &FieldInfo) -> Result<FieldEntry>
 /// `org.apache.lucene.codecs.lucene99.Lucene99HnswVectorsReader#validateFieldEntry`.
 fn validate_field_entry(info: &FieldInfo, field_entry: &FieldEntry) -> Result<()> {
     if info.vector_dimension != field_entry.dimension {
-        // Lucene99HnswVectorsReader.java:207-218.
+        // Lucene99HnswVectorsReader.java:211-222.
         return Err(LuceneError::illegal_state(format!(
             "Inconsistent vector dimension for field=\"{}\"; {} != {}",
             info.name, info.vector_dimension, field_entry.dimension
@@ -2759,7 +2790,7 @@ impl FieldEntry {
         let size = input.read_int()?;
         let m = input.read_v_int()?;
         let num_levels = input.read_v_int()?;
-        // `new int[numLevels][]` (Lucene99HnswVectorsReader.java:483) raises
+        // `new int[numLevels][]` (Lucene99HnswVectorsReader.java:498) raises
         // `NegativeArraySizeException` for a negative count.
         if num_levels < 0 {
             return Err(negative_array_size(num_levels));
@@ -2775,7 +2806,7 @@ impl FieldEntry {
             if level > 0 {
                 let num_nodes = input.read_v_int()?;
                 number_of_offsets += i64::from(num_nodes);
-                // `new int[numNodesOnLevel]` (Lucene99HnswVectorsReader.java:492).
+                // `new int[numNodesOnLevel]` (Lucene99HnswVectorsReader.java:507).
                 if num_nodes < 0 {
                     return Err(negative_array_size(num_nodes));
                 }
@@ -2848,7 +2879,7 @@ impl FieldEntry {
 /// The graph of one field, read from the `.vex` file on demand.
 ///
 /// Equivalent to `Lucene99HnswVectorsReader.OffHeapHnswGraph`
-/// (`Lucene99HnswVectorsReader.java:529-655`). As in Java, nothing read off
+/// (`Lucene99HnswVectorsReader.java:544-657`). As in Java, nothing read off
 /// disk is validated here beyond what Java's own array and reader accesses
 /// check: an out-of-range level or block raises
 /// `ArrayIndexOutOfBoundsException`, a node missing from its level is sought
@@ -2910,7 +2941,7 @@ fn java_binary_search(array: &[i32], key: i32) -> i32 {
 
 impl OffHeapHnswGraph {
     /// Equivalent to the `OffHeapHnswGraph(FieldEntry, IndexInput)`
-    /// constructor (`Lucene99HnswVectorsReader.java:546-565`), step by step:
+    /// constructor (`Lucene99HnswVectorsReader.java:561-580`), step by step:
     /// the graph slice, the entry node, the offsets reader over a lazy
     /// `randomAccessSlice` (`DirectMonotonicReader.getInstance` dereferences
     /// a `null` meta), the `M * 2` neighbour buffer and the per-level index
@@ -3006,7 +3037,7 @@ impl OffHeapHnswGraph {
 
 impl HnswGraph for OffHeapHnswGraph {
     /// Equivalent to `OffHeapHnswGraph.seek(int, int)`
-    /// (`Lucene99HnswVectorsReader.java:567-597`).
+    /// (`Lucene99HnswVectorsReader.java:583-612`).
     fn seek(&mut self, level: i32, target: i32) -> Result<()> {
         let target_index = if level == 0 {
             target
@@ -3209,7 +3240,7 @@ mod tests {
             BufferedUpdates::default(),
             Arc::new(DefaultIOContext::default()),
         );
-        let read_state = SegmentReadState::new(dir.as_ref(), seg_info, field_infos, io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), seg_info, field_infos, io_ctx);
         (write_state, read_state)
     }
 
@@ -3263,10 +3294,10 @@ mod tests {
     /// `HnswGraphBuilder`'s constructor then builds a
     /// `GraphBuilderKnnCollector(min(beamWidth / 2, M * 3))` = `(0)`, whose
     /// `NeighborQueue` throws `IllegalArgumentException` from
-    /// `TernaryLongHeap(0)` (`HnswGraphBuilder.java:211-213`,
+    /// `TernaryLongHeap(0)` (`HnswGraphBuilder.java:214-216`,
     /// `TernaryLongHeap.java:55-63`). With no tiny-segments threshold the
     /// `FieldWriter` constructor builds the graph builder at once
-    /// (`Lucene99HnswVectorsWriter.java:745-748`), so `addField` fails with
+    /// (`Lucene99HnswVectorsWriter.java:796-799`), so `addField` fails with
     /// that error.
     #[test]
     fn a_beam_width_of_one_fails_the_graph_build_as_lucene_does() -> Result<()> {
@@ -3343,57 +3374,9 @@ mod tests {
         Ok(())
     }
 
-    /// `Lucene99HnswVectorsReader.getMergeInstance()` asks the flat reader for
-    /// its merge instance, which advises the raw `.vec` sequential, and
-    /// `finishMerge()` forwards to the flat reader, which reverts it
-    /// (`Lucene99HnswVectorsReader.java:145-153`).
-    #[test]
-    fn finish_merge_reaches_the_flat_reader() -> Result<()> {
-        use crate::codecs::lucene99::flat_vectors_format::tests::RecordingDirectory;
-
-        let recording = Arc::new(RecordingDirectory::default());
-        let dir = Arc::clone(&recording) as Arc<dyn crate::store::Directory>;
-        let seg_info = make_segment_info(&dir, 2)?;
-        let field_info = float_field_info("float_field", 0, 2)?;
-        let field_infos = FieldInfos::new(vec![field_info.clone()])?;
-        let seg_updates = BufferedUpdates::default();
-        let io_ctx = DefaultIOContext::default();
-        let (write_state, read_state) =
-            make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
-        let format = Lucene99HnswVectorsFormat::new();
-        {
-            let mut writer = format.fields_writer(&write_state)?;
-            let mut float_writer = match writer.add_field(&field_info)? {
-                FieldVectorWriter::Float(w) => w,
-                _ => panic!("expected float field writer"),
-            };
-            float_writer.add_value(0, vec![1.0, 0.0])?;
-            float_writer.add_value(1, vec![0.0, 1.0])?;
-            writer.flush(2, None)?;
-            writer.finish()?;
-            writer.close()?;
-        }
-
-        let reader = format.fields_reader(&read_state)?;
-        let mut merge_instance = reader.get_merge_instance()?;
-        assert_eq!(
-            recording.events(".vec", "update"),
-            vec![vec!["Sequential".to_string()]]
-        );
-        merge_instance.finish_merge()?;
-        let updates = recording.events(".vec", "update");
-        assert_eq!(updates.len(), 2, "finishMerge reaches the flat reader");
-        let mut reverted = updates[1].clone();
-        let mut opened = recording.events(".vec", "open")[0].clone();
-        reverted.sort();
-        opened.sort();
-        assert_eq!(reverted, opened);
-        Ok(())
-    }
-
     /// The reader is a `QuantizedVectorsReader` whose methods forward to the
     /// flat reader when it is a quantized one, and answer `null` otherwise
-    /// (`Lucene99HnswVectorsReader.java:74, 428-452`).
+    /// (`Lucene99HnswVectorsReader.java:74, 444-467`).
     #[test]
     fn the_reader_is_a_quantized_vectors_reader_over_its_flat_reader() -> Result<()> {
         use crate::codecs::lucene104::scalar_quantized_vectors::{
@@ -3444,13 +3427,102 @@ mod tests {
         assert_eq!(format.get_max_dimensions("any"), 1024);
     }
 
+    /// rmp #728: with a dense and a sparse field, over the plain and over the
+    /// scalar-quantized flat writer, the writer's memory is its shallow size,
+    /// the flat writer's memory and what each field holds itself: Lucene
+    /// 10.6.1's number after every fiftieth document (`CensusGapFixture
+    /// hnswRamFields`).
+    #[test]
+    fn ram_counts_the_flat_writer_once_as_lucene_does() -> Result<()> {
+        use crate::codecs::lucene104::scalar_quantized_vectors::Lucene104HnswScalarQuantizedVectorsFormat;
+
+        let n = 1000;
+        for kind in ["plain", "quantized"] {
+            let dir = Arc::new(ByteBuffersDirectory::new()) as Arc<dyn crate::store::Directory>;
+            let seg_info = make_segment_info(&dir, n)?;
+            let infos = [
+                float_field_info("dense", 0, 4)?,
+                float_field_info("sparse", 1, 4)?,
+            ];
+            let field_infos = FieldInfos::new(infos.to_vec())?;
+            let seg_updates = BufferedUpdates::default();
+            let io_ctx = DefaultIOContext::default();
+            let (write_state, read_state) =
+                make_states(&dir, &seg_info, &field_infos, &seg_updates, &io_ctx);
+            let format: Box<dyn KnnVectorsFormat> = if kind == "plain" {
+                Box::new(Lucene99HnswVectorsFormat::new())
+            } else {
+                Box::new(Lucene104HnswScalarQuantizedVectorsFormat::new())
+            };
+            let mut writer = format.fields_writer(&write_state)?;
+            let mut lines = Vec::new();
+            let mut previous = writer.ram_bytes_used();
+            let mut fields = Vec::new();
+            for (info, line) in infos.iter().zip(["one field", "two fields"]) {
+                let FieldVectorWriter::Float(field) = writer.add_field(info)? else {
+                    panic!("expected a float field writer");
+                };
+                fields.push(field);
+                lines.push(format!("{line}={}", writer.ram_bytes_used()));
+            }
+            for i in 0..n {
+                let vector = vec![
+                    (i * 37 % 101) as f32 / 7.0,
+                    (i * 53 % 97) as f32 / 3.0,
+                    (i % 13) as f32 * 0.5,
+                    i as f32 * 0.25,
+                ];
+                if i % 3 == 1 {
+                    fields[1].add_value(i, vector.clone())?;
+                }
+                fields[0].add_value(i, vector)?;
+                if i % 50 == 0 {
+                    let ram = writer.ram_bytes_used();
+                    assert!(
+                        ram > previous,
+                        "{kind}, document {i}: {ram} after {previous}"
+                    );
+                    previous = ram;
+                    lines.push(format!("doc{i}={ram}"));
+                }
+            }
+            drop(fields);
+            writer.flush(n, None)?;
+            lines.push(format!("flushed={}", writer.ram_bytes_used()));
+            writer.finish()?;
+            writer.close()?;
+            let java = crate::census_gap_tests::run_oracle_10_6_1(&[], &["hnswRamFields", kind]);
+            assert_eq!(lines, java.lines().collect::<Vec<_>>(), "{kind}");
+
+            // `Lucene99HnswVectorsReader.getFlatVectorsReader()`: the reader
+            // that serves the vectors of both fields.
+            let reader = format.fields_reader(&read_state)?;
+            let hnsw = reader
+                .as_any()
+                .and_then(|r| r.downcast_ref::<Lucene99HnswVectorsReader>())
+                .expect("the HNSW reader");
+            let flat = hnsw.get_flat_vectors_reader();
+            for name in ["dense", "sparse"] {
+                let served = reader.get_float_vector_values(name)?.expect("vectors");
+                let raw = flat.get_float_vector_values(name)?.expect("vectors");
+                assert_eq!(raw.size(), served.size(), "{kind} {name}");
+                for ord in 0..raw.size() {
+                    assert_eq!(raw.vector_value(ord)?, served.vector_value(ord)?);
+                }
+            }
+            reader.close()?;
+        }
+        Ok(())
+    }
+
     /// G-005, G-016 and G-406: the writer's `ramBytesUsed()` is its 72-byte
     /// shallow size plus, per field, the 56-byte `FieldWriter`, the flat field
     /// writer and the graph `addValue` builds vector by vector once the tiny
-    /// segment threshold is crossed (`Lucene99HnswVectorsWriter.java:242-249,
-    /// 765-782, 807-813`); the reader's is its shallow size, the field map and
-    /// the flat reader (`Lucene99HnswVectorsReader.java:264-268`). Compared
-    /// with `lucene-core-10.5.0.jar` (`CensusGapFixture hnswRam`).
+    /// segment threshold is crossed (`Lucene99HnswVectorsWriter.java:256-263,
+    /// 857-863`); the reader's is its shallow size, the field map and
+    /// the flat reader (`Lucene99HnswVectorsReader.java:268-272`). Compared
+    /// with `lucene-core-10.6.1.jar` (`CensusGapFixture hnswRam`): 10.5.0 left
+    /// the flat writer's own memory out (rmp #728).
     #[test]
     fn gap_g005_g016_g406_hnsw_ram_matches_lucene() -> Result<()> {
         use crate::util::Accountable;
@@ -3497,7 +3569,7 @@ mod tests {
             .and_then(|r| r.downcast_ref::<Lucene99HnswVectorsReader>())
             .expect("the HNSW reader");
         lines.push(format!("reader={}", hnsw.ram_bytes_used()));
-        let java: Vec<String> = crate::census_gap_tests::run_oracle(&[], &["hnswRam"])
+        let java: Vec<String> = crate::census_gap_tests::run_oracle_10_6_1(&[], &["hnswRam"])
             .lines()
             .map(str::to_string)
             .collect();
@@ -3508,7 +3580,7 @@ mod tests {
 
     /// G-109: an unknown vector encoding ordinal is
     /// `CorruptIndexException("Invalid vector encoding id: " + encodingId)`
-    /// (`Lucene99HnswVectorsReader.java:239-246`).
+    /// (`Lucene99HnswVectorsReader.java:244-250`).
     #[test]
     fn gap_g109_invalid_vector_encoding_id_message() {
         use crate::store::{DataOutput, MockIndexInput, MockIndexOutput};
@@ -3553,7 +3625,7 @@ mod tests {
     }
 
     /// G-405: `Lucene99HnswVectorsWriter.addField` has no `finished` check
-    /// (`Lucene99HnswVectorsWriter.java:105-120`): after `finish` it still
+    /// (`Lucene99HnswVectorsWriter.java:209-221`): after `finish` it still
     /// hands out a field writer, as Java's does.
     #[test]
     fn gap_g405_add_field_after_finish_has_no_finished_check() -> Result<()> {
@@ -3575,7 +3647,7 @@ mod tests {
 
     /// G-407, G-408 and G-409: `readFields` / `readField` / `FieldEntry.create`
     /// fail with Java's exceptions and messages
-    /// (`Lucene99HnswVectorsReader.java:195-260, 480-500`): an unknown field
+    /// (`Lucene99HnswVectorsReader.java:199-264, 495-515`): an unknown field
     /// number is `CorruptIndexException("Invalid field number: N")`; a
     /// similarity or dimension that disagrees with the `FieldInfo` is
     /// `IllegalStateException("Inconsistent ...")`; a negative level or node
@@ -3664,11 +3736,11 @@ mod tests {
 
     /// G-408 and G-412: an unknown field is `IllegalArgumentException("field=\"f\"
     /// not found")` from `getFieldEntryOrThrow`, also for
-    /// `getOffHeapByteSize` (`Lucene99HnswVectorsReader.java:286-293, 395-405`);
+    /// `getOffHeapByteSize` (`Lucene99HnswVectorsReader.java:296-303, 405-415`);
     /// a search with the other encoding names both
-    /// (`Lucene99HnswVectorsReader.java:295-307`); a `.vex` whose version
+    /// (`Lucene99HnswVectorsReader.java:305-317`); a `.vex` whose version
     /// differs from the `.vem` one is `CorruptIndexException("Format versions
-    /// mismatch: ...")` (`Lucene99HnswVectorsReader.java:170-185`).
+    /// mismatch: ...")` (`Lucene99HnswVectorsReader.java:174-189`).
     #[test]
     fn gap_g408_g412_reader_messages_as_java() -> Result<()> {
         let dir = Arc::new(ByteBuffersDirectory::new()) as Arc<dyn crate::store::Directory>;
@@ -3740,7 +3812,7 @@ mod tests {
     /// G-410 and G-411: `OffHeapHnswGraph` reads its node offsets through a
     /// `DirectMonotonicReader` over a `RandomAccessInput` slice and `seek`
     /// checks nothing Java does not: a level outside the graph raises
-    /// `ArrayIndexOutOfBoundsException` (`Lucene99HnswVectorsReader.java:567-597`).
+    /// `ArrayIndexOutOfBoundsException` (`Lucene99HnswVectorsReader.java:583-612`).
     #[test]
     fn gap_g410_g411_off_heap_graph_seek_as_java() -> Result<()> {
         use crate::codecs::hnsw::graph_provider::HnswGraphProvider;
@@ -3914,7 +3986,7 @@ mod tests {
     // accept_docs (rmp task #205)
     //
     // `Lucene99HnswVectorsReader.search` puts `acceptDocs` to three uses
-    // (`Lucene99HnswVectorsReader.java:331-361`): it caps the filtered document
+    // (`Lucene99HnswVectorsReader.java:341-371`): it caps the filtered document
     // count at the graph size, it turns the accepted documents into the
     // accepted ordinals the graph search may visit, and it compares that
     // filtered count against `HnswGraphSearcher.expectedVisitedNodes` to decide
@@ -4058,7 +4130,7 @@ mod tests {
         }
     }
 
-    /// `Lucene99HnswVectorsReader.search` (`Lucene99HnswVectorsReader.java:340-363`)
+    /// `Lucene99HnswVectorsReader.search` (`Lucene99HnswVectorsReader.java:350-373`)
     /// hands the graph search `new OrdinalTranslatedKnnCollector(knnCollector,
     /// scorer::ordToDoc)`: the caller's collector sees every visit and every
     /// collected document, translated, as the search makes them, not one
@@ -4071,7 +4143,7 @@ mod tests {
         let field_infos = FieldInfos::new(vec![field_info.clone()])?;
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         let mut collector = RecordingKnnCollector {
@@ -4153,7 +4225,7 @@ mod tests {
 
     /// `Lucene99HnswVectorsReader.search` returns on `knnCollector.k() == 0`
     /// before `scorerSupplier.get()` builds the scorer
-    /// (`Lucene99HnswVectorsReader.java:337-341`), so a target of the wrong
+    /// (`Lucene99HnswVectorsReader.java:347-351`), so a target of the wrong
     /// dimension is never checked. Java oracle
     /// (`oracle/passG2/LazyScorerOracle.java`): "k=0 returned visited=0",
     /// "k=1 threw java.lang.IllegalArgumentException: vector query dimension:
@@ -4166,7 +4238,7 @@ mod tests {
         let field_infos = FieldInfos::new(vec![field_info.clone()])?;
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         let mut zero = KCollector {
@@ -4201,7 +4273,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // Without deletions the three nearest vectors to [0, 0] are documents
@@ -4234,7 +4306,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // 54 of the 64 documents pass, which keeps the filtered count above the
@@ -4268,7 +4340,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // `k == numVectors` makes `doHnsw` false, so this is the exhaustive
@@ -4307,7 +4379,7 @@ mod tests {
         write_accept_docs_segment(&dir, &seg_info, &field_info, &field_infos, ACCEPT_DOCS_SIZE)?;
 
         let io_ctx = DefaultIOContext::default();
-        let read_state = SegmentReadState::new(dir.as_ref(), &seg_info, &field_infos, &io_ctx);
+        let read_state = SegmentReadState::new(dir.clone(), &seg_info, &field_infos, &io_ctx);
         let reader = Lucene99HnswVectorsFormat::new().fields_reader(&read_state)?;
 
         // Ten of the 64 documents pass, below the `expectedVisitedNodes(3, 64)
@@ -4360,7 +4432,7 @@ mod graph_merger_choice_tests {
     use super::*;
 
     /// `Lucene99HnswVectorsWriter.createGraphMerger`
-    /// (`Lucene99HnswVectorsWriter.java:628-647`): concurrent with the
+    /// (`Lucene99HnswVectorsWriter.java:670-691`): concurrent with the
     /// writer's `mergeExec`, or with an intra-merge executor and more than one
     /// worker.
     #[test]
@@ -4380,7 +4452,7 @@ mod graph_merger_choice_tests {
             GraphMergerChoice::Incremental
         );
         // The writer's own `mergeExec` wins whatever the merge offers
-        // (`Lucene99HnswVectorsWriter.java:633-636`).
+        // (`Lucene99HnswVectorsWriter.java:676-679`).
         let merge_exec = Arc::new(TaskExecutor::new(Arc::clone(&executor)));
         assert_eq!(
             choose_graph_merger(Some(&merge_exec), None, 4),
@@ -4389,8 +4461,8 @@ mod graph_merger_choice_tests {
     }
 
     /// `Lucene99HnswVectorsFormat(int, int, int, ExecutorService)` rejects an
-    /// executor for a single worker (`Lucene99HnswVectorsFormat.java:286-289`)
-    /// and keeps one for several (`:291-295`).
+    /// executor for a single worker (`Lucene99HnswVectorsFormat.java:289-292`)
+    /// and keeps one for several (`:294-298`).
     #[test]
     #[should_panic(expected = "No executor service is needed as we'll use single thread to merge")]
     fn a_single_worker_format_rejects_a_merge_executor() {
@@ -4438,7 +4510,7 @@ mod close_family_tests {
 
     /// The flat writer's constructor closes the `.vemf` it created when the
     /// `.vec` cannot be: `IOUtils.closeWhileHandlingException(this)`
-    /// (`Lucene99FlatVectorsWriter.java:132-136`).
+    /// (`Lucene99FlatVectorsWriter.java:137-141`).
     #[test]
     fn a_failed_flat_writer_constructor_closes_its_meta_output() {
         let (dir, _tracking, log) = tracking_directory();
@@ -4451,7 +4523,7 @@ mod close_family_tests {
     }
 
     /// The HNSW writer's constructor runs `IOUtils.closeWhileHandlingException(this)`
-    /// (`Lucene99HnswVectorsWriter.java:187-190`): `close()` closes the `.vem`
+    /// (`Lucene99HnswVectorsWriter.java:201-204`): `close()` closes the `.vem`
     /// and the flat writer it was handed, whose `.vemf` and `.vec` close.
     #[test]
     fn a_failed_hnsw_writer_constructor_closes_meta_and_the_flat_writer() {
@@ -4465,9 +4537,9 @@ mod close_family_tests {
     }
 
     /// `close()` is `IOUtils.close(meta, vectorIndex, flatVectorWriter,
-    /// flatVectorsReader)` (`Lucene99HnswVectorsWriter.java:648-656`), and the
+    /// flatVectorsReader)` (`Lucene99HnswVectorsWriter.java:693-703`), and the
     /// flat writer's is `IOUtils.close(meta, vectorData)`
-    /// (`Lucene99FlatVectorsWriter.java:353-356`): everything is closed in
+    /// (`Lucene99FlatVectorsWriter.java:358-361`): everything is closed in
     /// that order and the first failure is raised.
     #[test]
     fn writer_close_closes_everything_in_order_and_raises_the_first_failure() {
@@ -4488,7 +4560,7 @@ mod close_family_tests {
 
     /// A bad `.vec` header closes the `.vec` input:
     /// `IOUtils.closeWhileHandlingException(in)`
-    /// (`Lucene99FlatVectorsReader.java:169-173`).
+    /// (`Lucene99FlatVectorsReader.java:180-184`).
     #[test]
     fn a_bad_flat_data_header_closes_the_flat_input() {
         let (dir, tracking, log) = tracking_directory();
@@ -4498,14 +4570,14 @@ mod close_family_tests {
         let before = closed_of(&log, &ALL).len();
         rewrite_file(&tracking, "_0.vec", |bytes| bytes[6] ^= 0xff);
         Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(closed_of(&log, &ALL)[before..], ["_0.vemf", "_0.vec"]);
     }
 
     /// A bad `.vex` header closes the `.vex` input
-    /// (`Lucene99HnswVectorsReader.java:188-192`), then
+    /// (`Lucene99HnswVectorsReader.java:192-196`), then
     /// `IOUtils.closeWhileHandlingException(this)` closes the flat reader the
     /// constructor was handed (`Lucene99HnswVectorsReader.java:129-133`).
     #[test]
@@ -4517,7 +4589,7 @@ mod close_family_tests {
         let before = closed_of(&log, &ALL).len();
         rewrite_file(&tracking, "_0.vex", |bytes| bytes[6] ^= 0xff);
         Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap_err();
         // The metadata input is closed first, by its try-with-resources.
         assert_eq!(
@@ -4527,7 +4599,7 @@ mod close_family_tests {
     }
 
     /// `close()` is `IOUtils.close(flatVectorsReader, vectorIndex)`
-    /// (`Lucene99HnswVectorsReader.java:424-427`).
+    /// (`Lucene99HnswVectorsReader.java:439-442`).
     #[test]
     fn reader_close_closes_the_index_past_a_flat_reader_failure() {
         let (dir, _tracking, log) = tracking_directory();
@@ -4535,7 +4607,7 @@ mod close_family_tests {
         let fis = FieldInfos::default();
         write_empty(&dir, &info);
         let reader = Lucene99HnswVectorsFormat::new()
-            .fields_reader(&read_state(&*dir, &info, &fis))
+            .fields_reader(&read_state(&dir, &info, &fis))
             .unwrap();
         let before = closed_of(&log, &ALL).len();
         log.fail_close("_0.vec");

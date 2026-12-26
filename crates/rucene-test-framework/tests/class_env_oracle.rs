@@ -50,7 +50,7 @@ fn env() -> String {
         .map_or("null".to_string(), |s| s.to_string());
     let locale = rucene_test_framework::jdk::locale::get_default()
         .map_or("null".to_string(), |l| l.to_language_tag());
-    let tz = LuceneTestCase::get_default_time_zone().map_or("null", |t| t.get_id());
+    let tz = LuceneTestCase::get_default_time_zone().get_id();
     let info = rucene::util::default_info_stream().java_class_name();
     let flush = match LuceneTestCase::live_iwc_flush_mode() {
         LiveIWCFlushMode::ByRam => "BY_RAM",

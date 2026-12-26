@@ -522,7 +522,7 @@ impl FilterSpansAccept for PayloadCheckFilter {
 /// Equivalent to the private inner class
 /// `org.apache.lucene.queries.payloads.SpanPayloadCheckQuery.PayloadChecker`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java hands the matcher the postings'
+/// **Divergence from Lucene 10.6.1.** Java hands the matcher the postings'
 /// payload `BytesRef`, whose backing array holds the whole payload block, so
 /// the int and float matchers read four bytes from it at the payload's offset
 /// whatever the payload's length (`PayloadMatcherFactory.java:172,219`). The

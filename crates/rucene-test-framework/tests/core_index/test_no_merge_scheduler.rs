@@ -6,7 +6,7 @@
 //! * `testFinalSingleton` and `testMethodsOverridden` reflect on the class;
 //!   Rucene has no run-time reflection, so they compare declared lists.
 //!   **Expected to fail:** Java's `NoMergeScheduler` has one private
-//!   constructor (`NoMergeScheduler.java:33-35`); Rucene's is a public unit
+//!   constructor (`NoMergeScheduler.java:37-39`); Rucene's is a public unit
 //!   struct (plus `Default`), so `testFinalSingleton` reports that
 //!   divergence.
 

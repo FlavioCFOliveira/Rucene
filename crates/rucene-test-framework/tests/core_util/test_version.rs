@@ -2,7 +2,7 @@
 //!
 //! Java reflects over `Version.class.getDeclaredFields()`; Rust has no
 //! reflection, so [`VERSION_FIELDS`] declares the static `Version` fields of
-//! `Version.java` (10.5.0), in declaration order, with their names and
+//! `Version.java` (10.6.1), in declaration order, with their names and
 //! whether each carries `@Deprecated`.
 //!
 //! Java's `Version.parse` and `parseLeniently` throw `java.text.ParseException`,
@@ -58,7 +58,11 @@ const VERSION_FIELDS: &[(&str, Version, bool)] = &[
     ("LUCENE_10_3_1", Version::LUCENE_10_3_1, true),
     ("LUCENE_10_3_2", Version::LUCENE_10_3_2, true),
     ("LUCENE_10_4_0", Version::LUCENE_10_4_0, true),
-    ("LUCENE_10_5_0", Version::LUCENE_10_5_0, false),
+    ("LUCENE_10_5_0", Version::LUCENE_10_5_0, true),
+    ("LUCENE_10_5_1", Version::LUCENE_10_5_1, true),
+    ("LUCENE_10_5_2", Version::LUCENE_10_5_2, true),
+    ("LUCENE_10_6_0", Version::LUCENE_10_6_0, true),
+    ("LUCENE_10_6_1", Version::LUCENE_10_6_1, false),
     ("LATEST", Version::LATEST, false),
     ("LUCENE_CURRENT", Version::LUCENE_CURRENT, true),
 ];

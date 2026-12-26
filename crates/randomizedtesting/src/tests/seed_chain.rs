@@ -46,7 +46,7 @@ fn record(master: &str, suite: &str, wherein: &str, log: &Mutex<Vec<(String, Str
 }
 
 /// What `RandomizedRunner` does with `tests.seed`, a suite's decorators and
-/// its test methods (`RandomizedRunner.java:328-367`, `:681-750`,
+/// its test methods (`RandomizedRunner.java:335-374`, `:681-750`,
 /// `:820-845`, and the method seed of `determineMethodSeeds`, `:1685-1686`).
 fn run_suite(
     master: &str,

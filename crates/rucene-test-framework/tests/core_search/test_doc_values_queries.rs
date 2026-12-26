@@ -2,25 +2,24 @@
 //!
 //! Notes on the translation:
 //!
-//! * `testSortedNumericDocValuesRangeQueryRewrites(Random)` takes a
-//!   parameter, so `LuceneJUnit3MethodProvider` does not select it as a test
-//!   (`m.getParameterTypes().length == 0`); it is declared with its
-//!   parameter and is not run, as in Lucene.
 //! * `getClass().toString()` and `instanceOf(...)` over queries, suppliers
 //!   and iterators use the opt-in `as_any` downcasts against a declared list
 //!   of the classes the assertions name.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use randomizedtesting::jdk::random::Random;
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
 use rucene::codecs::lucene90::doc_values::Lucene90DocValuesFormat;
 use rucene::codecs::Codec;
-use rucene::document::doc_values_queries::SortedNumericDocValuesRangeQuery;
+use rucene::document::doc_values_queries::{
+    OrdinalRangeIteratorSupplier, SortedNumericDocValuesRangeQuery,
+};
 use rucene::document::{
-    Document, LongField, LongPoint, NumericDocValuesField, SortedDocValuesField,
-    SortedNumericDocValuesField, SortedSetDocValuesField, Store, StringField,
+    Document, DoubleDocValuesField, DoublePoint, LongPoint, NumericDocValuesField, NumericValue,
+    SortedDocValuesField, SortedNumericDocValuesField, SortedSetDocValuesField, Store, StoredField,
+    StringField,
 };
 use rucene::error::Result;
 use rucene::index::directory_reader;
@@ -28,16 +27,15 @@ use rucene::index::doc_values::DocValues;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::{IndexReader, IndexableField};
-use rucene::search::constant_score_scorer_supplier::{
-    ConstantScoreScorerSupplier, SingleIteratorSupplier,
-};
+use rucene::search::constant_score_scorer_supplier::ConstantScoreScorerSupplier;
+use rucene::search::index_or_doc_values_query::IndexOrDocValuesQuery;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::term_query::TermQuery;
 use rucene::search::two_phase_iterator::ScorerIterator;
 use rucene::search::{
     query_to_string, BooleanQueryBuilder, BoostQuery, ConstantScoreQuery, DocValuesRangeIterator,
     FieldExistsQuery, MatchAllDocsQuery, MatchNoDocsQuery, Occur, Query, ScoreMode, Sort,
-    SortField, SortFieldType, TopDocs,
+    SortField, SortFieldType, SortedNumericSortField, SortedSetSortField, TopDocs,
 };
 use rucene::util::{BytesRef, NumericUtils};
 use rucene_test_framework::hamcrest::{
@@ -48,9 +46,10 @@ use rucene_test_framework::search::query_utils::QueryUtils;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::term;
+use crate::core_search::test_boost_query::assert_query_equals;
 use crate::core_support::{
-    assert_equals, assert_equals_delta, assert_not_null, assert_null, class, random, test,
-    JavaHashSet,
+    assert_equals, assert_equals_delta, assert_equals_msg, assert_not_null, assert_null, class,
+    random, test, JavaHashSet,
 };
 
 /// `TestDocValuesQueries`.
@@ -135,13 +134,9 @@ pub fn class_def() -> Arc<Class> {
             ),
             // Not a JUnit3 test method: it declares a parameter.
             test("testSortedNumericDocValuesRangeQueryRewrites", || {
-                test_sorted_numeric_doc_values_range_query_rewrites(&*random())
+                test_sorted_numeric_doc_values_range_query_rewrites()
             })
             .params(&["java.util.Random"]),
-            test(
-                "testRewriteWorksWithPointsButNoSkipIndex",
-                test_rewrite_works_with_points_but_no_skip_index,
-            ),
             test(
                 "testPrimarySortDenseSortedDocValuesExactMatch",
                 test_primary_sort_dense_sorted_doc_values_exact_match,
@@ -149,6 +144,54 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testPrimarySortDenseNumericDocValuesExactMatch",
                 test_primary_sort_dense_numeric_doc_values_exact_match,
+            ),
+            test(
+                "testSortedNumericDocValuesRangeQueryRewrites",
+                test_sorted_numeric_doc_values_range_query_rewrites,
+            ),
+            test(
+                "testDocValueQueryWhenFieldNameIsAlsoUsedForPoints",
+                test_doc_value_query_when_field_name_is_also_used_for_points,
+            ),
+            test(
+                "testSortedNumericRangeQueryOptimizesWithConstantPrimary",
+                test_sorted_numeric_range_query_optimizes_with_constant_primary,
+            ),
+            test(
+                "testSortedNumericRangeQueryOptimizesWithEmptyPrimary",
+                test_sorted_numeric_range_query_optimizes_with_empty_primary,
+            ),
+            test(
+                "testSortedNumericRangeQueryDoesNotOptimizeWithActivePrimary",
+                test_sorted_numeric_range_query_does_not_optimize_with_active_primary,
+            ),
+            test(
+                "testSortedSetRangeQueryOptimizesWithConstantPrimary",
+                test_sorted_set_range_query_optimizes_with_constant_primary,
+            ),
+            test(
+                "testSortedSetRangeQueryOptimizesWithEmptyPrimary",
+                test_sorted_set_range_query_optimizes_with_empty_primary,
+            ),
+            test(
+                "testSortedSetRangeQueryDoesNotOptimizeWithActivePrimary",
+                test_sorted_set_range_query_does_not_optimize_with_active_primary,
+            ),
+            test(
+                "testRangeQueryDenseSkipperPrimarySortWithBlocksSortedNumeric",
+                test_range_query_dense_skipper_primary_sort_with_blocks_sorted_numeric,
+            ),
+            test(
+                "testRangeQueryDenseSkipperPrimarySortWithBlocksNumeric",
+                test_range_query_dense_skipper_primary_sort_with_blocks_numeric,
+            ),
+            test(
+                "testRangeQueryDenseSkipperPrimarySortWithBlocksSortedSet",
+                test_range_query_dense_skipper_primary_sort_with_blocks_sorted_set,
+            ),
+            test(
+                "testRangeQueryDenseSkipperPrimarySortWithBlocksSorted",
+                test_range_query_dense_skipper_primary_sort_with_blocks_sorted,
             ),
         ],
     )
@@ -534,7 +577,7 @@ fn assert_sorted_set_range_query_uses_two_phase_range_iterator_with_skipper(
             assert_not_null(&scorer_supplier);
             let scorer_supplier = scorer_supplier.as_mut().expect("asserted non-null");
             let constant_score = scorer_supplier.as_any_mut().and_then(|a| {
-                a.downcast_mut::<ConstantScoreScorerSupplier<SingleIteratorSupplier>>()
+                a.downcast_mut::<ConstantScoreScorerSupplier<OrdinalRangeIteratorSupplier>>()
             });
             Assert::assert_true_msg(
                 "scorerSupplier is not a ConstantScoreScorerSupplier",
@@ -1256,7 +1299,7 @@ fn assert_class_to_string_contains(query: &Arc<dyn Query>, part: &str) {
     crate::core_support::hamcrest::assert_contains_string(Some(&class_to_string), part);
 }
 
-fn test_sorted_numeric_doc_values_range_query_rewrites(_random: &dyn Random) -> Result<()> {
+fn test_sorted_numeric_doc_values_range_query_rewrites() -> Result<()> {
     let dir = LuceneTestCase::new_directory();
     {
         let iw = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
@@ -1310,9 +1353,12 @@ fn test_sorted_numeric_doc_values_range_query_rewrites(_random: &dyn Random) -> 
                 &searcher.rewrite(snrq("super_sparse", 250, 350))?,
                 "org.apache.lucene.search.MatchNoDocsQuery",
             );
-            assert_class_to_string_contains(
+            // A range that covers the field's only value but not every doc rewrites to a
+            // FieldExistsQuery (super_sparse has a value on a single doc).
+            let expected: Arc<dyn Query> = Arc::new(FieldExistsQuery::new("super_sparse"));
+            assert_query_equals(
+                &expected,
                 &searcher.rewrite(snrq("super_sparse", 174, 174))?,
-                "SortedNumericDocValuesRangeQuery",
             );
             assert_class_to_string_contains(
                 &searcher.rewrite(snrq("with_index", 0, 150))?,
@@ -1326,42 +1372,10 @@ fn test_sorted_numeric_doc_values_range_query_rewrites(_random: &dyn Random) -> 
                 &searcher.rewrite(snrq("with_index", 120, 150))?,
                 "SortedNumericDocValuesRangeQuery",
             );
-            assert_class_to_string_contains(
-                &searcher.rewrite(snrq("sparse", 0, 250))?,
-                "SortedNumericDocValuesRangeQuery",
-            );
-            drop(searcher);
-            reader.close()?;
-        }
-        iw.close()?;
-    }
-    dir.close()?;
-    Ok(())
-}
-
-fn test_rewrite_works_with_points_but_no_skip_index() -> Result<()> {
-    let dir = LuceneTestCase::new_directory();
-    {
-        let iw = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
-        for i in 0..100 {
-            let mut doc = Document::new();
-            doc.add(LongField::new("field", 100 + i, Store::NO));
-            iw.add_document(&doc)?;
-        }
-        iw.commit()?;
-        {
-            let reader = iw.get_reader()?;
-            let searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
-            // Query range [0, 50] is entirely below field range [100, 199]
-            let query = SortedNumericDocValuesField::new_slow_range_query("field", 0, 50);
-            let rewritten = searcher.rewrite(query)?;
-            assert_query_instance_of(&rewritten, "org.apache.lucene.search.MatchNoDocsQuery");
-
-            // Query range [0, 250] covers entire field range [100, 199]
-            // and all docs have a value
-            let query = SortedNumericDocValuesField::new_slow_range_query("field", 0, 250);
-            let rewritten = searcher.rewrite(query)?;
-            assert_query_instance_of(&rewritten, "org.apache.lucene.search.MatchAllDocsQuery");
+            // A range that covers every value of a sparse field (a value on all but one doc)
+            // rewrites to a FieldExistsQuery rather than staying a range query.
+            let expected: Arc<dyn Query> = Arc::new(FieldExistsQuery::new("sparse"));
+            assert_query_equals(&expected, &searcher.rewrite(snrq("sparse", 0, 250))?);
             drop(searcher);
             reader.close()?;
         }
@@ -1472,6 +1486,357 @@ fn do_test_primary_sort_dense_exact_match(
             &less_than_or_equal_to(i64::from(total_sizes[i]) + 2 * i64::from(skip_interval_size)),
         );
     }
+    drop(searcher);
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// GITHUB#16573: a field name used for both `DoublePoint` and
+/// (sorted-)numeric doc values must not let a point-stats-based range rewrite
+/// drop matching docs. Each exact-value query must find its one document,
+/// whether the doc values were written as raw double bits (as Solr does) or via
+/// `DoubleDocValuesField` (as Lucene does), and whether or not the query is
+/// wrapped in an `IndexOrDocValuesQuery`.
+fn test_doc_value_query_when_field_name_is_also_used_for_points() -> Result<()> {
+    let solr_field = "solr_p_d_dv";
+    let lucene_field = "lucene_p_d_dv";
+    let values = [
+        f64::from_bits(1), // Double.MIN_VALUE
+        f64::MAX,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        -f64::from_bits(1),
+        -f64::MAX,
+    ];
+    let dir = LuceneTestCase::new_directory();
+    let iw = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
+    for val in values {
+        let mut doc = Document::new();
+        doc.add(DoublePoint::new(solr_field, &[val])?);
+        doc.add(NumericDocValuesField::new(solr_field, val.to_bits() as i64));
+        iw.add_document(&doc)?;
+
+        let mut doc = Document::new();
+        doc.add(DoublePoint::new(lucene_field, &[val])?);
+        doc.add(DoubleDocValuesField::new(lucene_field, val));
+        iw.add_document(&doc)?;
+    }
+    iw.commit()?;
+    iw.force_merge(1)?;
+    let reader = iw.get_reader()?;
+    assert_equals(
+        &1,
+        &(Arc::clone(&reader) as Arc<dyn IndexReader>)
+            .leaves()?
+            .len(),
+    );
+    let searcher = LuceneTestCase::new_searcher_wrap(Arc::clone(&reader), false);
+    let mut errors: Vec<String> = Vec::new();
+    for val in values {
+        let bits = val.to_bits() as i64;
+        let mut queries: Vec<Arc<dyn Query>> = Vec::new();
+        for field in [lucene_field, solr_field] {
+            queries.push(SortedNumericDocValuesField::new_slow_range_query(
+                field, bits, bits,
+            ));
+            // wrapping in IndexOrDocValuesQuery must not change the result
+            queries.push(Arc::new(IndexOrDocValuesQuery::new(
+                DoublePoint::new_range_query(field, &[val], &[val])?,
+                SortedNumericDocValuesField::new_slow_range_query(field, bits, bits),
+            )));
+        }
+        for q in queries {
+            let h = searcher.search(Arc::clone(&q), 99999)?.total_hits;
+            if h.value() != 1 {
+                errors.push(format!("{} => {h:?}", query_to_string(&*q)));
+            }
+        }
+    }
+    assert_equals(&Vec::<String>::new(), &errors);
+    drop(searcher);
+    reader.close()?;
+    iw.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// The values of the primary sort field in the tests of
+/// `Sort.getPrimarySortField` below.
+#[derive(Clone, Copy, PartialEq)]
+enum Primary {
+    Constant,
+    Empty,
+    Varying,
+}
+
+/// The body the six `test...RangeQuery...Primary` methods share: ten documents
+/// sorted by `primary` then `secondary`, and the two-phase iterator of a range
+/// query on `secondary`.
+fn do_test_range_query_with_primary(sorted_set: bool, primary: Primary) -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let config = IndexWriterConfig::new();
+    config.set_codec(get_codec())?;
+    let ty = if sorted_set {
+        SortFieldType::String
+    } else {
+        SortFieldType::Long
+    };
+    config.set_index_sort(Sort::new_fields(vec![
+        SortField::new(Some("primary".to_string()), ty)?,
+        SortField::new(Some("secondary".to_string()), ty)?,
+    ])?)?;
+    let iw = IndexWriter::new(dir.as_directory(), config)?;
+    for i in 0..10i64 {
+        let mut doc = Document::new();
+        if sorted_set {
+            let val = format!("{i:03}");
+            match primary {
+                Primary::Constant => doc.add(SortedDocValuesField::indexed_field(
+                    "primary",
+                    nbr_str("constant"),
+                )),
+                Primary::Empty => {}
+                Primary::Varying => {
+                    doc.add(SortedDocValuesField::indexed_field(
+                        "primary",
+                        nbr_str(&val),
+                    ));
+                }
+            }
+            doc.add(SortedDocValuesField::indexed_field(
+                "secondary",
+                nbr_str(&val),
+            ));
+        } else {
+            match primary {
+                Primary::Constant => {
+                    doc.add(NumericDocValuesField::indexed_field("primary", 42));
+                }
+                Primary::Empty => {}
+                Primary::Varying => {
+                    doc.add(NumericDocValuesField::indexed_field("primary", i));
+                }
+            }
+            doc.add(NumericDocValuesField::indexed_field("secondary", i));
+        }
+        iw.add_document(&doc)?;
+    }
+    iw.force_merge(1)?;
+    iw.close()?;
+    let reader = directory_reader::open(dir.as_directory())?;
+    let searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+
+    let query = if sorted_set {
+        SortedSetDocValuesField::new_slow_range_query(
+            "secondary",
+            Some(nbr_str("003")),
+            Some(nbr_str("007")),
+            true,
+            true,
+        )
+    } else {
+        SortedNumericDocValuesField::new_slow_range_query("secondary", 3, 7)
+    };
+    let weight = query.create_weight(&searcher, ScoreMode::COMPLETE, 1.0)?;
+    let leaves = (Arc::clone(&reader) as Arc<dyn IndexReader>).leaves()?;
+    let mut scorer = weight.scorer(&leaves[0])?;
+    assert_not_null(&scorer.as_ref().map(|_| ()));
+    let has_two_phase = scorer
+        .as_mut()
+        .expect("not null")
+        .two_phase_iterator()
+        .is_some();
+    if primary == Primary::Varying {
+        // The primary is active, so getPrimarySortField returns "primary", not "secondary".
+        Assert::assert_true_msg(
+            "TwoPhaseIterator fallback should be used when secondary is not the effective primary",
+            has_two_phase,
+        );
+    } else {
+        // getPrimarySortField skips the primary and returns "secondary". The query should
+        // therefore use SortedSkipperScorerSupplier, which yields a plain range iterator.
+        Assert::assert_true_msg(
+            "SortedSkipperScorerSupplier should be used when primary sort is a no-op",
+            !has_two_phase,
+        );
+    }
+    drop((scorer, leaves, weight, searcher));
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// Verifies that `SortedNumericDocValuesRangeQuery` can use a secondary sort field to accelerate
+/// querying if the primary sort field is single-valued and therefore a no-op.
+fn test_sorted_numeric_range_query_optimizes_with_constant_primary() -> Result<()> {
+    do_test_range_query_with_primary(false, Primary::Constant)
+}
+
+/// Verifies that `SortedNumericDocValuesRangeQuery` can use a secondary sort field to accelerate
+/// querying if the primary sort field is empty and therefore a no-op.
+fn test_sorted_numeric_range_query_optimizes_with_empty_primary() -> Result<()> {
+    do_test_range_query_with_primary(false, Primary::Empty)
+}
+
+/// Verifies that `SortedNumericDocValuesRangeQuery` does not use a secondary sort field to
+/// accelerate querying if the primary sort field is a genuine sort field.
+fn test_sorted_numeric_range_query_does_not_optimize_with_active_primary() -> Result<()> {
+    do_test_range_query_with_primary(false, Primary::Varying)
+}
+
+/// Verifies that `SortedSetDocValuesRangeQuery` can use a secondary sort field to accelerate
+/// querying if the primary sort field is single-valued and therefore a no-op.
+fn test_sorted_set_range_query_optimizes_with_constant_primary() -> Result<()> {
+    do_test_range_query_with_primary(true, Primary::Constant)
+}
+
+/// Verifies that `SortedSetDocValuesRangeQuery` can use a secondary sort field to accelerate
+/// querying if the primary sort field is empty and therefore a no-op.
+fn test_sorted_set_range_query_optimizes_with_empty_primary() -> Result<()> {
+    do_test_range_query_with_primary(true, Primary::Empty)
+}
+
+/// Verifies that `SortedSetDocValuesRangeQuery` does not use a secondary sort field to
+/// accelerate querying if the primary sort field is a genuine sort field.
+fn test_sorted_set_range_query_does_not_optimize_with_active_primary() -> Result<()> {
+    do_test_range_query_with_primary(true, Primary::Varying)
+}
+
+/// `new BytesRef(new byte[] {(byte) v})`.
+fn byte_ref(v: i64) -> BytesRef {
+    BytesRef::new(vec![v as u8])
+}
+
+/// With a parent field only the blocks are sorted, by the sort key of their
+/// parent, so the value of a child says nothing about its position. The
+/// primary-sort shortcut, which derives a contiguous doc-ID range from the
+/// skipper, must not be used then, even if every document has a value.
+fn test_range_query_dense_skipper_primary_sort_with_blocks_sorted_numeric() -> Result<()> {
+    for reverse in [false, true] {
+        do_test_range_query_with_blocks(
+            SortedNumericSortField::with_reverse("field", SortFieldType::Long, reverse)?
+                .into_sort_field(),
+            |v| Arc::new(SortedNumericDocValuesField::indexed_field("field", v)),
+            |lo, hi| SortedNumericDocValuesField::new_slow_range_query("field", lo, hi),
+        )?;
+    }
+    Ok(())
+}
+
+fn test_range_query_dense_skipper_primary_sort_with_blocks_numeric() -> Result<()> {
+    for reverse in [false, true] {
+        do_test_range_query_with_blocks(
+            SortField::new_reverse(Some("field".to_string()), SortFieldType::Long, reverse)?,
+            |v| Arc::new(NumericDocValuesField::indexed_field("field", v)),
+            |lo, hi| NumericDocValuesField::new_slow_range_query("field", lo, hi),
+        )?;
+    }
+    Ok(())
+}
+
+fn test_range_query_dense_skipper_primary_sort_with_blocks_sorted_set() -> Result<()> {
+    for reverse in [false, true] {
+        do_test_range_query_with_blocks(
+            SortedSetSortField::new("field", reverse)?.into_sort_field(),
+            |v| Arc::new(SortedSetDocValuesField::indexed_field("field", byte_ref(v))),
+            |lo, hi| {
+                SortedSetDocValuesField::new_slow_range_query(
+                    "field",
+                    Some(byte_ref(lo)),
+                    Some(byte_ref(hi)),
+                    true,
+                    true,
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn test_range_query_dense_skipper_primary_sort_with_blocks_sorted() -> Result<()> {
+    for reverse in [false, true] {
+        do_test_range_query_with_blocks(
+            SortField::new_reverse(Some("field".to_string()), SortFieldType::String, reverse)?,
+            |v| Arc::new(SortedDocValuesField::indexed_field("field", byte_ref(v))),
+            |lo, hi| {
+                SortedDocValuesField::new_slow_range_query(
+                    "field",
+                    Some(byte_ref(lo)),
+                    Some(byte_ref(hi)),
+                    true,
+                    true,
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Indexes the blocks [child 2, parent 1] and [child 0, parent 0], sorted by
+/// the value of the parent, so the values by doc ID are [0, 0, 2, 1] when
+/// ascending (and [2, 1, 0, 0] descending). All documents have a value and the
+/// field has a skipper.
+fn do_test_range_query_with_blocks(
+    sort_field: SortField,
+    field_factory: fn(i64) -> Arc<dyn IndexableField>,
+    query_factory: fn(i64, i64) -> Arc<dyn Query>,
+) -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let config = IndexWriterConfig::new();
+    config.set_codec(get_codec())?;
+    config.set_parent_field(Some("parent".to_string()));
+    config.set_index_sort(Sort::new_fields(vec![sort_field])?)?;
+    let iw = RandomIndexWriter::new_with_config(&*random(), dir.as_directory(), config)?;
+
+    let document = |id: i32, value: i64| -> Result<Document> {
+        let mut doc = Document::new();
+        doc.add(StoredField::new_number("id", NumericValue::Int(id))?);
+        doc.add_shared(field_factory(value));
+        Ok(doc)
+    };
+    // id -> value
+    for b in [[0, 2, 1, 1], [2, 0, 3, 0]] {
+        let child = document(b[0], i64::from(b[1]))?;
+        let parent = document(b[2], i64::from(b[3]))?;
+        iw.add_documents(&vec![child, parent])?;
+    }
+    iw.force_merge(1)?;
+    let reader = iw.get_reader()?;
+    let searcher = LuceneTestCase::new_searcher_wrap(Arc::clone(&reader), false);
+    iw.close()?;
+
+    let values = [2, 1, 0, 0];
+    for lo in 0..=2 {
+        for hi in lo..=2 {
+            let mut expected: BTreeSet<i32> = BTreeSet::new();
+            for (id, &value) in values.iter().enumerate() {
+                if value >= lo && value <= hi {
+                    expected.insert(id as i32);
+                }
+            }
+            let query = query_factory(lo, hi);
+            let mut actual: BTreeSet<i32> = BTreeSet::new();
+            let stored_fields = searcher.stored_fields()?;
+            for sd in &searcher.search(Arc::clone(&query), 10)?.score_docs {
+                let doc = stored_fields.document(sd.doc)?;
+                match doc.get_field("id").and_then(|f| f.numeric_value()) {
+                    Some(NumericValue::Int(id)) => {
+                        actual.insert(id);
+                    }
+                    other => panic!("no int id: {other:?}"),
+                }
+            }
+            let message = format!("[{lo},{hi}]");
+            assert_equals_msg(Some(&message), &expected, &actual);
+            assert_equals_msg(
+                Some(&message),
+                &(expected.len() as i32),
+                &searcher.count(query)?,
+            );
+        }
+    }
+
     drop(searcher);
     reader.close()?;
     dir.close()?;

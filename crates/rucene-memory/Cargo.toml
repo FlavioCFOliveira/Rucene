@@ -1,11 +1,11 @@
 [package]
 name = "rucene-memory"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.100"
 authors = ["Flavio CF Oliveira"]
 license = "MIT"
-description = "Rust port of Apache Lucene 10.5.0 lucene/memory (MemoryIndex)."
+description = "Rust port of Apache Lucene 10.6.1 lucene/memory (MemoryIndex)."
 repository = "https://github.com/FlavioCFOliveira/Rucene"
 publish = false
 

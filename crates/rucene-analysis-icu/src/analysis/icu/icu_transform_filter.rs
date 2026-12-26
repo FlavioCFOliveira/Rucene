@@ -163,7 +163,7 @@ pub fn new_icu_transform_filter(
 ///
 /// Equivalent to the nested class `ICUTransformFilter.ReplaceableTermAttribute`.
 ///
-/// **Divergence from Lucene 10.5.0 (inherited).** Java wraps the term
+/// **Divergence from Lucene 10.6.1 (inherited).** Java wraps the term
 /// buffer itself (`token.buffer()`), edits it in place, and keeps the
 /// token's length in step (`token.setLength`, `token.resizeBuffer`).
 /// `Replaceable`'s methods take `&self` and the term is borrowed from the

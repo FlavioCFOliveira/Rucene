@@ -26,7 +26,9 @@ const MAX_DIMENSION_INDEX: usize = 4;
 macro_rules! range_doc_values_field {
     (
         $field_name:ident, $query_name:ident, $range:ident, $prim:ty,
-        $field_equiv:literal, $query_equiv:literal
+        $field_equiv:literal, $query_equiv:literal,
+        // `java.util.Arrays.equals` for arrays of `$prim`.
+        $array_equals:expr
     ) => {
         #[doc = concat!("A `", stringify!($range), "` stored as binary doc values.")]
         ///
@@ -336,7 +338,10 @@ macro_rules! range_doc_values_field {
             /// Equivalent to
             #[doc = concat!("`", $query_equiv, ".equals(Object)`.")]
             fn eq(&self, other: &Self) -> bool {
-                self.field == other.field && self.min == other.min && self.max == other.max
+                let equals: fn(&[$prim], &[$prim]) -> bool = $array_equals;
+                self.field == other.field
+                    && equals(&self.min, &other.min)
+                    && equals(&self.max, &other.max)
             }
         }
     };
@@ -383,7 +388,8 @@ range_doc_values_field!(
     IntRange,
     i32,
     "org.apache.lucene.document.IntRangeDocValuesField",
-    "org.apache.lucene.document.IntRangeSlowRangeQuery"
+    "org.apache.lucene.document.IntRangeSlowRangeQuery",
+    <[i32]>::eq
 );
 range_doc_values_field!(
     LongRangeDocValuesField,
@@ -391,7 +397,8 @@ range_doc_values_field!(
     LongRange,
     i64,
     "org.apache.lucene.document.LongRangeDocValuesField",
-    "org.apache.lucene.document.LongRangeSlowRangeQuery"
+    "org.apache.lucene.document.LongRangeSlowRangeQuery",
+    <[i64]>::eq
 );
 range_doc_values_field!(
     FloatRangeDocValuesField,
@@ -399,7 +406,8 @@ range_doc_values_field!(
     FloatRange,
     f32,
     "org.apache.lucene.document.FloatRangeDocValuesField",
-    "org.apache.lucene.document.FloatRangeSlowRangeQuery"
+    "org.apache.lucene.document.FloatRangeSlowRangeQuery",
+    crate::util::java_collections::java_arrays_equals_floats
 );
 range_doc_values_field!(
     DoubleRangeDocValuesField,
@@ -407,5 +415,6 @@ range_doc_values_field!(
     DoubleRange,
     f64,
     "org.apache.lucene.document.DoubleRangeDocValuesField",
-    "org.apache.lucene.document.DoubleRangeSlowRangeQuery"
+    "org.apache.lucene.document.DoubleRangeSlowRangeQuery",
+    crate::util::java_collections::java_arrays_equals_doubles
 );

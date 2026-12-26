@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.annotations.TestGroup`
-//! (randomizedtesting 2.8.1, `annotations/TestGroup.java`).
+//! (randomizedtesting 2.9.2, `annotations/TestGroup.java`).
 
 use super::AnnotationType;
 use crate::jdk::exception::illegal_argument;

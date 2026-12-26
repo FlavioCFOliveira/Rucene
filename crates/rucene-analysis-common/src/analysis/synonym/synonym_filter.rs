@@ -28,7 +28,7 @@ use rucene::analysis::{
 use rucene::error::{LuceneError, Result};
 use rucene::store::{ByteArrayDataInput, DataInput};
 use rucene::util::attribute::{AttributeSource, CapturedState};
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 use rucene::util::chars_ref::CharsRef;
 use rucene::util::fst::{Arc as FSTArc, Outputs};
 use rucene::util::refs::CharsRefBuilder;
@@ -352,7 +352,7 @@ impl SynonymFilterLogic {
             while buf_upto < buffer_len {
                 let code_point = code_point_at(&buffer, buf_upto, buffer_len);
                 let label = if self.ignore_case {
-                    case_folding::to_lower_case(code_point)
+                    case_expansion::to_lower_case(code_point)
                 } else {
                     code_point
                 };

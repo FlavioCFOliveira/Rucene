@@ -79,7 +79,7 @@ pub fn class_def() -> Arc<Class> {
 
 /// `assertSame(expected, actual)` over two automata.
 ///
-/// **Divergence from Lucene 10.5.0.** Java asserts that `Operations.repeat`
+/// **Divergence from Lucene 10.6.1.** Java asserts that `Operations.repeat`
 /// returned its argument itself (object identity); Rucene's operations take
 /// the automaton by reference and return a new value, so identity cannot
 /// hold. The port asserts the closest observable equivalent: the same

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestInstantiationTime`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `@BeforeClass` hooks
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `@BeforeClass` hooks
 //! run before instance initializers.
 
 use std::sync::{Arc, Mutex};

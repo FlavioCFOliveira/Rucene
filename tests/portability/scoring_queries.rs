@@ -1,5 +1,5 @@
 //! Positional and compound queries, counting, paging and shard merging
-//! against Apache Lucene Core 10.5.0 (rmp task #407).
+//! against Apache Lucene Core 10.6.1 (rmp task #407).
 //!
 //! The scoring corpus of `similarity_scores.rs` is defined by the same integer
 //! formulas here and in `ScoringQueriesFixture.java`, and indexed with the
@@ -551,15 +551,7 @@ fn query_report(path: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `ScoringQueriesFixture <mode> <dir>`: `(success, stdout, stderr)`.

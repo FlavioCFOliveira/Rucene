@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestHookMethodOrderWithExceptions`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): hook order when hooks
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): hook order when hooks
 //! throw.
 //!
 //! **Divergence.** The test compares the hook order under JUnit's

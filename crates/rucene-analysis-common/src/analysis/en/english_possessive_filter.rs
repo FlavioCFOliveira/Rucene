@@ -29,7 +29,7 @@ use rucene::util::attribute::AttributeSource;
 #[derive(Debug)]
 pub struct EnglishPossessiveFilterLogic {
     /// `private final CharTermAttribute termAtt = addAttribute(CharTermAttribute.class)`
-    /// (`EnglishPossessiveFilter.java:28`).
+    /// (`EnglishPossessiveFilter.java:26`).
     ///
     /// PERF: held, as Java holds it, instead of being looked up per token.
     term_att: AttributeHandle<dyn CharTermAttribute>,

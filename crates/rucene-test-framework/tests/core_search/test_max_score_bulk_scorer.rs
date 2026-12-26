@@ -12,12 +12,12 @@ use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
 use randomizedtesting::junit::Assert;
-use rucene::document::{Document, Store, StringField, TextField};
+use rucene::document::{Document, SortedNumericDocValuesField, Store, StringField, TextField};
 use rucene::error::Result;
 use rucene::index::directory_reader::{self, DirectoryReader};
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::index_writer_config::IndexWriterConfig;
-use rucene::index::{IndexReader, LeafReaderContext};
+use rucene::index::{DocAndFloatFeatureBuffer, IndexReader, LeafReaderContext};
 use rucene::search::bulk_scorer::BulkScorer;
 use rucene::search::constant_score_query::ConstantScoreQuery;
 use rucene::search::constant_score_scorer::ConstantScoreScorer;
@@ -29,10 +29,11 @@ use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::max_score_bulk_scorer::{MaxScoreBulkScorer, INNER_WINDOW_SIZE};
 use rucene::search::query_visitor::QueryVisitor;
 use rucene::search::scorable::Scorable;
-use rucene::search::scorer::Scorer;
+use rucene::search::scorer::{FilterScorer, Scorer};
 use rucene::search::scorer_supplier::ScorerSupplier;
 use rucene::search::segment_cacheable::SegmentCacheable;
 use rucene::search::similarities::Explanation;
+use rucene::search::two_phase_iterator::TwoPhaseIterator;
 use rucene::search::weight::{FilterWeight, Weight};
 use rucene::search::{
     BooleanQueryBuilder, BoostQuery, CollectionResult, LeafCollector, Occur, Query, ScoreMode,
@@ -42,7 +43,7 @@ use rucene_test_framework::search::random_approximation_query::RandomApproximati
 use rucene_test_framework::util::lucene_test_case::TestDirectory;
 use rucene_test_framework::util::LuceneTestCase;
 
-use crate::core_search::support::tq;
+use crate::core_search::support::{term, tq};
 use crate::core_support::{
     assert_equals, assert_equals_delta, assert_equals_msg, class, random, shuffle, test,
 };
@@ -92,6 +93,14 @@ pub fn class_def() -> Arc<Class> {
                 test_sparse_filter_uses_leap_frog,
             ),
             test("testDenseScorersUseBitSet", test_dense_scorers_use_bit_set),
+            test(
+                "testFilterGapSkipsBoundsComputationForEmptyPrefix",
+                test_filter_gap_skips_bounds_computation_for_empty_prefix,
+            ),
+            test(
+                "testTwoPhaseFilterUsesBitSet",
+                test_two_phase_filter_uses_bit_set,
+            ),
         ],
     )
 }
@@ -1097,6 +1106,7 @@ fn test_dense_scorers_use_bit_set() -> Result<()> {
     let w = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
     for i in 0..10000 {
         let mut doc = Document::new();
+        doc.add(*string_field("id", &i.to_string())?);
         if i % 2 == 0 {
             doc.add(*text("body", "dense1")?);
         }
@@ -1108,27 +1118,244 @@ fn test_dense_scorers_use_bit_set() -> Result<()> {
         }
         w.add_document(&doc)?;
     }
+    w.commit()?;
+
+    // Test without-delete paths
+    let reader = directory_reader::open(dir.as_directory())?;
+    assert_equals(&10000, &reader.num_docs());
+    assert_dense_scorers_use_bit_set(&reader, 500)?;
+
+    // Test with-delete paths
+    w.delete_documents_by_terms(vec![
+        // first window
+        term("id", "20"),
+        term("id", "21"),
+        // another window
+        term("id", "4101"),
+        term("id", "4102"),
+    ])?;
+    w.commit()?;
+    let new_reader = directory_reader::open_if_changed(Arc::clone(&reader))?
+        .unwrap_or_else(|| panic!("java.lang.NullPointerException"));
+    reader.close()?;
+    assert_equals(&9996, &new_reader.num_docs());
+    assert_dense_scorers_use_bit_set(&new_reader, 498)?;
+    new_reader.close()?;
     w.close()?;
+    dir.close()
+}
+
+/// The anonymous `LeafCollector` of `assertDenseScorersUseBitSet`.
+struct OneInTwentyCollector {
+    collected_docs: i32,
+}
+
+impl LeafCollector for OneInTwentyCollector {
+    fn set_scorer(&mut self, _scorer: &mut dyn Scorable) -> Result<()> {
+        Ok(())
+    }
+
+    fn collect(&mut self, doc: i32, _scorer: &mut dyn Scorable) -> CollectionResult<()> {
+        assert_equals(&1, &(doc % 20));
+        self.collected_docs += 1;
+        Ok(())
+    }
+}
+
+/// `(inner SHOULD disjunction) MUST` with `filter FILTER`.
+fn filtered_or(should: [Arc<dyn Query>; 2], filter: Arc<dyn Query>) -> Result<Arc<dyn Query>> {
+    let [a, b] = should;
+    let inner_or: Arc<dyn Query> = Arc::new(
+        BooleanQueryBuilder::new()
+            .add(a, Occur::SHOULD)?
+            .add(b, Occur::SHOULD)?
+            .build(),
+    );
+    Ok(Arc::new(
+        BooleanQueryBuilder::new()
+            .add(inner_or, Occur::MUST)?
+            .add(filter, Occur::FILTER)?
+            .build(),
+    ))
+}
+
+/// `private void assertDenseScorersUseBitSet(DirectoryReader, int)`.
+fn assert_dense_scorers_use_bit_set(
+    reader: &Arc<dyn DirectoryReader>,
+    expected_collected_docs: i32,
+) -> Result<()> {
+    let mut searcher = IndexSearcher::new(Arc::clone(reader) as Arc<dyn IndexReader>)?;
+    searcher.set_query_cache(None);
 
     // minScorerCost = min(5000, 5000) = 5000 >= filter.cost(500) → bitset path
-    let (reader, into_bit_set_calls, advance_calls) = count_filter_calls(&dir, "dense1", "dense2")?;
+    let counters = Arc::new(FilterCallCounters::default());
+    let scorer_counters = Arc::new(ScorerCallCounters::default());
+    let filter_query: Arc<dyn Query> = Arc::new(CountingFilterQuery {
+        delegate: tq("filter", "yes"),
+        counters: Arc::clone(&counters),
+    });
+    let counting = |text: &str| -> Arc<dyn Query> {
+        Arc::new(CountingScorerQuery {
+            delegate: tq("body", text),
+            counters: Arc::clone(&scorer_counters),
+        })
+    };
+    let outer_query = filtered_or([counting("dense1"), counting("dense2")], filter_query)?;
 
+    let rewritten = searcher.rewrite(outer_query)?;
+    let weight = searcher.create_weight(rewritten, ScoreMode::TOP_SCORES, 1.0)?;
+    let mut collector = OneInTwentyCollector { collected_docs: 0 };
+    for ctx in (Arc::clone(reader) as Arc<dyn IndexReader>).leaves()? {
+        if let Some(mut ss) = weight.scorer_supplier(&ctx)? {
+            let mut bs = max_score_bulk_scorer(&mut *ss)?;
+            let live_docs = ctx.leaf_reader().get_live_docs();
+            bs.score(
+                &mut collector,
+                live_docs.as_ref().map(|bits| &**bits as &dyn Bits),
+                0,
+                NO_MORE_DOCS,
+            )
+            .map_err(|e| e.into_lucene_error())?;
+        }
+    }
+    let into_bit_set_calls = counters.into_bit_set_calls.load(Ordering::SeqCst);
+    let advance_calls = counters.advance_calls.load(Ordering::SeqCst);
     Assert::assert_true_msg(
         &format!(
             "Expected intoBitSet() calls (bitset path) but got intoBitSet={into_bit_set_calls} advance={advance_calls}"
         ),
         into_bit_set_calls > 0,
     );
-    reader.close()?;
-    dir.close()?;
+    assert_equals(&expected_collected_docs, &collector.collected_docs);
+    assert_equals(
+        &collector.collected_docs,
+        &scorer_counters.scored_docs.load(Ordering::SeqCst),
+    );
     Ok(())
 }
 
-/// `intoBitSetCalls` and `advanceCalls`: the one-element arrays Java shares
+/// `ss.bulkScorer()`, checked to be a `MaxScoreBulkScorer`.
+fn max_score_bulk_scorer(ss: &mut dyn ScorerSupplier) -> Result<Box<dyn BulkScorer>> {
+    let bs = ss.bulk_scorer()?;
+    Assert::assert_true_msg(
+        &format!(
+            "Expected MaxScoreBulkScorer but got {}",
+            std::any::type_name_of_val(&*bs)
+        ),
+        bs.as_any()
+            .is_some_and(|a| a.downcast_ref::<MaxScoreBulkScorer>().is_some()),
+    );
+    Ok(bs)
+}
+
+/// If the filter has no matches for a long prefix of the doc ID space (e.g.
+/// because the filtered field correlates with the index sort),
+/// MaxScoreBulkScorer should consult the filter's position before computing
+/// outer-window score bounds, so that it never spends time computing bounds
+/// over the empty prefix. Concretely: the very first window for which bounds
+/// are computed should already start at or after the filter's first match,
+/// rather than at the requested `min`.
+///
+/// Port of `TestMaxScoreBulkScorer.testFilterGapSkipsBoundsComputationForEmptyPrefix`.
+fn test_filter_gap_skips_bounds_computation_for_empty_prefix() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+    let num_docs = 1000;
+    let filter_start = num_docs - 100; // filter only matches the last 100 docs
+    for i in 0..num_docs {
+        let mut doc = Document::new();
+        doc.add(*text("body", "dense1")?);
+        doc.add(*text("body", "dense2")?);
+        if i >= filter_start {
+            doc.add(*string_field("filter", "yes")?);
+        }
+        w.add_document(&doc)?;
+    }
+    w.close()?;
+
+    let reader = directory_reader::open(dir.as_directory())?;
+    let mut searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+    searcher.set_query_cache(None);
+
+    // Smallest `target`/`upTo` ever passed to advanceShallow()/getMaxScore() on an essential
+    // scorer. It should never be smaller than filterStart, since bounds should never be computed
+    // for the empty prefix before the filter's first match.
+    let counters = Arc::new(ScorerCallCounters::default());
+    let dense1: Arc<dyn Query> = Arc::new(CountingScorerQuery {
+        delegate: tq("body", "dense1"),
+        counters: Arc::clone(&counters),
+    });
+    let outer_query = filtered_or([dense1, tq("body", "dense2")], tq("filter", "yes"))?;
+
+    let rewritten = searcher.rewrite(outer_query)?;
+    let weight = searcher.create_weight(rewritten, ScoreMode::TOP_SCORES, 1.0)?;
+    for ctx in (Arc::clone(&reader) as Arc<dyn IndexReader>).leaves()? {
+        if let Some(mut ss) = weight.scorer_supplier(&ctx)? {
+            max_score_bulk_scorer(&mut *ss)?
+                .score(&mut NoOpCollector, None, 0, NO_MORE_DOCS)
+                .map_err(|e| e.into_lucene_error())?;
+        }
+    }
+
+    let min_target = counters
+        .min_advance_shallow_target
+        .load(Ordering::SeqCst)
+        .min(counters.min_get_max_score_up_to.load(Ordering::SeqCst));
+    Assert::assert_true_msg(
+        &format!(
+            "Expected advanceShallow()/getMaxScore() to never be called with a target before the \
+             filter's first match ({filter_start}), but saw target {min_target}"
+        ),
+        min_target >= filter_start,
+    );
+
+    drop(weight);
+    drop(searcher);
+    reader.close()?;
+    dir.close()
+}
+
+/// Port of `TestMaxScoreBulkScorer.testTwoPhaseFilterUsesBitSet`.
+fn test_two_phase_filter_uses_bit_set() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let w = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+    for i in 0..10000 {
+        let mut doc = Document::new();
+        doc.add(*text("body", "dense1")?);
+        doc.add(*text("body", "dense2")?);
+        doc.add(SortedNumericDocValuesField::indexed_field("filter", i % 20));
+        w.add_document(&doc)?;
+    }
+    w.close()?;
+
+    let reader = directory_reader::open(dir.as_directory())?;
+    let mut searcher = IndexSearcher::new(Arc::clone(&reader) as Arc<dyn IndexReader>)?;
+    searcher.set_query_cache(None);
+
+    let counters = Arc::new(FilterCallCounters::default());
+    let filter_query: Arc<dyn Query> = Arc::new(CountingFilterQuery {
+        delegate: SortedNumericDocValuesField::new_slow_range_query("filter", 1, 1),
+        counters: Arc::clone(&counters),
+    });
+    let outer_query = filtered_or([tq("body", "dense1"), tq("body", "dense2")], filter_query)?;
+    let top_docs = searcher.search(outer_query, 1000)?;
+    assert_equals(&500, &top_docs.total_hits.value());
+    Assert::assert_true_msg(
+        "Expected twoPhaseIntoBitSetCalls() to be called on the two-phase filter",
+        counters.two_phase_into_bit_set_calls.load(Ordering::SeqCst) > 0,
+    );
+    drop(searcher);
+    reader.close()?;
+    dir.close()
+}
+
+/// `intoBitSetCalls`, `twoPhaseIntoBitSetCalls` and `advanceCalls`: the
+/// one-element arrays Java shares
 /// with the query.
 #[derive(Debug, Default)]
 struct FilterCallCounters {
     into_bit_set_calls: AtomicI32,
+    two_phase_into_bit_set_calls: AtomicI32,
     advance_calls: AtomicI32,
 }
 
@@ -1244,6 +1471,19 @@ struct CountingScorerSupplier {
 impl ScorerSupplier for CountingScorerSupplier {
     fn get(&mut self, lead_cost: i64) -> Result<Box<dyn Scorer>> {
         let mut inner_scorer = self.inner_ss.get(lead_cost)?;
+        if let Some(two_phase) = inner_scorer.two_phase_iterator() {
+            let match_cost = two_phase.match_cost();
+            let cost = two_phase.approximation().cost();
+            return Ok(Box::new(ConstantScoreScorer::from_two_phase(
+                0.0,
+                self.score_mode,
+                Box::new(CountingTwoPhase {
+                    approximation: ApproximationOf { inner_scorer, cost },
+                    match_cost,
+                    counters: Arc::clone(&self.counters),
+                }),
+            )));
+        }
         let cost = inner_scorer.iterator().cost();
         let counting_iter = CountingIterator {
             inner_scorer,
@@ -1300,5 +1540,272 @@ impl DocIdSetIterator for CountingIterator {
     /// `FilterDocIdSetIterator.cost()`: `in.cost()`.
     fn cost(&self) -> i64 {
         self.cost
+    }
+}
+
+/// `innerTwoPhase.approximation()`, reached through the scorer that lends it.
+struct ApproximationOf {
+    inner_scorer: Box<dyn Scorer>,
+    /// `in.cost()`, read when the iterator is built: it is stable.
+    cost: i64,
+}
+
+impl ApproximationOf {
+    /// `innerTwoPhase`.
+    fn two_phase(&mut self) -> &mut dyn TwoPhaseIterator {
+        self.inner_scorer
+            .two_phase_iterator()
+            .expect("the scorer had a two-phase iterator when this was built")
+    }
+}
+
+impl DocIdSetIterator for ApproximationOf {
+    fn doc_id(&self) -> i32 {
+        self.inner_scorer.doc_id()
+    }
+
+    fn next_doc(&mut self) -> Result<i32> {
+        self.two_phase().approximation().next_doc()
+    }
+
+    fn advance(&mut self, target: i32) -> Result<i32> {
+        self.two_phase().approximation().advance(target)
+    }
+
+    fn cost(&self) -> i64 {
+        self.cost
+    }
+
+    fn doc_id_run_end(&mut self) -> Result<i32> {
+        self.two_phase().approximation().doc_id_run_end()
+    }
+}
+
+/// The anonymous `TwoPhaseIterator` of `CountingFilterQuery`, which counts
+/// `intoBitSet` calls.
+struct CountingTwoPhase {
+    approximation: ApproximationOf,
+    match_cost: f32,
+    counters: Arc<FilterCallCounters>,
+}
+
+impl TwoPhaseIterator for CountingTwoPhase {
+    fn approximation(&mut self) -> &mut dyn DocIdSetIterator {
+        &mut self.approximation
+    }
+
+    fn approximation_ref(&self) -> &dyn DocIdSetIterator {
+        &self.approximation
+    }
+
+    fn matches(&mut self) -> Result<bool> {
+        self.approximation.two_phase().matches()
+    }
+
+    fn match_cost(&self) -> f32 {
+        self.match_cost
+    }
+
+    fn into_bit_set(&mut self, up_to: i32, bit_set: &mut FixedBitSet, offset: i32) -> Result<()> {
+        self.counters
+            .two_phase_into_bit_set_calls
+            .fetch_add(1, Ordering::SeqCst);
+        self.approximation
+            .two_phase()
+            .into_bit_set(up_to, bit_set, offset)
+    }
+}
+
+/// `minAdvanceShallowTarget`, `minGetMaxScoreUpTo` and `scoredDocs`: the
+/// one-element arrays Java shares with the query.
+#[derive(Debug)]
+struct ScorerCallCounters {
+    min_advance_shallow_target: AtomicI32,
+    min_get_max_score_up_to: AtomicI32,
+    scored_docs: AtomicI32,
+}
+
+impl Default for ScorerCallCounters {
+    /// `{Integer.MAX_VALUE}`, `{Integer.MAX_VALUE}`, `{0}`.
+    fn default() -> Self {
+        ScorerCallCounters {
+            min_advance_shallow_target: AtomicI32::new(i32::MAX),
+            min_get_max_score_up_to: AtomicI32::new(i32::MAX),
+            scored_docs: AtomicI32::new(0),
+        }
+    }
+}
+
+/// A query wrapper that counts the smallest target/upTo ever passed to
+/// advanceShallow()/getMaxScore() on its scorer. This lets us detect whether
+/// MaxScoreBulkScorer computed score bounds for doc IDs before a given point,
+/// without exposing internal state.
+///
+/// `private static class CountingScorerQuery extends Query`.
+#[derive(Debug, Clone)]
+struct CountingScorerQuery {
+    delegate: Arc<dyn Query>,
+    counters: Arc<ScorerCallCounters>,
+}
+
+impl Query for CountingScorerQuery {
+    fn create_weight(
+        &self,
+        searcher: &IndexSearcher,
+        score_mode: ScoreMode,
+        boost: f32,
+    ) -> Result<Arc<dyn Weight>> {
+        let inner = self.delegate.create_weight(searcher, score_mode, boost)?;
+        Ok(Arc::new(CountingScorerWeight {
+            base: FilterWeight::with_query(Arc::new(self.clone()), inner),
+            counters: Arc::clone(&self.counters),
+        }))
+    }
+
+    fn visit(&self, visitor: &mut dyn QueryVisitor) {
+        self.delegate.visit(visitor);
+    }
+
+    fn to_query_string(&self, field: &str) -> String {
+        format!("CountingScorer({})", self.delegate.to_query_string(field))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn query_eq(&self, other: &dyn Query) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<CountingScorerQuery>()
+            .is_some_and(|csq| self.delegate.query_eq(&*csq.delegate))
+    }
+
+    fn query_hash(&self) -> i32 {
+        31i32
+            .wrapping_mul(self.class_hash())
+            .wrapping_add(self.delegate.query_hash())
+    }
+}
+
+/// The anonymous `FilterWeight` of `CountingScorerQuery.createWeight`.
+#[derive(Debug)]
+struct CountingScorerWeight {
+    base: FilterWeight,
+    counters: Arc<ScorerCallCounters>,
+}
+
+impl SegmentCacheable for CountingScorerWeight {
+    fn is_cacheable(&self, ctx: &LeafReaderContext) -> bool {
+        self.base.is_cacheable(ctx)
+    }
+}
+
+impl Weight for CountingScorerWeight {
+    fn get_query(&self) -> Arc<dyn Query> {
+        self.base.get_query()
+    }
+
+    fn explain(&self, context: &LeafReaderContext, doc: i32) -> Result<Explanation> {
+        self.base.explain(context, doc)
+    }
+
+    fn matches(
+        &self,
+        context: &LeafReaderContext,
+        doc: i32,
+    ) -> Result<Option<Arc<dyn rucene::search::matches::Matches>>> {
+        self.base.matches(context, doc)
+    }
+
+    fn count(&self, context: &LeafReaderContext) -> Result<i32> {
+        self.base.count(context)
+    }
+
+    fn scorer_supplier(
+        &self,
+        context: &LeafReaderContext,
+    ) -> Result<Option<Box<dyn ScorerSupplier>>> {
+        let Some(inner_ss) = self.base.inner.scorer_supplier(context)? else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(CountingScorerQuerySupplier {
+            inner_ss,
+            counters: Arc::clone(&self.counters),
+        })))
+    }
+}
+
+/// The anonymous `ScorerSupplier` of `CountingScorerQuery`'s weight.
+struct CountingScorerQuerySupplier {
+    inner_ss: Box<dyn ScorerSupplier>,
+    counters: Arc<ScorerCallCounters>,
+}
+
+impl ScorerSupplier for CountingScorerQuerySupplier {
+    fn get(&mut self, lead_cost: i64) -> Result<Box<dyn Scorer>> {
+        Ok(Box::new(CountingScorer {
+            base: FilterScorer::new(self.inner_ss.get(lead_cost)?),
+            counters: Arc::clone(&self.counters),
+        }))
+    }
+
+    fn cost(&self) -> i64 {
+        self.inner_ss.cost()
+    }
+}
+
+/// The anonymous `FilterScorer` of `CountingScorerQuery`.
+struct CountingScorer {
+    base: FilterScorer,
+    counters: Arc<ScorerCallCounters>,
+}
+
+impl Scorable for CountingScorer {
+    fn score(&mut self) -> Result<f32> {
+        self.base.score()
+    }
+}
+
+impl Scorer for CountingScorer {
+    fn doc_id(&self) -> i32 {
+        self.base.doc_id()
+    }
+
+    fn iterator(&mut self) -> &mut dyn DocIdSetIterator {
+        self.base.iterator()
+    }
+
+    fn two_phase_iterator(&mut self) -> Option<&mut dyn TwoPhaseIterator> {
+        self.base.two_phase_iterator()
+    }
+
+    fn advance_shallow(&mut self, target: i32) -> Result<i32> {
+        self.counters
+            .min_advance_shallow_target
+            .fetch_min(target, Ordering::SeqCst);
+        self.base.inner_mut().advance_shallow(target)
+    }
+
+    fn get_max_score(&mut self, up_to: i32) -> Result<f32> {
+        self.counters
+            .min_get_max_score_up_to
+            .fetch_min(up_to, Ordering::SeqCst);
+        self.base.inner_mut().get_max_score(up_to)
+    }
+
+    fn next_docs_and_scores(
+        &mut self,
+        up_to: i32,
+        live_docs: Option<&dyn Bits>,
+        buffer: &mut DocAndFloatFeatureBuffer,
+    ) -> Result<()> {
+        self.base
+            .inner_mut()
+            .next_docs_and_scores(up_to, live_docs, buffer)?;
+        self.counters
+            .scored_docs
+            .fetch_add(buffer.size as i32, Ordering::SeqCst);
+        Ok(())
     }
 }

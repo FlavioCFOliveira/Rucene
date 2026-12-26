@@ -2,7 +2,7 @@
 //! `BasePostingsFormatTestCase` suites reach (rmp #351):
 //!
 //! * `BlockPostingsEnum.intoBitSet` (`Lucene104PostingsReader.java:970-1033`)
-//!   and `docIDRunEnd` (`:1100-1128`) over packed and unary (dense) blocks.
+//!   and `docIDRunEnd` (`:1101-1128`) over packed and unary (dense) blocks.
 //! * `SegmentTermsEnum.seekExact(BytesRef, TermState)`
 //!   (`SegmentTermsEnum.java:1016-1035`, rmp #245) fed by the states
 //!   `IntersectTermsEnum.termState()` hands out, whose `termBlockOrd` is the

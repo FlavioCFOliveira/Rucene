@@ -21,7 +21,7 @@
 use rucene::analysis::{CharTermAttribute, TokenFilter, TokenFilterLogic, TokenStream};
 use rucene::error::Result;
 use rucene::util::attribute::AttributeSource;
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 
 use crate::jdk::character::code_point_at;
 
@@ -96,7 +96,7 @@ impl GreekLowerCaseFilterLogic {
              */
             0x03A2 /* reserved */ => 0x03C2, /* small final sigma */
 
-            _ => case_folding::to_lower_case(codepoint),
+            _ => case_expansion::to_lower_case(codepoint),
         }
     }
 }

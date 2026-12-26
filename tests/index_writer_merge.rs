@@ -1,14 +1,14 @@
 //! Segment merges driven by `IndexWriter`, end to end.
 //!
 //! Three merge-path defects kept every merge from producing a correct segment,
-//! and these tests pin the repaired path against Apache Lucene Core 10.5.0:
+//! and these tests pin the repaired path against Apache Lucene Core 10.6.1:
 //!
 //! * **rmp #213.** `SegmentMerger` never recorded the merged segment's
-//!   `minVersion` (`SegmentMerger.java:76-89`), so committing *any* merge
+//!   `minVersion` (`SegmentMerger.java:78-91`), so committing *any* merge
 //!   failed in `SegmentInfos::apply_merge_changes` with "All segments must
 //!   record the minVersion for indices created on or after Lucene 7".
 //! * **rmp #215.** `MergeState` held the readers' search instances instead of
-//!   their merge instances (`MergeState.java:134-168`). The stored-fields bulk
+//!   their merge instances (`MergeState.java:135-168`). The stored-fields bulk
 //!   copy only works on a merge instance — `isLoaded` refuses anything else —
 //!   so the first test below also covers it.
 //! * **rmp #200.** The vector writers walked the segments themselves instead of
@@ -21,10 +21,10 @@
 //! # Where the expected bytes come from
 //!
 //! Each `LUCENE_*` table holds the vector files of the segment a real Lucene
-//! 10.5.0 `IndexWriter.forceMerge(1)` wrote for the documents of
+//! 10.6.1 `IndexWriter.forceMerge(1)` wrote for the documents of
 //! [`vec_doc`]: the output of `MergedVectorsFixture` in
 //! `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar MergedVectorsFixture.java <dir>
+//! (`java -cp lucene-core-10.6.1.jar MergedVectorsFixture.java <dir>
 //! <default|sq|hnswsq|sq-then-hnswsq> <true|false|graph>`).
 //! A segment id is random, so a forced merge here cannot reproduce Lucene's;
 //! those comparisons skip the sixteen id bytes of the header and the CRC of
@@ -82,7 +82,17 @@ use rucene::search::{
 use rucene::store::{ByteBuffersDirectory, Directory, DEFAULT_IO_CONTEXT};
 use rucene::util::Version;
 
+/// Registers the codec and fixes `lucene.useScalarFMA` to `false`.
+///
+/// `Constants.HAS_FAST_SCALAR_FMA` depends on the processor, and a fused
+/// multiply-add changes the quantized vectors Lucene writes. The recorded
+/// checksums are those of Lucene with `-Dlucene.useScalarFMA=false`; the
+/// environment variable is this port's form of that system property. It is
+/// set before any vector computation reads the constant, which is evaluated
+/// once.
 fn ensure_codec() {
+    static PIN: std::sync::Once = std::sync::Once::new();
+    PIN.call_once(|| std::env::set_var("lucene.useScalarFMA", "false"));
     let _ = rucene::codecs::register_codec("Lucene104", Lucene104Codec::new());
 }
 
@@ -241,7 +251,7 @@ impl Codec for SwitchingCodec {
 }
 
 // ---------------------------------------------------------------------------
-// Lucene 10.5.0 reference files (MergedVectorsFixture)
+// Lucene 10.6.1 reference files (MergedVectorsFixture)
 // ---------------------------------------------------------------------------
 
 /// Vector files of the merged segment, case `default false`.
@@ -370,45 +380,45 @@ const LUCENE_SQ_NO_DELETIONS: &[(&str, &str)] = &[
 const LUCENE_SQ_DELETIONS: &[(&str, &str)] = &[
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vec",
-        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744461746100000000878a\
-         a2302188325d88880697c5233853274c7563656e653130345363616c61725175616e74697a656456\
+        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d617444617461000000002f01\
+         1839796a868130a0ff4db57f9d27274c7563656e653130345363616c61725175616e74697a656456\
          6563746f7273466f726d61745f300000000000000000000000000000000000000000000000000000\
          0000000000000000000000000000803f000000400000004000004040000020400000a04000006040\
          00c802c603c505c30000000000000000000000000000000000000000000000000000000000000000\
          00008040000000c00000010000000100ff7f0000ffff000000000000000000000000000000000000\
-         00000000000000000000000000000000c02893e800000000000000008b0f0886",
+         00000000000000000000000000000000c02893e80000000000000000f211d298",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vemf",
-        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744d65746100000000878a\
-         a2302188325d88880697c5233853274c7563656e653130345363616c61725175616e74697a656456\
+        "3fd76c171d4c7563656e653939466c6174566563746f7273466f726d61744d657461000000002f01\
+         1839796a868130a0ff4db57f9d27274c7563656e653130345363616c61725175616e74697a656456\
          6563746f7273466f726d61745f300100000001000000000000008001200204000000ffffffffffff\
          ffff0000000000000000ffffff020000000000000000000000a001080204000000ffffffffffffff\
          ff0000000000000000ffffff030000000100000000000000c001100202000000d000000000000000\
          0e00000000000000000009de000000000000001000000000000000000000803f0000000000000000\
          0000000000000000000400000001000000000000008002000100000000feffffffffffffff000000\
-         0000000000ffffffffffffffc02893e80000000000000000e8891bae",
+         0000000000ffffffffffffffc02893e80000000000000000bcaead58",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.vemq",
         "3fd76c17294c7563656e653130345363616c61725175616e74697a6564566563746f7273466f726d\
-         61744d65746100000000878aa2302188325d88880697c5233853274c7563656e653130345363616c\
+         61744d657461000000002f011839796a868130a0ff4db57f9d27274c7563656e653130345363616c\
          61725175616e74697a6564566563746f7273466f726d61745f30010000000100000000000000026c\
          480400000020400000104000003541ffffffffffffffff0000000000000000ffffff030000000100\
-         00000000000002b40124020000008040000000c00000a041d8000000000000000e00000000000000\
+         00000000000002b40124020000000040000080bf0000a040d8000000000000000e00000000000000\
          000009e6000000000000001000000000000000000000803f00000000000000000000000000000000\
          0004000000010000000000000001e8010000feffffffffffffff0000000000000000ffffffffffff\
-         ffc02893e80000000000000000c4d9d13b",
+         ffc02893e8000000000000000024092b11",
     ),
     (
         "_2_Lucene104ScalarQuantizedVectorsFormat_0.veq",
         "3fd76c17294c7563656e653130345363616c61725175616e74697a6564566563746f7273466f726d\
-         61744461746100000000878aa2302188325d88880697c5233853274c7563656e653130345363616c\
+         617444617461000000002f011839796a868130a0ff4db57f9d27274c7563656e653130345363616c\
          61725175616e74697a6564566563746f7273466f726d61745f30000000ff000020c00000a0bf0000\
          fa40ff00000000ff000000bf000080be0000a03eff000000ff000000803e0000003f0000a03eff00\
-         0000ff000000a03f000020400000fa40ff00000000ff000080c0000000400000a041ff0000000000\
-         000000000000000000000000000000000000010000000100ff7f0000ffff0000c02893e800000000\
-         0000000079cb94e9",
+         0000ff000000a03f000020400000fa40ff00000000ff000000c00000803f0000a040ff000000ff00\
+         000080bf000000400000a040ff0000000000010000000100ff7f0000ffff0000c02893e800000000\
+         00000000ef808d76",
     ),
 ];
 
@@ -421,14 +431,14 @@ const LUCENE_SQ_DELETIONS: &[(&str, &str)] = &[
 fn vec_doc(i: i32, deletable: bool) -> Document {
     let mut doc = Document::new();
     doc.add(StoredField::new_string("id", format!("doc-{i}")).unwrap());
-    doc.add(KnnFloatVectorField::with_euclidean("f", &[i as f32, 1.0 + i as f32 * 0.5]).unwrap());
-    doc.add(KnnByteVectorField::with_euclidean("b", &[i as u8, (200 - i) as u8]).unwrap());
+    doc.add(KnnFloatVectorField::with_euclidean("f", [i as f32, 1.0 + i as f32 * 0.5]).unwrap());
+    doc.add(KnnByteVectorField::with_euclidean("b", [i as u8, (200 - i) as u8]).unwrap());
     if i % 2 == 0 {
         // Java's `-i` is an `int`, so document 0 stores +0.0, not -0.0.
-        doc.add(KnnFloatVectorField::with_euclidean("s", &[i as f32 * 2.0, (-i) as f32]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("s", [i as f32 * 2.0, (-i) as f32]).unwrap());
     }
     if deletable && (i == 1 || i == 4) {
-        doc.add(KnnFloatVectorField::with_euclidean("del", &[1.0]).unwrap());
+        doc.add(KnnFloatVectorField::with_euclidean("del", [1.0]).unwrap());
     }
     doc
 }
@@ -733,9 +743,9 @@ fn force_merge_turns_two_commits_into_one_segment_with_every_document() {
 ///
 /// During a merge Lucene mutates one `SegmentInfo`, shared by `IndexWriter`,
 /// `SegmentMerger`, `MergeState` and every codec writer: `setMaxDoc`
-/// (`MergeState.java:173`), `minVersion` (`SegmentMerger.java:89`), the
+/// (`MergeState.java:173`), `minVersion` (`SegmentMerger.java:91`), the
 /// stored-fields mode attribute (`Lucene90StoredFieldsFormat.java:142`) and the
-/// files (`IndexWriter.java:5404`, `Lucene99SegmentInfoFormat.java:176`). The
+/// files (`IndexWriter.java:5750`, `Lucene99SegmentInfoFormat.java:176`). The
 /// expected values were measured on a real Lucene 10.5.0 `IndexWriter` running
 /// the same two commits and `forceMerge(1)`: `maxDoc=2 minVersion=10.5.0
 /// compound=false`, `attributes={Lucene90StoredFieldsFormat.mode=BEST_SPEED}`,
@@ -800,7 +810,7 @@ fn graph_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -808,7 +818,7 @@ fn graph_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -836,7 +846,7 @@ fn wide_graph_doc(i: i32) -> Document {
         .collect();
     doc.add(KnnFloatVectorField::with_euclidean("f", &f).unwrap());
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc
@@ -1036,7 +1046,7 @@ fn knn_hits(dir: &Arc<dyn Directory>, query: Arc<dyn Query>) -> Vec<(i32, u32)> 
 
 /// A merge whose segment is large enough for a graph builds it in the second
 /// phase and writes Lucene's graph and metadata: the deferred work of
-/// `Lucene99HnswVectorsWriter.mergeOneField` (`Lucene99HnswVectorsWriter.java:423-461`),
+/// `Lucene99HnswVectorsWriter.mergeOneField` (`Lucene99HnswVectorsWriter.java:437-501`),
 /// through the flat vectors' own scorer.
 #[test]
 fn a_merged_segment_large_enough_gets_lucenes_hnsw_graph() {
@@ -1051,9 +1061,10 @@ fn a_merged_segment_large_enough_gets_lucenes_hnsw_graph() {
 }
 
 /// Merging into the HNSW scalar-quantized format builds the float field's
-/// graph through the quantized reader's `getRandomVectorScorerSupplierForMerge`
-/// and the byte field's through the flat scorer
-/// (`Lucene99HnswVectorsWriter.java:436-453`), and writes Lucene's files.
+/// graph with the scorer the flat writer prepared, or else with the quantized
+/// reader's `getRandomVectorScorerSupplierForMerge`, and the byte field's
+/// through the flat scorer
+/// (`Lucene99HnswVectorsWriter.java:457-473, 485-501`), and writes Lucene's files.
 ///
 /// The sources are written with the flat scalar-quantized format, as the
 /// fixture's `sq-then-hnswsq` case does by switching formats before
@@ -1125,7 +1136,7 @@ fn retarget_first_vemq_entry(dir: &dyn Directory, name: &str, from: i32, to: i32
 /// 10.5.0 fails `forceMerge` on that index with `IndexOutOfBoundsException:
 /// Index 0 out of bounds for length 0` from `MergedFloat32VectorValues.dimension()`
 /// (`KnnVectorsWriter.java:440`), called by `Lucene99FlatVectorsWriter.writeVectorData`
-/// (`:340`) (`SqMergeProbe` on the auditor's index). The merge runs into the
+/// (`:345`) (`SqMergeProbe` on the auditor's index). The merge runs into the
 /// flat scalar-quantized format and into the HNSW one, whose writer must not
 /// be left unusable.
 #[test]
@@ -1152,7 +1163,7 @@ fn a_merged_field_no_source_holds_fails_the_merge_without_a_panic() {
             // Under `ConcurrentMergeScheduler` the merge thread records the
             // tragedy and then closes the writer, and a `close` racing between
             // the two fails, in Lucene too (`IndexWriter.tragicEvent`,
-            // `IndexWriter.java:5868-5884`).
+            // `IndexWriter.java:6214-6230`).
             config
                 .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
                 .unwrap();
@@ -1161,14 +1172,14 @@ fn a_merged_field_no_source_holds_fails_the_merge_without_a_panic() {
         let writer = IndexWriter::new(Arc::clone(&dir), config()).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("w", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("w", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1231,7 +1242,7 @@ impl rucene::util::InfoStream for RecordingInfoStream {
 
 /// The scalar-quantized merge reports each float field's vector count on the
 /// `QVEC` component with Java's text
-/// (`Lucene104ScalarQuantizedVectorsWriter.java:333-336`). For this merge
+/// (`Lucene104ScalarQuantizedVectorsWriter.java:369-372`). For this merge
 /// Lucene 10.5.0 reports `Vectors' count:6` for `f` and `Vectors' count:3` for
 /// `s`, and nothing for the byte field `b` (`QvecProbe`).
 #[test]
@@ -1271,9 +1282,9 @@ fn the_quantized_merge_reports_each_fields_vector_count() {
 
 /// Segments that do not share their vector fields merge: the second segment's
 /// per-field reader answers "absent" for `v2`, Java's `null`
-/// (`PerFieldKnnVectorsFormat.java:285-293`), and the scalar-quantized writer
+/// (`PerFieldKnnVectorsFormat.java:286-294`), and the scalar-quantized writer
 /// skips it when it combines the centroids
-/// (`Lucene104ScalarQuantizedVectorsWriter.java:404-406, 449-452`).
+/// (`Lucene104ScalarQuantizedVectorsWriter.java:588-590, 633-636`).
 /// Lucene 10.5.0 merges the same two segments into one whose `v2` holds two
 /// vectors (`SqProbe`).
 #[test]
@@ -1291,14 +1302,14 @@ fn segments_that_do_not_share_their_vector_fields_merge() {
         let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 1.0]).unwrap());
-            doc.add(KnnFloatVectorField::with_euclidean("v2", &[1.0, i as f32]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 1.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v2", [1.0, i as f32]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
         for i in 0..2 {
             let mut doc = Document::new();
-            doc.add(KnnFloatVectorField::with_euclidean("v1", &[i as f32, 2.0]).unwrap());
+            doc.add(KnnFloatVectorField::with_euclidean("v1", [i as f32, 2.0]).unwrap());
             writer.add_document(&doc).unwrap();
         }
         writer.commit().unwrap();
@@ -1344,8 +1355,8 @@ fn force_merged_vectors_of_the_quantized_format_are_lucenes() {
 /// Merging segments with deleted documents writes Lucene's files byte for
 /// byte: the deleted vectors are left out, every survivor takes its merged
 /// document id, the `del` field keeps an entry with no vector, and the
-/// quantized format recomputes its centroid from every vector, deleted ones
-/// included, as `calculateCentroid` does.
+/// quantized format recomputes its centroid from the live vectors alone, as
+/// `calculateCentroid` does since GITHUB#16764.
 #[test]
 fn merged_vectors_without_the_deleted_documents_are_lucenes_byte_for_byte() {
     ensure_codec();
@@ -1386,7 +1397,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::with_euclidean(
             "f",
-            &[
+            [
                 ((i * 7919) % 1009) as f32 / 7.0,
                 ((i * 104729) % 1013) as f32 / 11.0,
             ],
@@ -1396,7 +1407,7 @@ fn flush_doc(i: i32) -> Document {
     doc.add(
         KnnFloatVectorField::new(
             "c",
-            &[
+            [
                 ((i * 31) % 97) as f32 + 1.0,
                 ((i * 17) % 89) as f32 / 3.0 + 0.5,
                 ((i * 13) % 83) as f32 / 7.0 + 0.25,
@@ -1406,7 +1417,7 @@ fn flush_doc(i: i32) -> Document {
         .unwrap(),
     );
     doc.add(
-        KnnByteVectorField::with_euclidean("b", &[((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
+        KnnByteVectorField::with_euclidean("b", [((i * 31) % 251) as u8, ((i * 17) % 241) as u8])
             .unwrap(),
     );
     doc.add(NumericDocValuesField::new("sort", -i64::from(i)));
@@ -1610,8 +1621,8 @@ const LUCENE_FLUSHES: &[(&str, bool, &[FileSummary])] = &[
 ///
 /// The HNSW and scalar-quantized writers add each field to their flat writer
 /// and keep the field writer it returns, as Java's do
-/// (`Lucene99HnswVectorsWriter.java:194-207`,
-/// `Lucene104ScalarQuantizedVectorsWriter.java:118-129`), so the flat writer
+/// (`Lucene99HnswVectorsWriter.java:208-221`,
+/// `Lucene104ScalarQuantizedVectorsWriter.java:133-144`), so the flat writer
 /// writes the raw vectors at its own flush, sorted when the segment is, and
 /// the scalar-quantized writer quantizes the vectors that buffer holds,
 /// against the centroid of the running sums its field writer kept.
@@ -1648,10 +1659,10 @@ fn a_flush_writes_lucenes_vector_files_with_every_format() {
 /// rmp #222: a segment flushed with `Lucene104HnswScalarQuantizedVectorsFormat`
 /// (`Lucene104HnswBinaryQuantizedVectorsFormat` on disk) reads its own float
 /// vectors back. `Lucene99HnswVectorsReader.getFloatVectorValues` delegates
-/// to its flat reader (`Lucene99HnswVectorsReader.java:240-243`), the
+/// to its flat reader (`Lucene99HnswVectorsReader.java:281-283`), the
 /// `Lucene104ScalarQuantizedVectorsReader`, which pairs the raw vectors its
 /// delegate holds with the quantized ones
-/// (`Lucene104ScalarQuantizedVectorsReader.java:230-275`): every document
+/// (`Lucene104ScalarQuantizedVectorsReader.java:249-314`): every document
 /// of `f` and `c` answers the vector it was indexed with.
 #[test]
 fn a_hnsw_quantized_segment_reads_every_float_vector_back() {

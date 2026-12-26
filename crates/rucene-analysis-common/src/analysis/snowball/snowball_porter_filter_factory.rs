@@ -18,7 +18,6 @@
 //! Factory for `SnowballFilter`, ported from
 //! `org.apache.lucene.analysis.snowball.SnowballPorterFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharArraySet, TokenStream};
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::snowball_filter::new_snowball_filter;
@@ -50,7 +50,7 @@ use crate::spi::{check_unknown_parameters, snowball_stemmer_classes, SnowballSte
 /// Equivalent to `org.apache.lucene.analysis.snowball.SnowballPorterFilterFactory`
 /// (since 3.1, SPI name `snowballPorter`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `inform` loads the stemmer
+/// **Divergence from Lucene 10.6.1.** Java's `inform` loads the stemmer
 /// class `"org.tartarus.snowball.ext." + language + "Stemmer"` with
 /// `ResourceLoader.newInstance(className, SnowballStemmer.class).getClass()`
 /// and `create` instantiates it reflectively. Rust has no runtime class
@@ -85,7 +85,7 @@ impl SnowballPorterFilterFactory {
     /// What `AbstractAnalysisFactory`'s constructor raises, and
     /// `IllegalArgumentException("Unknown parameters: " + args)` for a
     /// parameter left over.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let mut lang = AbstractAnalysisFactory::get_or(args, "language", "English");
         // it was called "German2" for eons, but snowball folded it into "German" and deleted "German2"
@@ -130,7 +130,7 @@ impl SnowballPorterFilterFactory {
         )
     }
 
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }
@@ -143,7 +143,7 @@ impl ResourceLoaderAware for SnowballPorterFilterFactory {
         self.stem_class = Some(
             snowball_stemmer_classes()
                 .read()
-                .expect("INVARIANT: no thread panics while holding the stemmer class table")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .new_instance(&class_name)?,
         );
 

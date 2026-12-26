@@ -1,5 +1,5 @@
 /*
- * Measures, from lucene-core-10.5.0, every observable value that the Rucene
+ * Measures, from lucene-core, every observable value that the Rucene
  * portability test `tests/portability/io_context_contracts.rs` asserts about
  * org.apache.lucene.store.IOContext and the things that read it.
  *
@@ -44,7 +44,7 @@ public final class RuceneIOContextFixture {
     MergeInfo mergeInfo = new MergeInfo(100, 1024, false, 1);
     FlushInfo flushInfo = new FlushInfo(10, 512);
 
-    // ---- the two static factories, IOContext.java:64 and :95 ----------------
+    // ---- the two static factories, IOContext.java:68 and :112 ----------------
     IOContext merge = IOContext.merge(mergeInfo);
     dump("merge", merge);
     System.out.println("merge.total_max_doc=" + merge.mergeInfo().totalMaxDoc());
@@ -60,7 +60,7 @@ public final class RuceneIOContextFixture {
     System.out.println(
         "flush.estimated_segment_size=" + flush.flushInfo().estimatedSegmentSize());
 
-    // ---- withHints is ignored by the merge and flush contexts ---------------
+    // ---- withHints of the merge and flush contexts: 10.5.0 ignores it, 10.6.1 applies it ----
     IOContext mergeHinted = merge.withHints(DataAccessHint.RANDOM, FileTypeHint.DATA);
     dump("merge_hinted", mergeHinted);
     System.out.println("merge_hinted.same_instance=" + (mergeHinted == merge));
@@ -69,7 +69,36 @@ public final class RuceneIOContextFixture {
     dump("flush_hinted", flushHinted);
     System.out.println("flush_hinted.same_instance=" + (flushHinted == flush));
 
-    // ---- the two constants, IOContext.java:52 and :60 -----------------------
+    // ---- IOContext.union(FileOpenHint...) and NoReuseHint, since 10.6 -------
+    // Reached by reflection, so that the fixture still compiles against 10.5.0.
+    try {
+      java.lang.reflect.Method union =
+          IOContext.class.getMethod("union", IOContext.FileOpenHint[].class);
+      IOContext.FileOpenHint noReuse =
+          (IOContext.FileOpenHint)
+              Class.forName("org.apache.lucene.store.NoReuseHint").getEnumConstants()[0];
+      IOContext mergeUnion =
+          (IOContext)
+              union.invoke(
+                  merge.withHints(DataAccessHint.SEQUENTIAL),
+                  (Object)
+                      new IOContext.FileOpenHint[] {noReuse, DataAccessHint.SEQUENTIAL});
+      dump("merge_union", mergeUnion);
+      try {
+        union.invoke(mergeUnion, (Object) new IOContext.FileOpenHint[] {DataAccessHint.RANDOM});
+        System.out.println("union_conflict.exception=none");
+      } catch (java.lang.reflect.InvocationTargetException e) {
+        System.out.println("union_conflict.exception=" + e.getCause().getClass().getName());
+        // The rest of the message lists a set, whose order varies.
+        String message = e.getCause().getMessage();
+        System.out.println(
+            "union_conflict.message_start=" + message.substring(0, message.indexOf('=')));
+      }
+    } catch (ReflectiveOperationException e) {
+      System.out.println("merge_union.absent=true");
+    }
+
+    // ---- the two constants, IOContext.java:54 and :65 -----------------------
     dump("default", IOContext.DEFAULT);
     dump("readonce", IOContext.READONCE);
 
@@ -85,7 +114,7 @@ public final class RuceneIOContextFixture {
     dump("readonce_hinted", readonceHinted);
     dump("readonce_after", IOContext.READONCE);
 
-    // ---- the default hints(Class) filter, IOContext.java:136 ----------------
+    // ---- the default hints(Class) filter, IOContext.java:163-165 ----------------
     System.out.println(
         "default_hinted.filter_data_access="
             + defaultHinted.hints(DataAccessHint.class).map(Object::toString).sorted()
@@ -96,7 +125,7 @@ public final class RuceneIOContextFixture {
     System.out.println(
         "merge.filter_data_access_count=" + merge.hints(DataAccessHint.class).count());
 
-    // ---- DefaultIOContext rejects two hints of one type, DefaultIOContext.java:30 ----
+    // ---- DefaultIOContext rejects two hints of one type, DefaultIOContext.java:37-39 ----
     try {
       new DefaultIOContext(DataAccessHint.RANDOM, DataAccessHint.SEQUENTIAL);
       System.out.println("two_of_one_type.threw=false");

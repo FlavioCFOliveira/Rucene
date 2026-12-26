@@ -21,7 +21,7 @@
 //! * classification — the `catch (… e)` side, via `is`, because Rust cannot
 //!   match on an exception class.
 //!
-//! # Divergence from Lucene 10.5.0
+//! # Divergence from Lucene 10.6.1
 //!
 //! Java's three classes are distinct types, so a `catch` clause can select one
 //! of them and a caller can hold, say, a `LockObtainFailedException` in a

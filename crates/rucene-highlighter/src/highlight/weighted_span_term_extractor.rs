@@ -838,10 +838,13 @@ impl WeightedSpanTermExtractor {
 
         let mut terms = PositionCheckingMap::new();
         self.token_stream = Some(token_stream);
-        let extracted = self.extract(query, boost, &mut terms);
-        let closed = self.close_internal_reader();
-        extracted?;
-        closed?;
+        // `finally { IOUtils.close(internalReader); }`: a failure to close
+        // replaces the body's.
+        rucene::util::IOUtils::try_finally(
+            self,
+            |extractor| extractor.extract(query, boost, &mut terms),
+            |extractor| extractor.close_internal_reader(),
+        )?;
 
         Ok(terms)
     }
@@ -872,22 +875,26 @@ impl WeightedSpanTermExtractor {
 
         let total_num_docs = reader.max_doc();
         let weighted_terms: Vec<String> = terms.keys().cloned().collect();
-        let scored = (|| -> Result<()> {
-            for key in &weighted_terms {
-                let weighted_span_term = terms.get_mut(key).expect("INVARIANT: a key of the map");
-                let doc_freq = reader.doc_freq(&Term::from_text_nullable_field(
-                    self.field_name.as_deref(),
-                    weighted_span_term.get_term(),
-                ))?;
-                // IDF algorithm taken from ClassicSimilarity class
-                let idf = ((total_num_docs as f64 / (doc_freq as f64 + 1.0)).ln() + 1.0) as f32;
-                weighted_span_term.weight *= idf;
-            }
-            Ok(())
-        })();
-        let closed = self.close_internal_reader();
-        scored?;
-        closed?;
+        // `finally { IOUtils.close(internalReader); }`: a failure to close
+        // replaces the body's.
+        rucene::util::IOUtils::try_finally(
+            &mut (),
+            |()| {
+                for key in &weighted_terms {
+                    let weighted_span_term =
+                        terms.get_mut(key).expect("INVARIANT: a key of the map");
+                    let doc_freq = reader.doc_freq(&Term::from_text_nullable_field(
+                        self.field_name.as_deref(),
+                        weighted_span_term.get_term(),
+                    ))?;
+                    // IDF algorithm taken from ClassicSimilarity class
+                    let idf = ((total_num_docs as f64 / (doc_freq as f64 + 1.0)).ln() + 1.0) as f32;
+                    weighted_span_term.weight *= idf;
+                }
+                Ok(())
+            },
+            |()| self.close_internal_reader(),
+        )?;
 
         Ok(terms)
     }

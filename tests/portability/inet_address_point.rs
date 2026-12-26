@@ -1,7 +1,7 @@
-//! `InetAddressPoint` against Apache Lucene Core 10.5.0 (rmp task #313).
+//! `InetAddressPoint` against Apache Lucene Core 10.6.1 (rmp task #313).
 //!
 //! The oracle is `InetAddressPointFixture.java`, launched from source against
-//! `lucene-core-10.5.0.jar`; the address list, the corpus and the query set
+//! `lucene-core-10.6.1.jar`; the address list, the corpus and the query set
 //! are defined by the same values and formulas here and there.
 //!
 //! * `values`: for every address of [`ADDRESSES`] — IPv4, IPv6, IPv4-mapped,
@@ -466,15 +466,7 @@ fn query_report(root: &Path) -> String {
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs `InetAddressPointFixture <args>` and returns its stdout; panics with

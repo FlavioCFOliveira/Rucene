@@ -347,14 +347,14 @@ pub fn is_upper_case_latin1(code_point: i32) -> bool {
 /// unit `unit` (a surrogate maps to itself), `(char)
 /// Character.toLowerCase((int) ch)`.
 pub fn to_lower_case_unit(unit: u16) -> u16 {
-    rucene::util::automaton::case_folding::to_lower_case(i32::from(unit)) as u16
+    rucene::util::automaton::case_expansion::to_lower_case(i32::from(unit)) as u16
 }
 
 /// `Character.toUpperCase(char)`: the simple uppercase mapping of the UTF-16
 /// unit `unit` (a surrogate maps to itself), `(char)
 /// Character.toUpperCase((int) ch)`.
 pub fn to_upper_case_unit(unit: u16) -> u16 {
-    rucene::util::automaton::case_folding::to_upper_case(i32::from(unit)) as u16
+    rucene::util::automaton::case_expansion::to_upper_case(i32::from(unit)) as u16
 }
 
 /// `java.lang.Character.UnicodeBlock`: one block of the Unicode Standard, as

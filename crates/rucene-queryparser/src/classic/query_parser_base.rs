@@ -46,7 +46,6 @@ use rucene::document::{DateTools, Resolution};
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::index::Term;
 use rucene::search::boolean_clause::BooleanClause;
-use rucene::search::boolean_query::BooleanQuery;
 use rucene::search::boost_query::BoostQuery;
 use rucene::search::fuzzy_query::{self, FuzzyQuery};
 use rucene::search::match_all_docs_query::MatchAllDocsQuery;
@@ -338,24 +337,6 @@ pub trait QueryParserBaseOps: QueryBuilderOps {
         q: Option<Arc<dyn Query>>,
     ) -> Result<()> {
         add_clause(self, clauses, conj, mods, q)
-    }
-
-    /// Adds clauses generated from analysis over text containing whitespace.
-    /// There are no operators, so the query's clauses can either be MUST (if
-    /// the default operator is AND) or SHOULD (default OR).
-    ///
-    /// If all of the clauses in the given Query are TermQuery-s, this method
-    /// flattens the result by adding the TermQuery-s individually to the
-    /// output clause list; otherwise, the given Query is added as a single
-    /// clause including its nested clauses.
-    ///
-    /// Equivalent to `addMultiTermClauses(List<BooleanClause>, Query)`.
-    fn add_multi_term_clauses(
-        &mut self,
-        clauses: &mut Vec<BooleanClause>,
-        q: Option<Arc<dyn Query>>,
-    ) {
-        add_multi_term_clauses(self, clauses, q)
     }
 
     /// Equivalent to `getFieldQuery(String, String, boolean)`.
@@ -827,51 +808,6 @@ pub fn add_clause<P: QueryParserBaseOps + ?Sized>(
     Ok(())
 }
 
-/// `QueryParserBase.addMultiTermClauses`: the body of
-/// [`QueryParserBaseOps::add_multi_term_clauses`].
-pub fn add_multi_term_clauses<P: QueryParserBaseOps + ?Sized>(
-    this: &mut P,
-    clauses: &mut Vec<BooleanClause>,
-    q: Option<Arc<dyn Query>>,
-) {
-    // We might have been passed a null query; the term might have been
-    // filtered away by the analyzer.
-    let Some(q) = q else {
-        return;
-    };
-    let boolean = q.as_any().downcast_ref::<BooleanQuery>();
-    let mut all_nested_term_queries = false;
-    if let Some(bq) = boolean {
-        all_nested_term_queries = true;
-        for clause in bq.clauses() {
-            if clause.query().as_term_query().is_none() {
-                all_nested_term_queries = false;
-                break;
-            }
-        }
-    }
-    if all_nested_term_queries {
-        if let Some(bq) = boolean {
-            clauses.extend(bq.clauses().iter().cloned());
-        }
-    } else {
-        let occur = if this.query_parser_base().operator == OR_OPERATOR {
-            Occur::SHOULD
-        } else {
-            Occur::MUST
-        };
-        if let Some(bq) = boolean {
-            for clause in bq.clauses() {
-                let c = this.new_boolean_clause(Arc::clone(clause.query()), occur);
-                clauses.push(c);
-            }
-        } else {
-            let c = this.new_boolean_clause(Arc::clone(&q), occur);
-            clauses.push(c);
-        }
-    }
-}
-
 /// `QueryParserBase.getFieldQuery(String, String, boolean)`: the body of
 /// [`QueryParserBaseOps::get_field_query`].
 ///
@@ -981,7 +917,7 @@ pub fn get_range_query<P: QueryParserBaseOps + ?Sized>(
     let locale = this.query_parser_base().locale.clone();
     let time_zone = this.query_parser_base().time_zone.clone();
     // `DateFormat.getDateInstance(DateFormat.SHORT, locale)` dereferences a
-    // `null` locale (`QueryParserBase.java:510`), outside the `try` blocks.
+    // `null` locale (`QueryParserBase.java:469`), outside the `try` blocks.
     let locale = crate::javacc::nn_owned(locale)?;
     let df = date_format::get_date_instance(date_format::SHORT, &locale)?;
     df.set_lenient(true);
@@ -1013,7 +949,7 @@ pub fn get_range_query<P: QueryParserBaseOps + ?Sized>(
             // the time is set to the latest possible time of that date to
             // really include all documents:
             // `Calendar.getInstance(timeZone, locale)` dereferences a `null`
-            // time zone (`QueryParserBase.java:527`), inside the `try`.
+            // time zone (`QueryParserBase.java:486`), inside the `try`.
             let time_zone = crate::javacc::nn(time_zone.as_ref())?;
             let mut cal = Calendar::get_instance(time_zone, &locale)?;
             cal.set_time(d2);
@@ -1645,7 +1581,7 @@ pub fn escape(s: &str) -> String {
 /// The `CommonQueryParserConfiguration` methods of Java's
 /// `QueryParserBase`, for every classic parser. None of them fails; the
 /// locale, the time zone and the rewrite method are stored as given, `None`
-/// for Java's `null` (`QueryParserBase.java:262-293`), and the parser throws
+/// for Java's `null` (`QueryParserBase.java:261-292`), and the parser throws
 /// the `NullPointerException` where it uses them.
 impl<T: QueryParserBaseOps + ?Sized> CommonQueryParserConfiguration for T {
     fn set_allow_leading_wildcard(&mut self, allow_leading_wildcard: bool) -> Result<()> {

@@ -1,7 +1,7 @@
-//! `TemporalMergePolicy` against Apache Lucene Core 10.5.0.
+//! `TemporalMergePolicy` against Apache Lucene Core 10.6.1.
 //!
 //! `TemporalMergeFixture` (`tests/fixtures/java-codec-harness`, run as
-//! `java -cp lucene-core-10.5.0.jar TemporalMergeFixture.java <index-dir>`)
+//! `java -cp lucene-core-10.6.1.jar TemporalMergeFixture.java <index-dir>`)
 //! writes, with Lucene's own `IndexWriter`, segments whose `ts` `LongPoint`
 //! values are seconds, milliseconds or microseconds of dates in 2000 and 2001,
 //! some in compound files, some with deletions, one without the field; then it
@@ -31,15 +31,7 @@ use rucene::util::{InfoStream, NoOutputInfoStream};
 const DAY: i64 = 86_400;
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// Runs the fixture over `index_dir` and returns its `<case> <spec>` lines.

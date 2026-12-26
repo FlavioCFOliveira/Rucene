@@ -156,7 +156,7 @@ impl Query for MultiTermQueryDocValuesWrapper {
     }
 
     fn query_hash(&self) -> i32 {
-        // `31 * classHash() + query.hashCode()` (`DocValuesRewriteMethod.java:80-82`).
+        // `31 * classHash() + query.hashCode()` (`DocValuesRewriteMethod.java:63-65`).
         31i32
             .wrapping_mul(self.class_hash())
             .wrapping_add((&*self.query as &dyn Query).query_hash())
@@ -167,7 +167,7 @@ impl Query for MultiTermQueryDocValuesWrapper {
 ///
 /// Equivalent to the anonymous `Terms` built by
 /// `MultiTermQueryDocValuesWrapper`'s weight in `getTermsEnum(values)`
-/// (`DocValuesRewriteMethod.java:96-142`), whose `iterator()` is
+/// (`DocValuesRewriteMethod.java:98-147`), whose `iterator()` is
 /// `values.termsEnum()` over the weight's own values object and whose
 /// statistics are unsupported. The object is shared through a lock because a
 /// [`Terms`] may be handed to another thread.
@@ -249,7 +249,7 @@ impl DocValuesWeightImpl {
     /// the terms present in `values`.
     ///
     /// Equivalent to the private `getTermsEnum(SortedSetDocValues)` of the
-    /// anonymous weight (`DocValuesRewriteMethod.java:96-142`).
+    /// anonymous weight (`DocValuesRewriteMethod.java:98-147`).
     fn get_terms_enum(
         query: &dyn MultiTermQuery,
         values: &Arc<Mutex<Box<dyn SortedSetDocValues>>>,
@@ -373,11 +373,7 @@ impl ScorerSupplier for DocValuesScorerSupplier {
         // termsEnum)` (`DocValuesRewriteMethod.java:164-174`) walks the terms
         // enum into the ordinal set, then keeps the values for the documents;
         // the walk is done here, before the values leave the shared handle.
-        let ord_count = values
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_value_count()?;
-        let ordinal_set = build_ordinal_set(&mut *terms_enum, ord_count)?;
+        let ordinal_set = build_ordinal_set(&mut *terms_enum)?;
         drop(terms_enum);
         let values = Arc::try_unwrap(values)
             .map_err(|_| {
@@ -432,7 +428,7 @@ mod shared_values_tests {
 
     /// Regression for rmp #668: the anonymous `Terms` of
     /// `getTermsEnum(values)` answers `values.termsEnum()` over the weight's
-    /// own values object (`DocValuesRewriteMethod.java:96-105`), the codec's
+    /// own values object (`DocValuesRewriteMethod.java:98-105`), the codec's
     /// `TermsDict` on Lucene90 values, and the query's terms enum yields the
     /// values' terms the query accepts.
     #[test]
@@ -457,7 +453,7 @@ mod shared_values_tests {
         ));
 
         // `values.termsEnum()` of Lucene90 values is the codec's own
-        // `TermsDict` (`Lucene90DocValuesProducer.java:1567-1570`).
+        // `TermsDict` (`Lucene90DocValuesProducer.java:1749-1752`).
         let terms = DocValuesTerms {
             values: Arc::clone(&values),
         };

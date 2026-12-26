@@ -11,7 +11,7 @@ import org.apache.lucene.index.Term;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Reports what Lucene 10.5.0's {@link PrefixCodedTerms} holds and what it costs, so the Rust port
+ * Reports what Lucene 10.6.1's {@link PrefixCodedTerms} holds and what it costs, so the Rust port
  * can be compared against the reference implementation rather than against its own arithmetic.
  *
  * <p>Two things are reported per case. The decoded term sequence proves the encoding round-trips

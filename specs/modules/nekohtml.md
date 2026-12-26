@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide the SAX HTML parser `org.cyberneko.html.parsers.SAXParser` that Lucene 10.5.0 `lucene/benchmark` (`byTask.feeds.DemoHTMLParser`) uses, with the same events for the same input (tag balancing, entity decoding, element and attribute name case).
+Provide the SAX HTML parser `org.cyberneko.html.parsers.SAXParser` that Lucene 10.6.1 `lucene/benchmark` (`byTask.feeds.DemoHTMLParser`) uses, with the same events for the same input (tag balancing, entity decoding, element and attribute name case).
 
 ## 2. Key classes / concepts ported
 
@@ -22,4 +22,4 @@ Provide the SAX HTML parser `org.cyberneko.html.parsers.SAXParser` that Lucene 1
 
 ## 4. Acceptance criteria
 
-- `DemoHTMLParser` over this crate passes Lucene's `TestHtmlParser` and equals Lucene 10.5.0 on the 49-document HTML corpus of rmp #611 (benchmark oracle), except the open lone-surrogate question of `DemoHTMLParser`'s title/body strings.
+- `DemoHTMLParser` over this crate passes Lucene's `TestHtmlParser` and equals Lucene 10.6.1 on the 49-document HTML corpus of rmp #611 (benchmark oracle), except the open lone-surrogate question of `DemoHTMLParser`'s title/body strings.

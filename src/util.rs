@@ -23,6 +23,7 @@ pub mod command_line_util;
 /// LZ4 and lowercase-ASCII compression utilities.
 pub mod compress;
 pub mod concurrent;
+pub mod decoding_reader;
 pub mod doc_id_set;
 pub mod extra;
 pub mod file_deleter;
@@ -46,10 +47,12 @@ pub mod paged_bytes;
 pub mod print_stream;
 pub mod quantization;
 pub mod query_builder;
+pub(crate) mod reentrant_lock;
 pub mod refs;
 pub mod resource_loader;
 pub mod ring_buffer;
 pub mod selector;
+mod simple_case_folding;
 pub mod sloppy_math;
 pub mod small_float;
 pub mod sorter;
@@ -141,7 +144,7 @@ pub use attribute::{
 };
 pub use automaton::{
     automata, operations, Automata, Automaton, AutomatonBuilder, AutomatonProvider, AutomatonType,
-    ByteRunAutomaton, ByteRunnable, CaseFolding, CharacterRunAutomaton, CompiledAutomaton,
+    ByteRunAutomaton, ByteRunnable, CaseExpansion, CharacterRunAutomaton, CompiledAutomaton,
     DeterminizeResult, FiniteStringsIterator, FrozenIntSet, IntSet, Lev1ParametricDescription,
     Lev1TParametricDescription, Lev2ParametricDescription, Lev2TParametricDescription,
     LevenshteinAutomata, LimitedFiniteStringsIterator, NFARunAutomaton, Operations,
@@ -427,7 +430,7 @@ impl BytesRef {
     /// the backing array fails, with the JVM's
     /// `ArrayIndexOutOfBoundsException`.
     ///
-    /// **Divergence from Lucene 10.5.0.** A lone surrogate the decoding
+    /// **Divergence from Lucene 10.6.1.** A lone surrogate the decoding
     /// produces becomes U+FFFD, since a Rust `String` cannot hold one (see
     /// [`utf16_to_string`](crate::analysis::character_utils::utf16_to_string)).
     ///
@@ -635,7 +638,7 @@ impl BytesRefBuilder {
 
     /// Returns the full underlying byte buffer for writing.
     ///
-    /// Equivalent to `BytesRefBuilder.bytes()` (`BytesRefBuilder.java:41-44`)
+    /// Equivalent to `BytesRefBuilder.bytes()` (`BytesRefBuilder.java:34-36`)
     /// when the caller writes through the returned array, as Java callers
     /// may.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
@@ -798,7 +801,7 @@ impl Display for BytesRefBuilder {
 // NumericUtils
 // ---------------------------------------------------------------------------
 
-/// Helpers to encode numeric values as sortable bytes, matching Lucene 10.5.0.
+/// Helpers to encode numeric values as sortable bytes, matching Lucene 10.6.1.
 pub struct NumericUtils;
 
 impl NumericUtils {
@@ -889,7 +892,7 @@ impl NumericUtils {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] `"a < b"` when `a < b`, the
-    /// `IllegalArgumentException` Java throws (`NumericUtils.java:124-126`).
+    /// `IllegalArgumentException` Java throws (`NumericUtils.java:125-126`).
     pub fn subtract(
         bytes_per_dim: usize,
         dim: usize,
@@ -937,7 +940,7 @@ impl NumericUtils {
     /// # Errors
     ///
     /// Returns [`LuceneErrorKind::IllegalArgument`] on overflow, the
-    /// `IllegalArgumentException` Java throws (`NumericUtils.java:165-167`).
+    /// `IllegalArgumentException` Java throws (`NumericUtils.java:166-167`).
     pub fn add(
         bytes_per_dim: usize,
         dim: usize,
@@ -983,7 +986,7 @@ impl NumericUtils {
     /// Equivalent to `NumericUtils.bigIntToSortableBytes(BigInteger, int,
     /// byte[], int)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java takes a `java.math.BigInteger`.
+    /// **Divergence from Lucene 10.6.1.** Java takes a `java.math.BigInteger`.
     /// The crate has no arbitrary-precision integer type and adopting one is a
     /// dependency decision reserved to the user (`CLAUDE.md` §13.3), so the
     /// value is passed in the form `BigInteger.toByteArray()` returns and
@@ -1336,7 +1339,7 @@ pub trait IntReader {
     fn read(&self, v: i64) -> i32;
 }
 
-/// Utility methods for group-varint encoding, matching Lucene 10.5.0.
+/// Utility methods for group-varint encoding, matching Lucene 10.6.1.
 pub struct GroupVIntUtil;
 
 impl GroupVIntUtil {
@@ -1416,20 +1419,12 @@ impl GroupVIntUtil {
 
     /// Reads a single group of four varints from a [`DataInput`].
     ///
-    /// Equivalent to the fall-through path of
-    /// `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`
-    /// (`GroupVIntUtil.java:92-96`).
-    ///
-    /// Lucene first tests, with `instanceof`, whether the input is both a
-    /// `RandomAccessInput` and an `IndexInput` and, when it is and four whole
-    /// ints remain, decodes the group branch-lessly through absolute reads
-    /// followed by a single `seek` (`GroupVIntUtil.java:75-90`). That path is
-    /// `read_group_vint_absolute`, which the postings reader takes over the
-    /// mapped bytes of its memory-mapped inputs. **Divergence from Lucene 10.5.0, declared:** an input reached
-    /// only as a `&mut dyn DataInput` cannot be asked `instanceof`, so it
-    /// always takes this fall-through path. Both paths decode the identical
-    /// bytes to the identical values and leave the input at the same
-    /// position, so only the speed of the call differs, never its result.
+    /// Equivalent to `GroupVIntUtil.readGroupVInt(DataInput, int[], int)`
+    /// (`GroupVIntUtil.java:66-97`): an input that is both a
+    /// `RandomAccessInput` and an `IndexInput`, with four whole ints left after
+    /// the flag, decodes the group branch-lessly through absolute reads
+    /// ([`DataInput::try_read_group_vint`]); any other reads each value at its
+    /// own width.
     ///
     /// # Errors
     ///
@@ -1439,6 +1434,9 @@ impl GroupVIntUtil {
         dst: &mut [i32],
         offset: usize,
     ) -> Result<(), LuceneError> {
+        if input.try_read_group_vint(dst, offset)? {
+            return Ok(());
+        }
         let flag = input.read_byte()? as usize;
 
         let n1_minus1 = flag >> 6;
@@ -1454,7 +1452,48 @@ impl GroupVIntUtil {
     }
 
     /// The branch-less path of `GroupVIntUtil.readGroupVInt(DataInput, int[],
-    /// int)` (`GroupVIntUtil.java:75-90`): decodes the group whose `flag` was
+    /// int)` (`GroupVIntUtil.java:75-90`) over an input that is both a
+    /// `RandomAccessInput` and an `IndexInput`: one absolute `readInt` per
+    /// value, masked to its length, then one `seek` past the group.
+    ///
+    /// Returns `false`, having read nothing, when fewer than four whole ints
+    /// follow the flag (`iin.length() - pos >= 4 * Integer.BYTES`).
+    ///
+    /// # Errors
+    ///
+    /// Returns any error raised by the input.
+    pub(crate) fn read_group_vint_random_access<I>(
+        input: &mut I,
+        dst: &mut [i32],
+        offset: usize,
+    ) -> Result<bool, LuceneError>
+    where
+        I: crate::store::RandomAccessInput + crate::store::IndexInput + ?Sized,
+    {
+        const INT_MASKS: [i32; 4] = [0xFF, 0xFFFF, 0xFF_FFFF, !0];
+        let mut pos = input.file_pointer()?;
+        // The flag byte is still unread here, hence `>` for Java's `>=`.
+        if input.length() - pos <= 4 * size_of::<i32>() as i64 {
+            return Ok(false);
+        }
+        let flag = input.read_byte()? as usize;
+        pos += 1;
+        let n = [
+            flag >> 6,
+            (flag >> 4) & 0x03,
+            (flag >> 2) & 0x03,
+            flag & 0x03,
+        ];
+        for (d, n_minus1) in dst[offset..offset + 4].iter_mut().zip(n) {
+            *d = input.read_int_at(pos)? & INT_MASKS[n_minus1];
+            pos += 1 + n_minus1 as i64;
+        }
+        input.seek(pos)?;
+        Ok(true)
+    }
+
+    /// The branch-less path of `GroupVIntUtil.readGroupVInt(DataInput, int[],
+    /// int)` (`GroupVIntUtil.java:75-90`) over contiguous bytes: decodes the group whose `flag` was
     /// read just before `pos` from `bytes`, the input's bytes from position
     /// zero to its end, with one absolute little-endian `readInt` per value
     /// masked to its length, and returns the position after the group (Java's
@@ -2417,6 +2456,65 @@ impl ArrayUtil {
 }
 
 // ---------------------------------------------------------------------------
+// System.nanoTime()
+// ---------------------------------------------------------------------------
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`, which HotSpot on Linux reads from
+/// `CLOCK_MONOTONIC`. That clock is one for the host, so a value of one
+/// process can be subtracted from a value of another, as the nodes of
+/// `lucene/replicator` do with `Node.globalStartNS` (`Node.java:77`).
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+))]
+pub fn nano_time() -> i64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    // Java's `long` arithmetic (`jlong(tp.tv_sec) * NANOSECS_PER_SEC +
+    // jlong(tp.tv_nsec)`) wraps.
+    #[allow(clippy::unnecessary_cast)]
+    (now.tv_sec as i64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(now.tv_nsec as i64)
+}
+
+/// The current value of the monotonic clock, in nanoseconds: only the
+/// difference of two values has a meaning.
+///
+/// Equivalent to `System.nanoTime()`.
+///
+/// **Divergence from Lucene 10.6.1 (the JDK).** On this target the value
+/// counts from the first call in the process, because the standard library
+/// exposes no origin: values of two processes cannot be compared.
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "emscripten",
+        target_os = "espidf",
+        target_os = "fuchsia",
+        target_os = "horizon",
+        target_os = "redox",
+        target_os = "vita",
+        target_os = "wasi"
+    ))
+)))]
+pub fn nano_time() -> i64 {
+    static ORIGIN: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    i64::try_from(ORIGIN.elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+// ---------------------------------------------------------------------------
 // IOUtils
 // ---------------------------------------------------------------------------
 
@@ -2424,7 +2522,7 @@ impl ArrayUtil {
 /// `java.io.Closeable`.
 ///
 /// Java passes the close family `Closeable` objects, or lambdas — `Closeable`
-/// is a functional interface (`IndexWriter.java:2652-2669`,
+/// is a functional interface (`IndexWriter.java:2704-2721`,
 /// `NRTCachingDirectory.java:214-224`). The port passes closures that perform
 /// the `close()`. The family is generic over the closure, so a call closing
 /// resources of one type needs no box; this boxed form lets one call mix
@@ -2432,44 +2530,97 @@ impl ArrayUtil {
 /// [`IOUtils::closeable`].
 pub type Closer<'a> = Box<dyn FnOnce() -> Result<(), LuceneError> + 'a>;
 
-/// What a `catch (Throwable t)` around one `close()` catches: the error the
-/// closeable returned, or the panic it raised.
-enum Thrown {
+/// What a `catch (Throwable t)` catches: the error a call returned, or the
+/// panic it raised. [`IOUtils::try_block`] returns it.
+#[derive(Debug)]
+pub enum Thrown {
     /// A returned [`LuceneError`].
     Error(LuceneError),
-    /// A panic payload, Rust's form of the unchecked throwables the port does
-    /// not model as a [`LuceneError`].
+    /// A panic payload, the port's form of an unchecked throwable that is not
+    /// returned.
     Panic(Box<dyn std::any::Any + Send>),
 }
 
 impl Thrown {
-    /// Whether Java would see a `java.lang.Error`: an `AssertionError`, the
-    /// only `Error` the port models as a [`LuceneError`], or a panic.
+    /// `t instanceof Error`: an error or a panic of `java.lang.Error` or one of
+    /// its subclasses.
     ///
-    /// **Divergence from Lucene 10.5.0.** A panic is the port's form of both
-    /// Java's unchecked exceptions (`IndexOutOfBoundsException`, ...) and its
-    /// `Error`s (a failed `assert`), which cannot be told apart; it is treated
-    /// as an `Error`, so it is rethrown and never swallowed.
-    fn is_java_error(&self) -> bool {
+    /// A panic carries the Java class it stands for in its payload; one that
+    /// names none (a failed `assert!`) is an `AssertionError`, as
+    /// [`panic_to_error`](concurrent::panic_to_error) reads it.
+    pub(crate) fn is_java_error(&self) -> bool {
         match self {
-            Self::Error(e) => matches!(&e.kind, LuceneErrorKind::AssertionError(_)),
-            Self::Panic(_) => true,
+            Self::Error(e) => concurrent::is_java_error(e),
+            Self::Panic(payload) => concurrent::panic_is_java_error(payload.as_ref()),
         }
     }
 
     /// `this.addSuppressed(other)`.
     ///
-    /// A panic payload holds no suppressed list, and a panic cannot be kept
-    /// as a [`LuceneError`]: suppressing into a panic, or suppressing a
-    /// panic, drops the suppressed one.
-    fn add_suppressed(&mut self, other: Thrown) {
-        if let (Self::Error(first), Self::Error(second)) = (self, other) {
-            first.add_suppressed(second);
+    /// A suppressed panic is kept as the error it stands for. A panic whose
+    /// payload is a [`LuceneError`] takes a suppressed one too; any other
+    /// payload is a text, which has no place for it.
+    pub(crate) fn add_suppressed(&mut self, other: Thrown) {
+        let first = match self {
+            Self::Error(first) => Some(first),
+            Self::Panic(payload) => payload.downcast_mut::<LuceneError>(),
+        };
+        if let Some(first) = first {
+            first.add_suppressed(other.into_error());
+        }
+    }
+
+    /// A copy of the error this stands for, where Java hands on the throwable
+    /// it goes on to throw.
+    pub(crate) fn to_error(&self) -> LuceneError {
+        match self {
+            Self::Error(e) => e.duplicate(),
+            Self::Panic(payload) => concurrent::panic_to_error(payload.as_ref()),
+        }
+    }
+
+    /// The error this stands for, where Java keeps a reference to it.
+    fn into_error(self) -> LuceneError {
+        match self {
+            Self::Error(e) => e,
+            Self::Panic(payload) => concurrent::panic_to_error(payload.as_ref()),
+        }
+    }
+
+    /// `closeWhileSuppressingExceptions(this, objects); throw this;`. What a
+    /// close throws is dropped, not suppressed, when this is a panic, unless it
+    /// is a Java `Error`, which is returned instead.
+    pub(crate) fn rethrow_closing<I, C>(self, objects: I) -> LuceneError
+    where
+        I: IntoIterator<Item = Option<C>>,
+        C: FnOnce() -> Result<(), LuceneError>,
+    {
+        match self {
+            Self::Error(e) => IOUtils::close_while_suppressing_exceptions(e, objects),
+            Self::Panic(payload) => match IOUtils::close_while_handling_exception(objects) {
+                Ok(()) => std::panic::resume_unwind(payload),
+                Err(e) => e,
+            },
+        }
+    }
+
+    /// Hands an error to `explain`, which returns the one to throw in its
+    /// place; a panic is kept as it is.
+    #[must_use]
+    pub fn map_error(self, explain: impl FnOnce(LuceneError) -> LuceneError) -> Self {
+        match self {
+            Self::Error(e) => Self::Error(explain(e)),
+            panic => panic,
         }
     }
 
     /// Java's `throw`: returns the error, or resumes the panic.
-    fn rethrow(self) -> LuceneError {
+    ///
+    /// # Panics
+    ///
+    /// Resumes the panic this holds, if it holds one.
+    #[must_use]
+    pub fn rethrow(self) -> LuceneError {
         match self {
             Self::Error(e) => e,
             Self::Panic(payload) => std::panic::resume_unwind(payload),
@@ -2532,6 +2683,109 @@ impl IOUtils {
         }
     }
 
+    /// Runs `body` as a Java `try` block whose `catch (Throwable t)` follows: a
+    /// returned error and a panic are both caught. The caller runs the `catch`
+    /// or `finally` block, then throws again with [`Thrown::rethrow`].
+    ///
+    /// # Errors
+    ///
+    /// Returns what the body threw.
+    pub fn try_block<T>(body: impl FnOnce() -> Result<T, LuceneError>) -> Result<T, Thrown> {
+        // What a panic left half-done is only closed or deleted before the
+        // panic is resumed.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => Err(Thrown::Error(e)),
+            Err(payload) => Err(Thrown::Panic(payload)),
+        }
+    }
+
+    /// Java's `try (resource) { body }`: `close` always runs, even after a
+    /// panic. When the body throws, a failing `close` is suppressed into what
+    /// it threw; when the body completes, a failing `close` is thrown alone
+    /// (JLS 14.20.3.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, or else the one of `close`.
+    pub fn try_with_resource<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        close: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        match Self::try_block(|| body(resource)) {
+            Ok(value) => close(resource).map(|()| value),
+            Err(mut thrown) => {
+                if let Some(suppressed) = Self::close_one(|| close(resource)) {
+                    thrown.add_suppressed(suppressed);
+                }
+                Err(thrown.rethrow())
+            }
+        }
+    }
+
+    /// Java's `boolean success = false; try { body; success = true; } finally {
+    /// if (success == false) IOUtils.closeWhileHandlingException(resource); }`:
+    /// `close` runs only when the body throws, an error or a panic. What it
+    /// throws itself is dropped, unless it is a Java `Error`, which replaces
+    /// what the body threw, as
+    /// [`close_while_handling_exception`](Self::close_while_handling_exception)
+    /// says.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, or the Java `Error` of `close`.
+    pub fn try_or_close<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        close: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        match Self::try_block(|| body(resource)) {
+            Ok(value) => Ok(value),
+            Err(thrown) => {
+                Self::close_while_handling_exception([Some(|| close(resource))])?;
+                Err(thrown.rethrow())
+            }
+        }
+    }
+
+    /// Java's `try { body } catch (Throwable t) { cleanUp; throw t; }`:
+    /// `clean_up` runs only when the body throws, an error or a panic, and its
+    /// own failure is suppressed into what the body threw, as
+    /// `closeWhileSuppressingExceptions(t, ...)` does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error.
+    pub(crate) fn try_catch<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        clean_up: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        Self::try_block(|| body(resource)).map_err(|mut thrown| {
+            if let Some(suppressed) = Self::close_one(|| clean_up(resource)) {
+                thrown.add_suppressed(suppressed);
+            }
+            thrown.rethrow()
+        })
+    }
+
+    /// Java's `try { body } finally { last }`: `last` always runs, even after a
+    /// panic, and what it throws replaces what the body threw (JLS 14.20.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `last`, or else the body's.
+    pub fn try_finally<R: ?Sized, T>(
+        resource: &mut R,
+        body: impl FnOnce(&mut R) -> Result<T, LuceneError>,
+        last: impl FnOnce(&mut R) -> Result<(), LuceneError>,
+    ) -> Result<T, LuceneError> {
+        let completed = Self::try_block(|| body(resource));
+        last(resource)?;
+        completed.map_err(Thrown::rethrow)
+    }
+
     /// Closes all given closeables; `None` entries are ignored. After
     /// everything is closed, returns the first error hit while closing, or
     /// `Ok` when there was none.
@@ -2541,8 +2795,8 @@ impl IOUtils {
     /// and the first throwable is rethrown, the later ones suppressed into it
     /// (`use_or_suppress`). A closeable that panics is
     /// caught like any `Throwable`; the panic is resumed once every closeable
-    /// is closed when it was the first failure, and dropped, as Java
-    /// suppresses it, when it was not.
+    /// is closed when it was the first failure, and suppressed into the first
+    /// one when it was not.
     ///
     /// # Errors
     ///
@@ -2571,16 +2825,16 @@ impl IOUtils {
     /// Equivalent to `IOUtils.closeWhileHandlingException(Closeable...)` and
     /// `IOUtils.closeWhileHandlingException(Iterable)` (`IOUtils.java:103-136`).
     /// Java's method returns nothing and throws only the first `Error`, which
-    /// is unchecked; the port models Java's `AssertionError` as
-    /// [`LuceneErrorKind::AssertionError`], so that one comes back as `Err`, and a
-    /// panic is resumed (see `Thrown::is_java_error`). A caller propagates
-    /// the `Err` with `?`, as the `Error` propagates out of the Java caller —
-    /// out of a `finally` block too, where it replaces the exception in
-    /// flight.
+    /// is unchecked: a returned one ([`LuceneErrorKind::AssertionError`], or
+    /// [`LuceneErrorKind::Unchecked`] of a subclass of `java.lang.Error`) comes
+    /// back as `Err`, and a panic that stands for one is resumed. A caller
+    /// propagates the `Err` with `?`, as the `Error` propagates out of the Java
+    /// caller — out of a `finally` block too, where it replaces the exception
+    /// in flight.
     ///
     /// # Errors
     ///
-    /// Returns the first [`LuceneErrorKind::AssertionError`] a closeable returned.
+    /// Returns the first Java `Error` a closeable returned.
     pub fn close_while_handling_exception<I, C>(objects: I) -> Result<(), LuceneError>
     where
         I: IntoIterator<Item = Option<C>>,
@@ -2692,28 +2946,27 @@ impl IOUtils {
         let file = <dyn nio::FileChannel>::open(&file_to_sync, &[mode])?;
         // `try (final FileChannel file = ...)`: closed whatever `force`
         // does; a failure to close is suppressed by the failure of `force`.
-        let forced = file.force(true);
-        let result = match forced {
-            Err(e) => {
-                if is_dir {
-                    debug_assert!(
+        Self::try_with_resource(
+            &mut (),
+            |()| match file.force(true) {
+                Err(e) => {
+                    if is_dir {
+                        debug_assert!(
                         !(Constants::linux() || Constants::mac_os_x()),
                         "On Linux and MacOSX fsyncing a directory should not throw IOException, \
                          we just don't want to rely on that in production (undocumented). Got: {e}"
                     );
-                    // Ignore exception if it is a directory
-                    Ok(())
-                } else {
-                    // Throw original exception
-                    Err(LuceneError::from(LuceneErrorKind::Io(e)))
+                        // Ignore exception if it is a directory
+                        Ok(())
+                    } else {
+                        // Throw original exception
+                        Err(LuceneError::from(LuceneErrorKind::Io(e)))
+                    }
                 }
-            }
-            Ok(()) => Ok(()),
-        };
-        let closed = file.close();
-        result?;
-        closed?;
-        Ok(())
+                Ok(()) => Ok(()),
+            },
+            |()| file.close().map_err(LuceneError::from),
+        )
     }
 
     /// Returns `second` when there is no `first`, and `first` otherwise, with
@@ -2740,10 +2993,9 @@ impl IOUtils {
     /// returns (`StandardDirectoryReader.java:103-105`): the return value is
     /// that `ex`, unchanged, or — when `ex` is not a Java `Error` and a
     /// closeable hits one — that first `Error`, which Java throws with `ex`
-    /// suppressed into it. Java's `Error` is [`LuceneErrorKind::AssertionError`],
-    /// or a panic, which is resumed once every closeable is closed (see
-    /// `Thrown::is_java_error`). Every other failure is suppressed into
-    /// `ex`.
+    /// suppressed into it. A panic that stands for an `Error` is resumed once
+    /// every closeable is closed. Every other failure, a panic included, is
+    /// suppressed into `ex`.
     ///
     /// Java suppresses `ex` into the first `Error` as soon as it is hit, and
     /// keeps adding to `ex` afterwards through the shared reference; the port
@@ -2754,17 +3006,16 @@ impl IOUtils {
         I: IntoIterator<Item = Option<C>>,
         C: FnOnce() -> Result<(), LuceneError>,
     {
-        let ex_is_error = matches!(ex.kind(), LuceneErrorKind::AssertionError(_));
+        let ex_is_error = concurrent::is_java_error(&ex);
         let mut first_error: Option<Thrown> = None;
         for object in objects.into_iter().flatten() {
             if let Some(e) = Self::close_one(object) {
                 if !ex_is_error && first_error.is_none() && e.is_java_error() {
                     // don't try and suppress it - this Error should be the thing that is thrown
                     first_error = Some(e);
-                } else if let Thrown::Error(e) = e {
-                    ex.add_suppressed(e);
+                } else {
+                    ex.add_suppressed(e.into_error());
                 }
-                // A suppressed panic is dropped (see `Thrown::add_suppressed`).
             }
         }
         match first_error {
@@ -2780,45 +3031,23 @@ impl IOUtils {
     /// Wraps `stream` in a reader that reports, rather than replaces, malformed
     /// input and unmappable characters.
     ///
-    /// Equivalent to `IOUtils.getDecodingReader(InputStream, Charset)`. Java
-    /// builds a `CharsetDecoder` set to `CodingErrorAction.REPORT`; this reads
-    /// the whole stream and decodes it strictly, so an ill-formed sequence is an
-    /// error instead of a replacement character. Only UTF-8 is supported, which
-    /// is the only charset Lucene passes here.
+    /// Equivalent to `IOUtils.getDecodingReader(InputStream, Charset)`: a
+    /// `CharsetDecoder` set to `CodingErrorAction.REPORT` over the stream, read
+    /// as the reader is. `char_set` is a charset name or alias
+    /// (`Charset.forName`); the charsets are the ones every Java platform must
+    /// support, `java.nio.charset.StandardCharsets`' `US-ASCII`, `ISO-8859-1`,
+    /// `UTF-8`, `UTF-16BE`, `UTF-16LE` and `UTF-16`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the stream cannot be read, or when its bytes are
-    /// not valid UTF-8.
+    /// `IllegalCharsetNameException` or `UnsupportedCharsetException` for any
+    /// other name. Nothing is read here: a failing stream or malformed input is
+    /// reported by the reader's own reads.
     pub fn get_decoding_reader<R: io::Read>(
-        mut stream: R,
+        stream: R,
         char_set: &str,
-    ) -> Result<io::Cursor<String>, LuceneError> {
-        // **Divergence from Lucene 10.5.0.** Java decodes with any `Charset`;
-        // this port decodes UTF-8 only and refuses any other name.
-        if !char_set.eq_ignore_ascii_case(Self::UTF_8) {
-            return Err(LuceneError::unsupported_operation(format!(
-                "unsupported charset: {char_set}"
-            )));
-        }
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes)?;
-        // `CodingErrorAction.REPORT`: the decoder's `MalformedInputException`
-        // (`Input length = <n>`, the length of the malformed sequence).
-        let text = String::from_utf8(bytes).map_err(|e| {
-            let error = e.utf8_error();
-            let length = error
-                .error_len()
-                .unwrap_or(e.as_bytes().len() - error.valid_up_to());
-            LuceneError::from(LuceneErrorKind::Io(
-                crate::store::java_nio_file::JavaIoException::new(
-                    "java.nio.charset.MalformedInputException",
-                    Some(format!("Input length = {length}")),
-                )
-                .into_io_error(),
-            ))
-        })?;
-        Ok(io::Cursor::new(text))
+    ) -> Result<decoding_reader::DecodingReader<R>, LuceneError> {
+        decoding_reader::DecodingReader::new(stream, char_set)
     }
 
     /// Enforces the existence of a resource that a lookup reports as absent by
@@ -2828,14 +3057,18 @@ impl IOUtils {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::NotFound`] when `resource` is `None`, standing in
-    /// for Java's `FileNotFoundException`.
+    /// Returns Java's `FileNotFoundException("The resource '" + name + "' was not
+    /// found.")` when `resource` is `None`.
     pub fn require_resource_non_null<T>(resource: Option<T>, name: &str) -> Result<T, LuceneError> {
         match resource {
             Some(resource) => Ok(resource),
-            None => Err(LuceneError::from(LuceneErrorKind::NotFound(format!(
-                "The resource '{name}' was not found."
-            )))),
+            None => Err(LuceneError::from(LuceneErrorKind::Io(
+                nio::JavaIoException::new(
+                    nio::FILE_NOT_FOUND_EXCEPTION,
+                    Some(format!("The resource '{name}' was not found.")),
+                )
+                .into_io_error(),
+            ))),
         }
     }
 
@@ -2955,9 +3188,10 @@ impl IOUtils {
     ///
     /// # Panics
     ///
-    /// Always panics, with the message of `th`.
+    /// Always panics, with `th` itself as the payload, so that whatever catches
+    /// the panic finds the same exception.
     pub fn rethrow_always(th: LuceneError) -> ! {
-        panic!("{th}");
+        std::panic::panic_any(th)
     }
 
     /// Applies `consumer` to every element of `collection`, even after one of
@@ -3049,7 +3283,7 @@ pub trait Accountable {
 
     /// Returns nested accountable resources, or an empty list.
     ///
-    /// Equivalent to `Accountable.getChildResources()` (`Accountable.java:41-50`),
+    /// Equivalent to `Accountable.getChildResources()` (`Accountable.java:42-50`),
     /// whose default is an empty list. A child may be a resource this object
     /// holds — boxed as a reference, through the `&T` implementation below — or
     /// a described view built with [`Accountables`].
@@ -3061,9 +3295,9 @@ pub trait Accountable {
     ///
     /// Equivalent to the `toString()` that `Accountables.toString` and
     /// `Accountables.namedAccountable` read off every `Accountable`
-    /// (`Accountables.java:51, 75`).
+    /// (`Accountables.java:56, 75`).
     ///
-    /// **Divergence from Lucene 10.5.0.** A Java class that does not override
+    /// **Divergence from Lucene 10.6.1.** A Java class that does not override
     /// `toString()` answers `getClass().getName() + "@" +
     /// Integer.toHexString(hashCode())`; the default here renders the Rust
     /// type name and the object's address in that `name@hex` shape, as
@@ -3109,7 +3343,7 @@ impl Accountable for NullAccountable {
 
 /// An object as `RamUsageEstimator.sizeOfObject` dispatches on it: the
 /// runtime class that its chain of `instanceof` tests recognises
-/// (`RamUsageEstimator.java:396-432`).
+/// (`RamUsageEstimator.java:409-457`).
 ///
 /// Holds every class of that chain, in its order; a `null` argument is `None`
 /// at the call.
@@ -3121,24 +3355,36 @@ pub enum SizedObject<'a> {
     String(&'a str),
     /// A `boolean[]`, sized by `RamUsageEstimator.sizeOf(boolean[])`.
     BoolArray(&'a [bool]),
+    /// A boxed `Boolean`, sized by `RamUsageEstimator.BOOLEAN_SIZE`.
+    Boolean(bool),
     /// A `byte[]`, sized by `RamUsageEstimator.sizeOf(byte[])`.
     ByteArray(&'a [u8]),
+    /// A boxed `Byte`, sized by `RamUsageEstimator.BYTE_SIZE`.
+    Byte(i8),
     /// A `char[]`, sized by `RamUsageEstimator.sizeOf(char[])`.
     CharArray(&'a [u16]),
+    /// A boxed `Character`, sized by `RamUsageEstimator.CHARACTER_SIZE`.
+    Character(u16),
     /// A `double[]`, sized by `RamUsageEstimator.sizeOf(double[])`.
     DoubleArray(&'a [f64]),
+    /// A boxed `Double`, sized by `RamUsageEstimator.DOUBLE_SIZE`.
+    Double(f64),
     /// A `float[]`, sized by `RamUsageEstimator.sizeOf(float[])`.
     FloatArray(&'a [f32]),
+    /// A boxed `Float`, sized by `RamUsageEstimator.FLOAT_SIZE`.
+    Float(f32),
     /// An `int[]`, sized by `RamUsageEstimator.sizeOf(int[])`.
     IntArray(&'a [i32]),
-    /// A boxed `Integer`, sized by `RamUsageEstimator.sizeOf(Integer)`.
+    /// A boxed `Integer`, sized by `RamUsageEstimator.INTEGER_SIZE`.
     Integer(i32),
-    /// A boxed `Long`, sized by `RamUsageEstimator.sizeOf(Long)`.
+    /// A boxed `Long`, sized by `RamUsageEstimator.LONG_SIZE`.
     Long(i64),
     /// A `long[]`, sized by `RamUsageEstimator.sizeOf(long[])`.
     LongArray(&'a [i64]),
     /// A `short[]`, sized by `RamUsageEstimator.sizeOf(short[])`.
     ShortArray(&'a [i16]),
+    /// A boxed `Short`, sized by `RamUsageEstimator.SHORT_SIZE`.
+    Short(i16),
     /// A `String[]`, sized by `RamUsageEstimator.sizeOf(String[])`.
     StringArray(&'a [Option<&'a str>]),
     /// A `Query`, sized by `RamUsageEstimator.sizeOf(Query, long)`.
@@ -3163,15 +3409,21 @@ impl Debug for SizedObject<'_> {
             Self::Accountable(_) => f.write_str("Accountable"),
             Self::String(s) => f.debug_tuple("String").field(s).finish(),
             Self::BoolArray(arr) => f.debug_tuple("BoolArray").field(&arr.len()).finish(),
+            Self::Boolean(v) => f.debug_tuple("Boolean").field(v).finish(),
             Self::ByteArray(arr) => f.debug_tuple("ByteArray").field(&arr.len()).finish(),
+            Self::Byte(v) => f.debug_tuple("Byte").field(v).finish(),
             Self::CharArray(arr) => f.debug_tuple("CharArray").field(&arr.len()).finish(),
+            Self::Character(v) => f.debug_tuple("Character").field(v).finish(),
             Self::DoubleArray(arr) => f.debug_tuple("DoubleArray").field(&arr.len()).finish(),
+            Self::Double(v) => f.debug_tuple("Double").field(v).finish(),
             Self::FloatArray(arr) => f.debug_tuple("FloatArray").field(&arr.len()).finish(),
+            Self::Float(v) => f.debug_tuple("Float").field(v).finish(),
             Self::IntArray(arr) => f.debug_tuple("IntArray").field(&arr.len()).finish(),
             Self::Integer(v) => f.debug_tuple("Integer").field(v).finish(),
             Self::Long(v) => f.debug_tuple("Long").field(v).finish(),
             Self::LongArray(arr) => f.debug_tuple("LongArray").field(&arr.len()).finish(),
             Self::ShortArray(arr) => f.debug_tuple("ShortArray").field(&arr.len()).finish(),
+            Self::Short(v) => f.debug_tuple("Short").field(v).finish(),
             Self::StringArray(arr) => f.debug_tuple("StringArray").field(&arr.len()).finish(),
             Self::Query(q) => f.debug_tuple("Query").field(q).finish(),
             Self::Map(_) => f.write_str("Map"),
@@ -3218,7 +3470,7 @@ pub trait SizedCollection {
 /// size with.
 ///
 /// Equivalent to the private `RamUsageEstimator.RamUsageQueryVisitor`
-/// (`RamUsageEstimator.java:303-352`). `query == root` is an identity test:
+/// (`RamUsageEstimator.java:316-365`). `query == root` is an identity test:
 /// the data addresses of the two queries are compared.
 struct RamUsageQueryVisitor {
     total: i64,
@@ -3258,8 +3510,8 @@ impl crate::search::QueryVisitor for RamUsageQueryVisitor {
             }
         }
         // `if (terms != null)`: a slice is never `null`.
-        let accountables: Vec<&dyn Accountable> =
-            terms.iter().map(|t| t as &dyn Accountable).collect();
+        let accountables: Vec<Option<&dyn Accountable>> =
+            terms.iter().map(|t| Some(t as &dyn Accountable)).collect();
         self.total += RamUsageEstimator::size_of_accountables(&accountables);
     }
 
@@ -3402,6 +3654,34 @@ impl RamUsageEstimator {
         Self::NUM_BYTES_OBJECT_HEADER + Self::NUM_BYTES_OBJECT_REF + 1 + 4 + 1,
     );
 
+    /// Shallow size of a `Boolean` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.BOOLEAN_SIZE`,
+    /// `shallowSizeOfInstance(Boolean.class)`: the object header and the `boolean
+    /// value` field, aligned.
+    pub const BOOLEAN_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 1);
+
+    /// Shallow size of a `Byte` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.BYTE_SIZE`,
+    /// `shallowSizeOfInstance(Byte.class)`: the object header and the `byte
+    /// value` field, aligned.
+    pub const BYTE_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 1);
+
+    /// Shallow size of a `Character` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.CHARACTER_SIZE`,
+    /// `shallowSizeOfInstance(Character.class)`: the object header and the `char
+    /// value` field, aligned.
+    pub const CHARACTER_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 2);
+
+    /// Shallow size of a `Short` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.SHORT_SIZE`,
+    /// `shallowSizeOfInstance(Short.class)`: the object header and the `short
+    /// value` field, aligned.
+    pub const SHORT_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 2);
+
     /// Shallow size of an `Integer` instance.
     ///
     /// Equivalent to the package-private `RamUsageEstimator.INTEGER_SIZE`,
@@ -3409,12 +3689,26 @@ impl RamUsageEstimator {
     /// value` field, aligned.
     pub const INTEGER_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 4);
 
+    /// Shallow size of a `Float` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.FLOAT_SIZE`,
+    /// `shallowSizeOfInstance(Float.class)`: the object header and the `float
+    /// value` field, aligned.
+    pub const FLOAT_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 4);
+
     /// Shallow size of a `Long` instance.
     ///
     /// Equivalent to the package-private `RamUsageEstimator.LONG_SIZE`,
     /// `shallowSizeOfInstance(Long.class)`: the object header and the `long
     /// value` field, aligned.
     pub const LONG_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 8);
+
+    /// Shallow size of a `Double` instance.
+    ///
+    /// Equivalent to the package-private `RamUsageEstimator.DOUBLE_SIZE`,
+    /// `shallowSizeOfInstance(Double.class)`: the object header and the `double
+    /// value` field, aligned.
+    pub const DOUBLE_SIZE: i64 = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + 8);
 
     /// Returns the shallow size of an `Integer`, ignoring the `IntegerCache`.
     ///
@@ -3488,51 +3782,47 @@ impl RamUsageEstimator {
         size
     }
 
-    /// Returns the memory an [`Accountable`] reports.
+    /// Returns the memory an [`Accountable`] reports, or 0 for `None`, which
+    /// stands for Java's `null`.
     ///
     /// Equivalent to `RamUsageEstimator.sizeOf(Accountable)`.
-    pub fn size_of_accountable(accountable: &dyn Accountable) -> i64 {
-        accountable.ram_bytes_used()
+    pub fn size_of_accountable(accountable: Option<&dyn Accountable>) -> i64 {
+        accountable.map_or(0, Accountable::ram_bytes_used)
     }
 
-    /// Returns the shallow size of the slice plus the memory each element
-    /// reports.
+    /// Returns the shallow size of the slice plus the memory each non-`null`
+    /// element reports (`None` stands for Java's `null`).
     ///
     /// Equivalent to `RamUsageEstimator.sizeOf(Accountable[])`.
-    pub fn size_of_accountables(accountables: &[&dyn Accountable]) -> i64 {
+    pub fn size_of_accountables(accountables: &[Option<&dyn Accountable>]) -> i64 {
         let mut size = Self::shallow_size_of(accountables);
-        for accountable in accountables {
+        for accountable in accountables.iter().flatten() {
             size += accountable.ram_bytes_used();
         }
         size
     }
 
-    /// Returns an estimate of the memory a map costs, given the size of one
-    /// entry's key and value.
+    /// Returns an estimate of the memory a map of `entry_count` entries costs,
+    /// each one's key and value taking `size_per_entry` bytes together.
     ///
-    /// Equivalent to `RamUsageEstimator.sizeOfMap(Map, long)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java walks the entries and calls
-    /// `sizeOfObject` on each key and value, which needs reflection over
-    /// arbitrary field layouts. Rust has none, so the per-entry cost is a
-    /// parameter: the caller, which knows the concrete types, supplies it. The
-    /// surrounding arithmetic — the shallow size, the per-entry overhead and the
-    /// final alignment — is Java's.
+    /// The arithmetic of `RamUsageEstimator.sizeOfMap(Map, long)` — the shallow
+    /// size, the per-entry overhead and the final alignment — for a caller whose
+    /// entries all have one known size. The walk over a map's own entries is
+    /// [`size_of_java_map_with_def_size`](Self::size_of_java_map_with_def_size).
     pub fn size_of_map(entry_count: usize, size_per_entry: i64) -> i64 {
         let mut size = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER);
         size += entry_count as i64 * (Self::HASHTABLE_RAM_BYTES_PER_ENTRY + size_per_entry);
         Self::align_object_size(size)
     }
 
-    /// Returns an estimate of the memory a collection costs, given the size of
-    /// one element.
+    /// Returns an estimate of the memory a collection of `element_count`
+    /// elements costs, each one taking `size_per_element` bytes.
     ///
-    /// Equivalent to `RamUsageEstimator.sizeOfCollection(Collection, long)`,
+    /// The arithmetic of `RamUsageEstimator.sizeOfCollection(Collection, long)`,
     /// which assumes an array-backed collection and charges a reference per
-    /// element.
-    ///
-    /// **Divergence from Lucene 10.5.0.** As with [`size_of_map`](Self::size_of_map),
-    /// the per-element cost is a parameter rather than a reflective walk.
+    /// element, for a caller whose elements all have one known size. The walk
+    /// over a collection's own elements is
+    /// [`size_of_java_collection_with_def_size`](Self::size_of_java_collection_with_def_size).
     pub fn size_of_collection(element_count: usize, size_per_element: i64) -> i64 {
         let mut size = Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER);
         // Assume an array-backed collection and add the per-object references.
@@ -3560,7 +3850,7 @@ impl RamUsageEstimator {
     }
 
     /// Equivalent to the private `RamUsageEstimator.sizeOfMap(Map, int, long)`
-    /// (`RamUsageEstimator.java:249-266`).
+    /// (`RamUsageEstimator.java:262-279`).
     fn size_of_map_at_depth(map: Option<&dyn SizedMap>, depth: i32, def_size: i64) -> i64 {
         let Some(map) = map else {
             return 0;
@@ -3604,7 +3894,7 @@ impl RamUsageEstimator {
 
     /// Equivalent to the private
     /// `RamUsageEstimator.sizeOfCollection(Collection, int, long)`
-    /// (`RamUsageEstimator.java:287-301`).
+    /// (`RamUsageEstimator.java:300-314`).
     fn size_of_collection_at_depth(
         collection: Option<&dyn SizedCollection>,
         depth: i32,
@@ -3638,7 +3928,7 @@ impl RamUsageEstimator {
     /// estimated with its shallow size, or `def_size` when that is positive.
     ///
     /// Equivalent to `RamUsageEstimator.sizeOf(Query, long)`
-    /// (`RamUsageEstimator.java:367-375`); `q instanceof Accountable` is
+    /// (`RamUsageEstimator.java:380-388`); `q instanceof Accountable` is
     /// [`Query::as_accountable`](crate::search::Query::as_accountable).
     pub fn size_of_query_with_def_size(q: &dyn crate::search::Query, def_size: i64) -> i64 {
         if let Some(accountable) = q.as_accountable() {
@@ -3650,12 +3940,13 @@ impl RamUsageEstimator {
         }
     }
 
-    /// Returns the shallow size of `obj`.
+    /// Returns the object header plus the size of `obj` itself, aligned.
     ///
-    /// Equivalent to `RamUsageEstimator.shallowSizeOf(Object)` over an object
-    /// that is not an array, `shallowSizeOfInstance(obj.getClass())`; see the
-    /// divergence note on [`shallow_size_of_instance`](Self::shallow_size_of_instance),
-    /// whose measure this applies to the value's dynamic type.
+    /// The place of `RamUsageEstimator.shallowSizeOf(Object)` for a value whose
+    /// Java class, and so its field widths, the caller does not know (a
+    /// `&dyn Query`). Where the class is known,
+    /// [`shallow_size_of_declared_instance`](Self::shallow_size_of_declared_instance)
+    /// gives Java's number.
     pub fn shallow_size_of_object<T: ?Sized>(obj: &T) -> i64 {
         Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + size_of_val(obj) as i64)
     }
@@ -3674,19 +3965,6 @@ impl RamUsageEstimator {
             size = Self::adjust_for_field(size, *field_size);
         }
         Self::align_object_size(size)
-    }
-
-    /// Returns the shallow size of an instance of `T`.
-    ///
-    /// Equivalent to `RamUsageEstimator.shallowSizeOfInstance(Class)`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java walks the class hierarchy by
-    /// reflection, charging a reference per object field and the declared width
-    /// per primitive field. Rust knows the layout at compile time, so
-    /// `size_of::<T>()` gives the field block directly; the object header and the
-    /// alignment rule are Java's.
-    pub fn shallow_size_of_instance<T>() -> i64 {
-        Self::align_object_size(Self::NUM_BYTES_OBJECT_HEADER + size_of::<T>() as i64)
     }
 
     /// Returns the shallow size of an array of `len` elements of type `T`.
@@ -3729,7 +4007,7 @@ impl RamUsageEstimator {
     /// Best-effort estimate of the memory an object of undetermined type costs.
     ///
     /// Equivalent to `RamUsageEstimator.sizeOfObject(Object)`
-    /// (`RamUsageEstimator.java:382-384`), which is
+    /// (`RamUsageEstimator.java:395-397`), which is
     /// `sizeOfObject(o, 0, UNKNOWN_DEFAULT_RAM_BYTES_USED)`: see
     /// [`size_of_object_with_def_size`](Self::size_of_object_with_def_size).
     pub fn size_of_object(o: Option<SizedObject<'_>>) -> i64 {
@@ -3740,8 +4018,8 @@ impl RamUsageEstimator {
     /// costs, charging `def_size` for a class the estimate does not know.
     ///
     /// Equivalent to `RamUsageEstimator.sizeOfObject(Object, long)`
-    /// (`RamUsageEstimator.java:392-394`) and the private
-    /// `sizeOfObject(Object, int, long)` it calls (`:396-432`): `null` costs
+    /// (`RamUsageEstimator.java:405-407`) and the private
+    /// `sizeOfObject(Object, int, long)` it calls (`:409-457`): `null` costs
     /// nothing; an `Accountable` reports its own `ramBytesUsed()`, whatever it
     /// is; a `String` and an `int[]` are sized by their formulas; any other
     /// class costs `defSize` when that is positive, and its shallow size
@@ -3756,22 +4034,28 @@ impl RamUsageEstimator {
     }
 
     /// Equivalent to the private `RamUsageEstimator.sizeOfObject(Object, int,
-    /// long)` (`RamUsageEstimator.java:396-441`).
+    /// long)` (`RamUsageEstimator.java:409-466`).
     fn size_of_object_at_depth(o: Option<SizedObject<'_>>, depth: i32, def_size: i64) -> i64 {
         Self::do_privileged(|| match o {
             None => 0,
             Some(SizedObject::Accountable(accountable)) => accountable.ram_bytes_used(),
             Some(SizedObject::String(s)) => Self::size_of_string(s),
             Some(SizedObject::BoolArray(arr)) => Self::size_of_bool(arr),
+            Some(SizedObject::Boolean(_)) => Self::BOOLEAN_SIZE,
             Some(SizedObject::ByteArray(arr)) => Self::size_of(arr),
+            Some(SizedObject::Byte(_)) => Self::BYTE_SIZE,
             Some(SizedObject::CharArray(arr)) => Self::size_of_char(arr),
+            Some(SizedObject::Character(_)) => Self::CHARACTER_SIZE,
             Some(SizedObject::DoubleArray(arr)) => Self::size_of_double(arr),
+            Some(SizedObject::Double(_)) => Self::DOUBLE_SIZE,
             Some(SizedObject::FloatArray(arr)) => Self::size_of_float(arr),
+            Some(SizedObject::Float(_)) => Self::FLOAT_SIZE,
             Some(SizedObject::IntArray(arr)) => Self::size_of_int(arr),
-            Some(SizedObject::Integer(v)) => Self::size_of_integer(v),
-            Some(SizedObject::Long(v)) => Self::size_of_long_object(v),
+            Some(SizedObject::Integer(_)) => Self::INTEGER_SIZE,
+            Some(SizedObject::Long(_)) => Self::LONG_SIZE,
             Some(SizedObject::LongArray(arr)) => Self::size_of_long(arr),
             Some(SizedObject::ShortArray(arr)) => Self::size_of_short(arr),
+            Some(SizedObject::Short(_)) => Self::SHORT_SIZE,
             Some(SizedObject::StringArray(arr)) => Self::size_of_string_array(arr),
             Some(SizedObject::Query(q)) => Self::size_of_query_with_def_size(q, def_size),
             Some(SizedObject::Map(map)) => {
@@ -3793,7 +4077,7 @@ impl RamUsageEstimator {
     /// Renders `bytes` in human-readable units — GB, MB, KB, or bytes.
     ///
     /// Equivalent to `RamUsageEstimator.humanReadableUnits(long)`
-    /// (`RamUsageEstimator.java:600-617`), which divides as a `float` and
+    /// (`RamUsageEstimator.java:620-637`), which divides as a `float` and
     /// formats with `new DecimalFormat("0.#")` under `Locale.ROOT`: at most one
     /// fractional digit, none when it is zero, and `DecimalFormat`'s default
     /// `RoundingMode.HALF_EVEN` on the exact value (1280 bytes, exactly 1.25 KB,
@@ -3811,7 +4095,7 @@ impl RamUsageEstimator {
     /// the number formatted by `df`.
     ///
     /// Equivalent to `RamUsageEstimator.humanReadableUnits(long, DecimalFormat)`
-    /// (`RamUsageEstimator.java:606-617`).
+    /// (`RamUsageEstimator.java:626-637`).
     pub fn human_readable_units_with(
         bytes: i64,
         df: &crate::util::java_fmt::DecimalFormat,
@@ -4252,22 +4536,29 @@ impl Constants {
     /// `IllegalArgumentException` from `ReadAdvice.valueOf`.
     pub fn default_read_advice() -> crate::store::ReadAdvice {
         use crate::store::ReadAdvice;
-        match Self::get_sys_prop("org.apache.lucene.store.defaultReadAdvice") {
-            None => ReadAdvice::Normal,
-            Some(a) => match a.to_uppercase().as_str() {
-                "NORMAL" => ReadAdvice::Normal,
-                "RANDOM" => ReadAdvice::Random,
-                "SEQUENTIAL" => ReadAdvice::Sequential,
-                // `ReadAdvice.valueOf`: `Enum.valueOf`'s
-                // `IllegalArgumentException`.
-                other => crate::store::java_nio_file::throw_unchecked(
-                    "java.lang.IllegalArgumentException",
-                    Some(&format!(
-                        "No enum constant org.apache.lucene.store.ReadAdvice.{other}"
-                    )),
-                ),
-            },
-        }
+        // The `static final` of Java, read once. PERF (rmp #786): every file
+        // opened and every slice taken asks for it, and the property is an
+        // environment variable, behind the process-wide lock of the
+        // environment (1.5 % of opening a reader).
+        static VALUE: std::sync::OnceLock<ReadAdvice> = std::sync::OnceLock::new();
+        *VALUE.get_or_init(|| {
+            match Self::get_sys_prop("org.apache.lucene.store.defaultReadAdvice") {
+                None => ReadAdvice::Normal,
+                Some(a) => match a.to_uppercase().as_str() {
+                    "NORMAL" => ReadAdvice::Normal,
+                    "RANDOM" => ReadAdvice::Random,
+                    "SEQUENTIAL" => ReadAdvice::Sequential,
+                    // `ReadAdvice.valueOf`: `Enum.valueOf`'s
+                    // `IllegalArgumentException`.
+                    other => crate::store::java_nio_file::throw_unchecked(
+                        "java.lang.IllegalArgumentException",
+                        Some(&format!(
+                            "No enum constant org.apache.lucene.store.ReadAdvice.{other}"
+                        )),
+                    ),
+                },
+            }
+        })
     }
 }
 
@@ -4331,9 +4622,9 @@ static DEFAULT_INFO_STREAM: LazyLock<std::sync::RwLock<std::sync::Arc<dyn InfoSt
 ///
 /// Equivalent to `InfoStream.getDefault()` (`InfoStream.java:64-66`), whose
 /// `synchronized` read is the read lock here. Lucene reads it in
-/// `LiveIndexWriterConfig` (`LiveIndexWriterConfig.java:135`),
-/// `HnswGraphBuilder` (`HnswGraphBuilder.java:85`) and
-/// `HnswConcurrentMergeBuilder` (`HnswConcurrentMergeBuilder.java:48`).
+/// `LiveIndexWriterConfig` (`LiveIndexWriterConfig.java:141`),
+/// `HnswGraphBuilder` (`HnswGraphBuilder.java:87`) and
+/// `HnswConcurrentMergeBuilder` (`HnswConcurrentMergeBuilder.java:54`).
 pub fn default_info_stream() -> std::sync::Arc<dyn InfoStream> {
     std::sync::Arc::clone(
         &DEFAULT_INFO_STREAM
@@ -4366,7 +4657,7 @@ pub trait Bits: Send + Sync + Debug {
     /// [`BitSet`] implementation, `None` (the
     /// default) for every other `Bits`.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the runtime
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the runtime
     /// class of any object; a Rust trait object cannot be narrowed to another
     /// trait, so each `BitSet` answers with itself. Needed by
     /// `HnswGraphSearcher.search(RandomVectorScorer, KnnCollector, HnswGraph,
@@ -4380,7 +4671,7 @@ pub trait Bits: Send + Sync + Debug {
     /// [`BitSet`] implementation, `None` (the
     /// default) for every other `Bits`.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, for the reason given on
+    /// **This has no counterpart in Lucene 10.6.1**, for the reason given on
     /// `as_bit_set`. Needed where Java keeps the narrowed `BitSet`, as
     /// `AcceptDocs.BitsAcceptDocs.iterator()` wraps it in a `BitSetIterator`
     /// (`AcceptDocs.java:143-146`).
@@ -4391,11 +4682,11 @@ pub trait Bits: Send + Sync + Debug {
     /// Returns the value of the bit at `index`, or the error a wrapper raises
     /// while answering.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `Bits.get(int)` declares no
+    /// **Divergence from Lucene 10.6.1.** Java's `Bits.get(int)` declares no
     /// exception, yet `ExitableDirectoryReader.ExitableAcceptDocs.bits()`
     /// returns a `Bits` whose `get` throws the unchecked
     /// `ExitingReaderException` on a sampled call
-    /// (`ExitableDirectoryReader.java:359-387, 439-445`), aborting the
+    /// (`ExitableDirectoryReader.java:361-392, 450-461`), aborting the
     /// nearest-vector search that consults it. Rust reports errors through
     /// `Result`, and making `get` fallible would reach every caller of `Bits`;
     /// this companion is the minimal surface that keeps Java's timing. The
@@ -4418,7 +4709,7 @@ pub trait Bits: Send + Sync + Debug {
     /// these bits: bit `i` of `bit_set` stands for bit `offset + i` here.
     ///
     /// Equivalent to the default `Bits.applyMask(FixedBitSet, int)`
-    /// (`Bits.java:55-63`), which walks the set bits of `bit_set` and clears
+    /// (`Bits.java:64-72`), which walks the set bits of `bit_set` and clears
     /// those whose bit is clear. [`FixedBitSet`] and
     /// [`FixedBits`] override it with a
     /// word-at-a-time intersection, as in Java (`FixedBitSet.java:897-909`,
@@ -4450,17 +4741,56 @@ pub trait Bits: Send + Sync + Debug {
         Ok(())
     }
 
+    /// Keeps the entries of the parallel arrays `docs` and `features` whose doc
+    /// ID is set in these bits, moves them to the front in their order, and
+    /// returns how many there are. What lies past them is unspecified.
+    ///
+    /// **This has no counterpart in Lucene.** It is the loop of
+    /// `DocAndFloatFeatureBuffer.apply(Bits)`, which calls [`get`](Self::get)
+    /// once per document. HotSpot can inline that call; Rust would dispatch it
+    /// dynamically for every document. As a method of the trait the loop is
+    /// compiled once per implementation, with a direct call of its `get`, and
+    /// only the batch is dispatched. An implementation that wraps other bits
+    /// may forward it; none should change its result.
+    fn retain_set(&self, docs: &mut [i32], features: &mut [f32]) -> usize {
+        let features = &mut features[..docs.len()];
+        let mut new_size = 0;
+        for i in 0..docs.len() {
+            let doc = docs[i];
+            // PERF: `new_size <= i`, so the entry is copied whether or not it is
+            // kept, and no branch depends on the bit.
+            docs[new_size] = doc;
+            features[new_size] = features[i];
+            new_size += usize::from(self.get(doc as usize));
+        }
+        new_size
+    }
+
     /// Consumes these bits and returns them as
     /// [`LiveDocs`] when they are one, or
     /// `None` when they are not.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java asks `bits instanceof LiveDocs`
-    /// and casts (`LeafReader.java:409-411`). Rust cannot narrow an owned
+    /// **Divergence from Lucene 10.6.1.** Java asks `bits instanceof LiveDocs`
+    /// and casts (`LeafReader.java:424-427`). Rust cannot narrow an owned
     /// `Box<dyn Bits>` to a `Box<dyn LiveDocs>`, so the narrowing is a method
     /// the implementations that *are* live docs override. The default answers
     /// `None`, which is what the `instanceof` answers for every other
     /// implementation.
     fn into_live_docs(self: Box<Self>) -> Option<Box<dyn crate::util::bit_set::LiveDocs>> {
+        None
+    }
+
+    /// Answers `this instanceof LiveDocs` with the cast: `Some(self)` for a
+    /// [`LiveDocs`] implementation, `None`
+    /// (the default) for every other `Bits`.
+    ///
+    /// **This has no counterpart in Lucene 10.6.1**, for the reason given on
+    /// [`as_bit_set`](Self::as_bit_set). Every `LiveDocs`, whatever codec it
+    /// belongs to, overrides it together with
+    /// [`into_live_docs`](Self::into_live_docs), which narrows an owned box
+    /// where this one narrows a borrow; a sharing handle Java does not have
+    /// forwards both to the bits it shares.
+    fn as_live_docs(&self) -> Option<&dyn crate::util::bit_set::LiveDocs> {
         None
     }
 
@@ -4919,6 +5249,12 @@ impl FixedBitSet {
     ///
     /// Java only asserts the bounds (`FixedBitSet.java:776-780`) and does
     /// nothing for an empty or reversed range; so does this port.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the range falls outside the words of the set. That includes
+    /// a negative `i32` start cast to `usize`: the comparison is signed, so
+    /// that it is no empty range, as in Java.
     pub fn set_range(&mut self, from: usize, to: usize) {
         debug_assert!(
             from < self.num_bits,
@@ -4930,7 +5266,7 @@ impl FixedBitSet {
             "endIndex={to}, numBits={}",
             self.num_bits
         );
-        if to <= from {
+        if to.cast_signed() <= from.cast_signed() {
             return;
         }
 
@@ -5397,7 +5733,7 @@ impl FixedBitSet {
     ///
     /// Equivalent to `FixedBitSet.or(FixedBitSet)`.
     ///
-    /// **Divergence from Lucene 10.5.0, in the name only.** Java overloads `or`
+    /// **Divergence from Lucene 10.6.1, in the name only.** Java overloads `or`
     /// for both a `FixedBitSet` and a `DocIdSetIterator`. Rust has no
     /// overloading, and `or` is already taken on this type by
     /// [`BitSet::or`], which is the iterator
@@ -5603,7 +5939,8 @@ impl FixedBitSet {
     pub fn flip_range(&mut self, start_index: usize, end_index: usize) {
         debug_assert!(start_index < self.num_bits);
         debug_assert!(end_index <= self.num_bits);
-        if end_index <= start_index {
+        // Signed, as in Java: see `set_range`.
+        if end_index.cast_signed() <= start_index.cast_signed() {
             return;
         }
 
@@ -5655,7 +5992,8 @@ impl FixedBitSet {
             "endIndex={end_index}, numBits={}",
             self.num_bits
         );
-        if end_index <= start_index {
+        // Signed, as in Java: see `set_range`.
+        if end_index.cast_signed() <= start_index.cast_signed() {
             return;
         }
 
@@ -5718,11 +6056,11 @@ impl FixedBitSet {
     /// `[from, to)`.
     ///
     /// Equivalent to `FixedBitSet.forEach(int, int, int,
-    /// CheckedIntConsumer<IOException>)` (`FixedBitSet.java:910-916`), which
+    /// CheckedIntConsumer<IOException>)` (`FixedBitSet.java:911-916`), which
     /// queries use when a bit set is an intermediate representation of their
     /// matches. The consumer becomes a closure returning `Result<(), E>`.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java fixes the consumer's checked
+    /// **Divergence from Lucene 10.6.1.** Java fixes the consumer's checked
     /// exception to `IOException`; unchecked ones, such as the
     /// `CollectionTerminatedException` a collector throws to stop early, pass
     /// through it untyped. Rust has no unchecked exceptions, so the error type
@@ -5836,14 +6174,46 @@ impl FixedBitSet {
         }
 
         let num_bits_to_copy = bit_count.min(docs.len() - offset);
+        if num_bits_to_copy == bit_count {
+            let docs = &mut docs[offset..offset + bit_count];
+            match bit_count {
+                16..=32 => return offset + Self::word_ends_to_array::<16>(word, base, docs),
+                8..16 => return offset + Self::word_ends_to_array::<8>(word, base, docs),
+                4..8 => return offset + Self::word_ends_to_array::<4>(word, base, docs),
+                _ => {}
+            }
+        }
 
-        for i in 0..num_bits_to_copy {
+        for doc in &mut docs[offset..offset + num_bits_to_copy] {
             let ntz = word.trailing_zeros();
-            docs[offset + i] = base.wrapping_add(ntz as i32);
+            *doc = base.wrapping_add(ntz as i32);
             word ^= 1u64 << ntz;
         }
 
         offset + num_bits_to_copy
+    }
+
+    /// The loop of [`word_to_array`](Self::word_to_array) for a word with `N` to
+    /// `2 * N` bits set, one per entry of `docs`; returns how many.
+    ///
+    /// PERF: the `N` lowest and the `N` highest bits are written from both ends,
+    /// where the two sequences may overlap in the middle. The number of
+    /// iterations is fixed, so that no word costs the misprediction of the
+    /// loop's exit, and the two chains of bits run in parallel.
+    #[inline]
+    fn word_ends_to_array<const N: usize>(word: u64, base: i32, docs: &mut [i32]) -> usize {
+        let count = docs.len();
+        debug_assert!(N <= count && count <= 2 * N && count == word.count_ones() as usize);
+        assert!(N <= count);
+        let (mut low, mut high) = (word, word);
+        for i in 0..N {
+            docs[i] = base.wrapping_add(low.trailing_zeros() as i32);
+            low &= low.wrapping_sub(1);
+            let last = 63 - high.leading_zeros();
+            docs[count - 1 - i] = base.wrapping_add(last as i32);
+            high ^= 1u64 << (last & 63);
+        }
+        count
     }
 
     /// Equivalent to the private `FixedBitSet.denseWord2Array(long, int, int[], int)`,
@@ -5989,7 +6359,7 @@ pub type RefCountRelease<T> = Box<dyn Fn(&T) -> Result<(), LuceneError> + Send +
 ///
 /// Equivalent to `org.apache.lucene.util.RefCount`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes [`Self::release`] a
+/// **Divergence from Lucene 10.6.1.** Java makes [`Self::release`] a
 /// `protected` method that extensions override to free resources attached to
 /// the managed object (`RefCount.java:40`); Rust has no subclassing, so the
 /// override is a closure handed to [`Self::with_release`] and
@@ -6197,6 +6567,62 @@ pub fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
 
+    /// `System.nanoTime()` reads one clock for the host, as HotSpot does on
+    /// Linux: the value of a child process lies between two values of its
+    /// parent (`Node.java:125` subtracts one from the other; rmp #789). The
+    /// child is this test binary run again on this one test.
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "emscripten",
+            target_os = "espidf",
+            target_os = "fuchsia",
+            target_os = "horizon",
+            target_os = "redox",
+            target_os = "vita",
+            target_os = "wasi"
+        ))
+    ))]
+    #[test]
+    fn nano_time_is_comparable_between_processes() {
+        /// Set in the child, which prints its value and returns.
+        const NANO_TIME_CHILD: &str = "RUCENE_NANO_TIME_CHILD";
+        if std::env::var_os(NANO_TIME_CHILD).is_some() {
+            println!("nanoTime={}", super::nano_time());
+            return;
+        }
+        let test_name = concat!(
+            module_path!(),
+            "::nano_time_is_comparable_between_processes"
+        )
+        .split_once("::")
+        .expect("INVARIANT: module_path! starts with the crate name")
+        .1;
+        let before = super::nano_time();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(NANO_TIME_CHILD, "1")
+            .output()
+            .unwrap();
+        let after = super::nano_time();
+        assert!(output.status.success(), "{output:?}");
+        // With `--nocapture` the harness may write `test <name> ... ` before
+        // the test's own output, on the same line.
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let child: i64 = stdout
+            .lines()
+            .find_map(|line| line.split_once("nanoTime="))
+            .unwrap_or_else(|| panic!("the child printed no value: {stdout}"))
+            .1
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            before < child && child < after,
+            "{before} < {child} < {after}"
+        );
+    }
+
     /// `BytesRef::cmp` orders as the byte-by-byte unsigned comparison
     /// followed by the length, for every length pair and difference position,
     /// including bytes above 0x7F and views at non-zero offsets.
@@ -6264,7 +6690,7 @@ mod tests {
     }
 
     /// `UnicodeUtil.newString` refuses a code point past `0x10FFFF` with a
-    /// message-less `IllegalArgumentException` (`UnicodeUtil.java:571-575`).
+    /// message-less `IllegalArgumentException` (`UnicodeUtil.java:574-578`).
     /// Measured against `lucene-core-10.5.0.jar` (`oracle/fix/MiscFix.java`,
     /// item 25): `IllegalArgumentException: null`.
     #[test]
@@ -6954,6 +7380,9 @@ mod tests {
                 message.clone()
             }
             __lerr if let LuceneErrorKind::AssertionError(m) = &__lerr.kind => m.clone(),
+            __lerr if let LuceneErrorKind::Unchecked { message, .. } = &__lerr.kind => {
+                message.clone().unwrap_or_default()
+            }
             other => panic!("{other:?}"),
         };
         format!("{}({message})", error.java_simple_name())
@@ -7108,8 +7537,8 @@ mod tests {
 
     /// A closeable that panics is caught like any `Throwable`: the rest are
     /// still closed, and the panic is resumed when it was the first failure
-    /// (`close`, `closeWhileHandlingException`) and dropped, as Java
-    /// suppresses it, when an error came first.
+    /// (`close`, `closeWhileHandlingException`) and suppressed
+    /// into the error when one came first.
     #[test]
     fn ioutils_close_family_closes_past_a_panic() {
         let log = std::cell::RefCell::new(Vec::new());
@@ -7150,6 +7579,47 @@ mod tests {
         assert_eq!(log.borrow().join(","), "a,b");
     }
 
+    /// A panic is classed by the Java throwable its text names: a
+    /// `NullPointerException` is no `Error`, so `closeWhileHandlingException`
+    /// swallows it, while an `OutOfMemoryError` leaves the call.
+    #[test]
+    fn ioutils_close_while_handling_exception_classes_panics() {
+        let panicking = |text: &'static str| {
+            IOUtils::closeable(move || -> Result<(), LuceneError> { panic!("{text}") })
+        };
+        IOUtils::close_while_handling_exception([panicking("java.lang.NullPointerException: x")])
+            .unwrap();
+        let thrown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            IOUtils::close_while_handling_exception([panicking("java.lang.OutOfMemoryError: x")])
+        }))
+        .unwrap_err();
+        assert_eq!(
+            java_class_and_message(&crate::util::concurrent::panic_to_error(&*thrown)),
+            "OutOfMemoryError(x)"
+        );
+    }
+
+    /// The first failure of `IOUtils.close` carries the later ones: a panic
+    /// after a returned `IOException` is suppressed into it.
+    #[test]
+    fn ioutils_close_suppresses_a_panic_into_the_first_failure() {
+        let error = IOUtils::close([
+            IOUtils::closeable(|| {
+                Err(LuceneError::from(LuceneErrorKind::Io(io::Error::other(
+                    "a",
+                ))))
+            }),
+            IOUtils::closeable(|| panic!("java.lang.NullPointerException: b")),
+        ])
+        .unwrap_err();
+        let suppressed = error.get_suppressed();
+        assert_eq!(suppressed.len(), 1);
+        assert_eq!(
+            java_class_and_message(&suppressed[0]),
+            "NullPointerException(b)"
+        );
+    }
+
     /// `IOUtils.fsync(path, false)` opens the file for writing, so a read-only
     /// file fails (Java oracle: `java.nio.file.AccessDeniedException`), and a
     /// missing one fails with `NoSuchFileException`.
@@ -7175,7 +7645,7 @@ mod tests {
     }
 
     /// `FSDirectory.sync` fsyncs each file through `IOUtils.fsync(path, false)`
-    /// (`FSDirectory.java:300-302`), which opens it for writing: syncing a
+    /// (`FSDirectory.java:298-300`), which opens it for writing: syncing a
     /// read-only file fails (Java oracle: `java.nio.file.AccessDeniedException`).
     #[test]
     fn fs_directory_sync_opens_each_file_for_writing() {
@@ -7197,7 +7667,7 @@ mod tests {
 
     /// `InfoStream.setDefault` changes what newly created classes read through
     /// `InfoStream.getDefault()`, `LiveIndexWriterConfig` included
-    /// (`LiveIndexWriterConfig.java:135`).
+    /// (`LiveIndexWriterConfig.java:141`).
     #[test]
     fn a_new_writer_config_reads_the_default_info_stream() {
         let previous = default_info_stream();
@@ -7221,7 +7691,7 @@ mod tests {
     }
 
     /// The default `Bits.applyMask` reads through `get`, so the error a `get`
-    /// raises fails the call (`Bits.java:55-63`), and bits it clears are those
+    /// raises fails the call (`Bits.java:64-72`), and bits it clears are those
     /// whose shifted bit is clear.
     #[test]
     fn bits_apply_mask_default_clears_and_propagates_get_errors() {
@@ -7271,7 +7741,7 @@ impl Display for FixedBitSet {
     /// `BitDocIdSet.toString()`, which concatenates the set it wraps, so the
     /// shape has to exist here too.
     ///
-    /// **Divergence from Lucene 10.5.0.** Rust has no identity hash. Following
+    /// **Divergence from Lucene 10.6.1.** Rust has no identity hash. Following
     /// the convention this port already uses for `Object.hashCode()` (see
     /// `IndexCommit`), the address of the value stands in for it. The digits
     /// therefore differ from a JVM's, exactly as two JVM runs differ from each
@@ -7312,7 +7782,7 @@ mod pass_d_bytes_ref_and_size_of_object_tests {
     }
 
     /// rmp #309: `sizeOfObject` returns an `Accountable`'s own
-    /// `ramBytesUsed()`, zero included (`RamUsageEstimator.java:400-401`); only
+    /// `ramBytesUsed()`, zero included (`RamUsageEstimator.java:413-414`); only
     /// a class it does not know falls back to `defSize`, or to its shallow size
     /// when `defSize` is not positive; `null` costs nothing.
     #[test]
@@ -7384,6 +7854,56 @@ mod pass_e_fixed_bit_set_sharing_tests {
         set.set(2);
         assert!(clone.get(1) && !clone.get(2));
         assert_eq!(clone.get_bits().len(), set.get_bits().len());
+    }
+}
+
+#[cfg(test)]
+mod fixed_bit_set_into_array_tests {
+    use super::FixedBitSet;
+
+    /// #786: `into_array` writes the set bits in order, whatever the number of
+    /// bits of a word and the room left, and nothing past them: only the
+    /// branch-free path of a dense word may write one more entry, as in Java.
+    #[test]
+    fn every_density_and_capacity_writes_the_set_bits_in_order() {
+        const UNTOUCHED: i32 = -7;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for count in 0..=64usize {
+            for _ in 0..20 {
+                // Two words of `count` bits each.
+                let mut bits = FixedBitSet::new(128);
+                for word in 0..2 {
+                    let mut left = count;
+                    while left > 0 {
+                        let bit = word * 64 + (next() % 64) as usize;
+                        if !bits.get(bit) {
+                            bits.set(bit);
+                            left -= 1;
+                        }
+                    }
+                }
+                let expected: Vec<i32> = (0..128)
+                    .filter(|&i| bits.get(i))
+                    .map(|i| i as i32 + 1000)
+                    .collect();
+                for capacity in [0, 1, count, count + 3, 2 * count, 2 * count + 1, 200] {
+                    let mut docs = vec![UNTOUCHED; capacity];
+                    let size = bits.into_array(0, 128, 1000, &mut docs);
+                    assert_eq!(size, expected.len().min(capacity), "{count} {capacity}");
+                    assert_eq!(docs[..size], expected[..size], "{count} {capacity}");
+                    let past = size + usize::from(count >= 32);
+                    if past < capacity {
+                        assert!(docs[past..].iter().all(|&doc| doc == UNTOUCHED));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -7550,4 +8070,15 @@ mod fixed_bit_set_assert_tests {
     fn release_set_past_the_word_array_fails_the_array_access() {
         FixedBitSet::new(70).set(128);
     }
+}
+
+/// Poisons `lock`, as a panic of a thread that holds it does.
+#[cfg(test)]
+pub(crate) fn poison<T: ?Sized>(lock: &std::sync::Mutex<T>) {
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lock.lock().unwrap();
+        panic!("while the lock is held");
+    }));
+    assert!(poisoned.is_err());
+    assert!(lock.is_poisoned());
 }

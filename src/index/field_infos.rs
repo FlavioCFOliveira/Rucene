@@ -757,6 +757,12 @@ impl FieldInfo {
         old_value
     }
 
+    /// Replaces the attribute map, for `ReadersAndUpdates.cloneFieldInfo`,
+    /// which passes the copy it makes to the constructor.
+    pub(crate) fn set_attributes(&mut self, attributes: JavaStringMap) {
+        self.attributes = RwLock::new(Arc::new(attributes));
+    }
+
     /// Whether `self` and `other` hold the very same attribute map, as two
     /// Java fields holding one `Map` reference do.
     #[cfg(test)]
@@ -776,13 +782,18 @@ impl FieldInfo {
     /// Returns a copy of the internal codec attributes map, iteration order
     /// included.
     ///
-    /// Equivalent to `FieldInfo.attributes()` (`FieldInfo.java:682-685`), which
-    /// returns the internal map itself. Its iteration order is observable:
+    /// Equivalent to `FieldInfo.attributes()` (`FieldInfo.java:682-685`). Its iteration order is observable:
     /// `Lucene94FieldInfosFormat.write` serialises the map in that order
     /// (`writeMapOfStrings(fi.attributes())`, `Lucene94FieldInfosFormat.java:448`),
     /// and `FieldInfos.Builder.add` re-puts the attributes in it
-    /// (`FieldInfos.java:775-776, 801`). This port returns a copy because the
-    /// map is behind a lock.
+    /// (`FieldInfos.java:775-776, 801`).
+    ///
+    /// **Divergence from Lucene 10.6.1 (declared).** Java returns the internal
+    /// map itself, so a caller sees the attributes that a later
+    /// [`put_attribute`](Self::put_attribute) adds, and can change the map
+    /// while it is not yet immutable. This port returns a copy, because the map
+    /// is behind a lock and Rust cannot hand out a reference to it that outlives
+    /// the lock.
     pub fn attributes(&self) -> JavaStringMap {
         JavaStringMap::clone(
             &self
@@ -1076,7 +1087,7 @@ fn verify_same_vector_options(
 ///
 /// Java's `FieldInfos` is immutable once built, and every reader of a segment
 /// holds the one object by reference (for example `this.fieldInfos = fn` in
-/// `Lucene90CompressingStoredFieldsReader.java:106`, and
+/// `Lucene90CompressingStoredFieldsReader.java:118`, and
 /// `SegmentReadState.fieldInfos`). The immutable tables therefore live in one
 /// shared `FieldInfosCore`, so that [`Clone`] hands out another handle onto the
 /// same object, as copying a Java reference does, instead of a copy.
@@ -1707,7 +1718,7 @@ impl FieldInfos {
     /// `FilterFieldInfos.hasPointValues()`; the clone that keeps every
     /// field for numbering is `FilterFieldInfos.toArray(FieldInfos)`.
     ///
-    /// **Divergence from Lucene 10.5.0.** `FilterFieldInfos`'s `fieldInfo(String)` and
+    /// **Divergence from Lucene 10.6.1.** `FilterFieldInfos`'s `fieldInfo(String)` and
     /// `fieldInfo(int)` throw `IllegalArgumentException` for a field outside
     /// the view (`PerFieldMergeState.java:200-227`); this port's
     /// [`field_info`](Self::field_info) and

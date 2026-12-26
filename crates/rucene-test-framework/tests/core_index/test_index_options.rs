@@ -516,6 +516,7 @@ fn test_multi_value_forces_deoptimization() -> Result<()> {
     w.add_document(&singleton("foo", "val2", &ft_b)?)?;
     // Doc 3
     w.add_document(&singleton("foo", "val3", &ft_b)?)?;
+    w.force_merge(1)?;
     {
         let r = only_leaf(&w)?;
         assert_equals(&4, &r.max_doc());

@@ -1,4 +1,4 @@
-// Oracle for the port of randomizedtesting 2.8.1's one snippet,
+// Oracle for the port of randomizedtesting's one snippet,
 // snippets/TheGoodBadAndUglySnippet.java (task #515; Rust:
 // tests/self_tests/snippets/).
 //
@@ -57,10 +57,6 @@ public class SnippetsOracle {
 
   public static void main(String[] args) throws Exception {
     Path out = Paths.get(args[0]);
-    if (args.length < 2) {
-      System.err.println("SnippetsOracle: no RANDOMIZEDTESTING_SRC; self_tests_snippets.tsv kept as is");
-      return;
-    }
     Class<?> suite = Class.forName(SUITE);
     Class<?> nested = Class.forName("com.carrotsearch.randomizedtesting.WithNestedTestClass");
     List<String> lines = new ArrayList<>();

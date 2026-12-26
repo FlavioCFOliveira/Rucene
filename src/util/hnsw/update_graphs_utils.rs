@@ -34,7 +34,7 @@ impl UpdateGraphsUtils {
         for v in 0..size {
             graph.seek(0, v)?;
             let degree = graph.neighbor_count();
-            k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+            k = coverage(degree);
             g_exit += i64::from(k);
             let gain = k + degree;
             heap.push(encode(gain, v));
@@ -55,7 +55,7 @@ impl UpdateGraphsUtils {
                 }
                 ns.push(u);
             }
-            k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+            k = coverage(degree);
             if stale[v as usize] {
                 // if stale, recalculate the gain
                 let mut new_gain = 0.max(k - i32::from(counts[v as usize]));
@@ -95,6 +95,18 @@ impl UpdateGraphsUtils {
     }
 }
 
+/// Returns the coverage a node of the given degree needs: how many neighbours
+/// must join before it is covered.
+///
+/// Equivalent to the private `UpdateGraphsUtils.coverage(int)`: capped at
+/// `degree`, since a node can never be covered more times than it has
+/// neighbours; without the cap, isolated and degree-1 nodes would inflate the
+/// exit gain and drag every other node into the join set.
+fn coverage(degree: i32) -> i32 {
+    let k = if degree < 9 { 2 } else { ceil_div(degree, 4) };
+    k.min(degree)
+}
+
 /// `java.lang.Math.ceilDiv(int, int)` for the non-negative degrees used here.
 fn ceil_div(x: i32, y: i32) -> i32 {
     let q = x / y;
@@ -115,4 +127,27 @@ fn decode_value1(encoded: i64) -> i32 {
 
 fn decode_value2(encoded: i64) -> i32 {
     (encoded & 0xFFFF_FFFF) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `UpdateGraphsUtils.coverage(int)` of Lucene 10.6.1: `k` is capped at the
+    /// degree, which 10.5.0 did not do.
+    #[test]
+    fn coverage_never_exceeds_the_degree() {
+        for (degree, expected) in [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (8, 2),
+            (9, 3),
+            (12, 3),
+            (13, 4),
+            (32, 8),
+        ] {
+            assert_eq!(coverage(degree), expected, "degree {degree}");
+        }
+    }
 }

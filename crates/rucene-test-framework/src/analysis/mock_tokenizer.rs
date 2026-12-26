@@ -25,7 +25,7 @@ use randomizedtesting::RandomizedContext;
 use rucene::analysis::{CharReader, TokenStream, Tokenizer, TokenizerLogic};
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::{AttributeFactory, AttributeSource};
-use rucene::util::automaton::case_folding;
+use rucene::util::automaton::case_expansion;
 use rucene::util::automaton::operations::DEFAULT_DETERMINIZE_WORK_LIMIT;
 use rucene::util::automaton::{CharacterRunAutomaton, Operations, RegExp};
 
@@ -198,7 +198,7 @@ impl MockTokenizerLogic {
     /// `normalize(int)`.
     fn normalize(&self, c: i32) -> i32 {
         if self.lower_case {
-            case_folding::to_lower_case(c)
+            case_expansion::to_lower_case(c)
         } else {
             c
         }
@@ -374,16 +374,18 @@ impl TokenizerLogic for MockTokenizerLogic {
         // in some exceptional cases (e.g. TestIndexWriterExceptions) a test can prematurely close()
         // these tests should disable this check, by default we check the normal workflow.
         // TODO: investigate the CachingTokenFilter "double-close"... for now we ignore this
-        let result = if !(self.stream_state == State::End || self.stream_state == State::Close) {
+        if !(self.stream_state == State::End || self.stream_state == State::Close) {
             self.fail(format!(
                 "close() called in wrong state: {}",
                 self.stream_state
             ))
         } else {
             Ok(())
-        };
+        }
+    }
+
+    fn close_finally(&mut self) {
         self.stream_state = State::Close;
-        result
     }
 
     fn set_reader_test_point(&mut self) -> Result<()> {

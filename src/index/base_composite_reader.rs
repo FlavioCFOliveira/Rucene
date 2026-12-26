@@ -15,7 +15,7 @@ use crate::index::Term;
 ///
 /// Equivalent to `org.apache.lucene.index.BaseCompositeReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes this an abstract class that a
+/// **Divergence from Lucene 10.6.1.** Java makes this an abstract class that a
 /// concrete reader extends, inheriting `numDocs`, `maxDoc`, `readerIndex`,
 /// `docFreq` and the rest. Rust has no implementation inheritance, so the port
 /// is a struct a concrete reader holds and delegates to. The arithmetic, the
@@ -276,7 +276,7 @@ impl BaseCompositeReader {
 ///
 /// Equivalent to `org.apache.lucene.index.BaseTermsEnum`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java needs an intermediate abstract class
+/// **Divergence from Lucene 10.6.1.** Java needs an intermediate abstract class
 /// because `TermsEnum` declares those four methods abstract, so every
 /// implementation would otherwise have to write them. Rust puts default bodies
 /// on the trait itself — [`TermsEnum::seek_exact`],
@@ -522,7 +522,7 @@ mod tests {
     /// `readerIndex` is `ReaderUtil.subIndex` over `starts`, which scans a run
     /// of equal starts to its last entry: a document right after an empty
     /// sub-reader belongs to the sub-reader that follows it, never to the empty
-    /// one (`ReaderUtil.java:49-69`).
+    /// one (`ReaderUtil.java:48-68`).
     #[test]
     fn reader_index_skips_empty_sub_readers_as_java_sub_index_does() {
         let base = base_of(&[3, 0, 0, 2]);

@@ -22,6 +22,7 @@ pub mod codec_reader;
 pub mod directory_reader;
 pub mod doc_values;
 pub mod doc_values_field_updates;
+pub mod doc_values_overlay_merger;
 pub mod doc_values_update;
 pub mod doc_values_writer;
 pub mod documents_writer;
@@ -52,6 +53,9 @@ pub mod multi_fields;
 pub mod multi_leaf_reader;
 pub mod multi_reader;
 pub mod norms_writer;
+pub mod overlay_binary_doc_values;
+pub mod overlay_numeric_doc_values;
+pub mod overlay_sorted_numeric_doc_values;
 pub mod parallel_reader;
 pub mod point_values;
 pub mod point_values_writer;
@@ -78,11 +82,11 @@ pub use codec_reader::CodecReader;
 pub use doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesRef, DocValuesSkipper,
     EmptyBinaryDocValues, EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, FilterBinaryDocValues,
-    FilterNumericDocValues, FilterSortedDocValues, FilterSortedNumericDocValues,
-    FilterSortedSetDocValues, NumericDocValues, OrdinalMap, SingletonSortedNumericDocValues,
-    SingletonSortedSetDocValues, SortedDocValues, SortedDocValuesTermsEnum, SortedNumericDocValues,
-    SortedSetDocValues, SortedSetDocValuesTermsEnum,
+    FilterBinaryDocValues, FilterNumericDocValues, FilterSortedDocValues,
+    FilterSortedNumericDocValues, FilterSortedSetDocValues, NumericDocValues, OrdinalMap,
+    SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
+    SortedDocValuesTermsEnum, SortedNumericDocValues, SortedSetDocValues,
+    SortedSetDocValuesTermsEnum,
 };
 pub use field_infos::{FieldInfo, FieldInfos, FieldInfosBuilder, FieldNumbers};
 pub use index_file_names::{
@@ -132,7 +136,7 @@ pub use segment_info::{
     SegmentCommitInfo, SegmentInfo, SegmentOrder, SegmentReadState, SegmentWriteState,
     UNSET_MAX_DOC,
 };
-pub use segment_infos::SegmentInfos;
+pub use segment_infos::{SegmentInfos, SharedSegmentInfos};
 
 pub use freq_prox_terms_writer::{
     ByteSlicePool, ByteSliceReader, FreqProxFields, FreqProxPosting, FreqProxTermsWriter,
@@ -205,10 +209,10 @@ pub use terms_enum_index::{
     prefix8_to_comparable_unsigned_long, TermsEnumIndex, TermsEnumIndexState,
 };
 pub use vector_values::{
-    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_bytes, from_floats,
-    AcceptOrds, ByteVectorValues, DenseDocIndexIterator, DocIndexIterator, FloatVectorValues,
-    FromDisiDocIndexIterator, KnnVectorValues, ListByteVectorValues, ListFloatVectorValues,
-    SparseDocIndexIterator,
+    accept_ords, accept_ords_with, check_byte_field, check_float_field, from_byte_list, from_bytes,
+    from_float_list, from_floats, AcceptOrds, ByteVectorValues, DenseDocIndexIterator,
+    DocIndexIterator, FloatVectorValues, FromDisiDocIndexIterator, KnnVectorValues,
+    ListByteVectorValues, ListFloatVectorValues, SparseDocIndexIterator, VectorList,
 };
 
 pub use doc_values_field_updates::DocValuesFieldUpdates;
@@ -492,11 +496,11 @@ pub trait IndexableFieldType: std::fmt::Display + Send + Sync {
     /// The identity of this type when it is a frozen
     /// [`FieldType`](crate::document::FieldType), or `None` for any other type.
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** `IndexingChain` skips
+    /// **This has no counterpart in Lucene 10.6.1.** `IndexingChain` skips
     /// re-validating a field whose type is the very frozen `FieldType` it
     /// validated last: it tests `candidateFieldType instanceof FieldType ft &&
     /// ft.isFrozen()` and compares types by reference
-    /// (`IndexingChain.java:1803-1825`). The predefined Rust fields own a clone
+    /// (`IndexingChain.java:1812-1834`). The predefined Rust fields own a clone
     /// of their frozen type, so neither the downcast nor the reference is
     /// available; two types are
     /// the same Java object exactly when this returns the same `Some` for both.
@@ -601,7 +605,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// [`FieldType`](crate::document::FieldType) when it is one, `None`
     /// otherwise (the default). Not part of Lucene's API.
     ///
-    /// **Internal deviation from Lucene 10.5.0 (user decision P2, sprint 21).**
+    /// **Internal deviation from Lucene 10.6.1 (user decision P2, sprint 21).**
     /// `IndexingChain.processDocument` reads the field type's properties for
     /// every field of every document; in Java `fieldType()` returns a
     /// `FieldType` in practice, so those getter calls are monomorphic and the
@@ -619,7 +623,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     ///
     /// Equivalent to `IndexableField.tokenStream(Analyzer, TokenStream)`.
     /// `analyzer` is `None` for Java's `null`, which an `IndexWriterConfig`
-    /// built without an analyzer passes (`IndexingChain.java:1908`).
+    /// built without an analyzer passes (`IndexingChain.java:1917`).
     ///
     /// `reuse` is Java's `reuse` argument, the stream the caller holds from
     /// the previous call: an implementation that reuses it takes it out of
@@ -627,7 +631,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// that fails leaves `reuse` holding the stream it held on entry, so the
     /// caller keeps it, as `IndexingChain`'s `tokenStream = field.tokenStream(
     /// analyzer, tokenStream)` keeps its previous value when the call throws
-    /// (`IndexingChain.java:1908`).
+    /// (`IndexingChain.java:1917`).
     ///
     /// # Errors
     ///
@@ -674,7 +678,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`binary_value`](Self::binary_value) returns, borrowed from
     /// the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `binaryValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `binaryValue()`
     /// returns the field's own `BytesRef` by reference: `KeywordField` and
     /// `StringField` hand the indexing chain the object they hold
     /// (`KeywordField.java:107-109`, `StringField.java:95-97`). The port's
@@ -691,7 +695,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`string_value`](Self::string_value) returns, borrowed from
     /// the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `stringValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `stringValue()`
     /// returns the field's own `String` by reference. The port's
     /// `string_value` returns an owned copy; the indexing chain reads the
     /// value through this method instead, so a field that holds its string
@@ -716,7 +720,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// Java has no such method on `IndexableField`:
     /// `IndexingChain.indexVectorValue` downcasts the field to
     /// `KnnFloatVectorField` and calls `vectorValue()`
-    /// (`IndexingChain.java:1695-1707`). Rust has no downcast, so the two
+    /// (`IndexingChain.java:1704-1716`). Rust has no downcast, so the two
     /// accessors Java reaches by casting are sibling methods here, defaulting
     /// to `None` for every field that carries no vector — which is exactly the
     /// set of fields Java never casts, because it only casts when
@@ -756,7 +760,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// The value [`stored_value`](Self::stored_value) returns, with a string
     /// or binary value borrowed from the field when the field can lend it.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `storedValue()`
+    /// **This has no counterpart in Lucene 10.6.1**, whose `storedValue()`
     /// returns a `StoredValue` that refers to the field's own `String` or
     /// `BytesRef`. The port's `stored_value` copies them; the indexing chain
     /// reads the value through this method instead. The default is
@@ -776,7 +780,7 @@ pub trait IndexableField: std::fmt::Display + Send + Sync {
     /// code makes on an `IndexableField` (`TestUtil.cloneDocument` narrows to
     /// `KeywordField` and `IntField`, `TestUtil.java:1533-1546`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -805,7 +809,7 @@ pub trait IndexableFieldIterable {
     /// The iteration [`iterator`](Self::iterator) gives, without boxing it
     /// when the fields are a slice.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `iterator()` the
+    /// **This has no counterpart in Lucene 10.6.1**, whose `iterator()` the
     /// JIT keeps off the heap. The indexing chain iterates a document through
     /// this method; the default is `iterator()` itself, so the items and
     /// where an iteration fails are the same.
@@ -933,7 +937,7 @@ pub trait DocumentsIterable {
     /// The iteration [`iterator`](Self::iterator) gives, without boxing it
     /// for a one-document block.
     ///
-    /// **This has no counterpart in Lucene 10.5.0**, whose `iterator()` the
+    /// **This has no counterpart in Lucene 10.6.1**, whose `iterator()` the
     /// JIT keeps off the heap. `DocumentsWriterPerThread.updateDocuments`
     /// iterates a block through this method; the default is `iterator()`
     /// itself, so the documents and where an iteration fails are the same.
@@ -1031,8 +1035,8 @@ impl<D: DocumentsIterable + ?Sized> DocumentsIterable for DocumentsIterableRef<'
 }
 
 /// `List.of(doc)`: the one-document block `IndexWriter.updateDocument` and
-/// `softUpdateDocument` hand to `updateDocuments` (`IndexWriter.java:1925-1926,
-/// 1957-1958`).
+/// `softUpdateDocument` hand to `updateDocuments` (`IndexWriter.java:1926-1927,
+/// 1958-1959`).
 pub(crate) struct SingleDocument<'a, D: IndexableFieldIterable + ?Sized>(FieldIterableRef<'a, D>);
 
 impl<'a, D: IndexableFieldIterable + ?Sized> SingleDocument<'a, D> {

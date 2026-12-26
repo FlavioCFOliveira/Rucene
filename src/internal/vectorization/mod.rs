@@ -22,7 +22,7 @@
 //! fallback Lucene's `VectorizationProvider.lookup` takes when the Panama
 //! implementation is unavailable.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 (`src/java`) |
+//! | Rucene | Apache Lucene Core 10.6.1 (`src/java`) |
 //! | --- | --- |
 //! | [`VectorizationProvider`], [`get_instance`], [`ensure_caller`], [`lookup`], [`lookup_vector_module`], [`get_upper_java_feature_version`], [`VALID_CALLERS`], [`VALID_CALLER_FILES`] | `VectorizationProvider` |
 //! | [`DefaultVectorizationProvider`] | `DefaultVectorizationProvider` |
@@ -34,7 +34,7 @@
 //! | [`DocValuesBulkDecodeSupport`] | `DocValuesBulkDecodeSupport` |
 //! | [`DefaultDocValuesBulkDecodeSupport`] | `DefaultDocValuesBulkDecodeSupport` |
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 (`src/java21`) |
+//! | Rucene | Apache Lucene Core 10.6.1 (`src/java21`) |
 //! | --- | --- |
 //! | [`PanamaVectorizationProvider`] | `PanamaVectorizationProvider` |
 //! | [`PanamaVectorConstants`] | `PanamaVectorConstants` |
@@ -71,7 +71,7 @@
 //! `tests.forceintegervectors` test properties are not read (declared on
 //! [`PanamaVectorConstants`]).
 //!
-//! # Divergence from Lucene 10.5.0: the run-time narrowing is explicit
+//! # Divergence from Lucene 10.6.1: the run-time narrowing is explicit
 //!
 //! Lucene decides at run time whether a given input or values object supports
 //! the memory-segment path, with `instanceof` tests against

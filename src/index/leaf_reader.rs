@@ -145,7 +145,7 @@ impl TermVectors for EmptyTermVectors {
 
 /// Hands out an [`IndexReader`] handle onto a leaf reader.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `LeafReader extends IndexReader`,
+/// **Divergence from Lucene 10.6.1.** Java's `LeafReader extends IndexReader`,
 /// so a `LeafReader` reference *is* an `IndexReader` reference and
 /// `BaseCompositeReader` can hold the wrapped leaves as sub-readers with no
 /// conversion at all. This port relates the two by the blanket
@@ -195,14 +195,29 @@ pub trait LeafReader: AsIndexReader + Send + Sync + Debug + Display + 'static {
     /// Returns this reader as a [`SegmentReader`](crate::index::segment_reader::SegmentReader),
     /// when it is one.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java writes
+    /// **Divergence from Lucene 10.6.1.** Java writes
     /// `reader instanceof SegmentReader` wherever it needs this — in
-    /// `IndexWriter.tryModifyDocument`, `SegmentMerger` and `CheckIndex`. Rust
-    /// has no `instanceof` over a trait object, so the check is a method the
-    /// one implementation that *is* a segment reader overrides. The default
-    /// answers `None`, which is what `instanceof` answers for every other
-    /// reader.
+    /// `IndexWriter.tryModifyDocument`, `SlowCodecReaderWrapper` and
+    /// `SoftDeletesDirectoryReaderWrapper`. Rust has no `instanceof` over a
+    /// trait object, so the check is a method the one implementation that
+    /// *is* a segment reader overrides. The default answers `None`, which is
+    /// what `instanceof` answers for every other reader.
     fn as_segment_reader(&self) -> Option<&crate::index::segment_reader::SegmentReader> {
+        None
+    }
+
+    /// Returns this shared reader as a shared
+    /// [`SegmentReader`](crate::index::segment_reader::SegmentReader), when it
+    /// is one: the owned counterpart of
+    /// [`as_segment_reader`](Self::as_segment_reader).
+    ///
+    /// Equivalent to the cast `(SegmentReader) leafReader`, as
+    /// `StandardDirectoryReader.open` applies it to each old reader
+    /// (`StandardDirectoryReader.java:247-261`); `None` is where Java throws
+    /// `ClassCastException`.
+    fn into_segment_reader(
+        self: Arc<Self>,
+    ) -> Option<Arc<crate::index::segment_reader::SegmentReader>> {
         None
     }
 
@@ -250,7 +265,7 @@ pub trait LeafReader: AsIndexReader + Send + Sync + Debug + Display + 'static {
     /// cast `(CodecReader) reader`, which `TestUtil.checkReader(LeafReader,
     /// int)` performs (`TestUtil.java:376-382`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object cannot be narrowed to another
     /// trait object, so each port of a `CodecReader` answers with itself. The
     /// default, `None`, is what `instanceof` answers for every other reader.
@@ -323,6 +338,28 @@ pub trait LeafReader: AsIndexReader + Send + Sync + Debug + Display + 'static {
 
     /// Returns [`FloatVectorValues`] for `field`, if any.
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>>;
+
+    /// Returns [`FloatVectorValues`] for `field`, if any, to be read with the
+    /// given access pattern, such as [`DataAccessHint::Sequential`] to read all
+    /// vectors in order.
+    ///
+    /// The default implementation ignores `access`.
+    ///
+    /// Equivalent to `LeafReader.getFloatVectorValues(String, DataAccessHint)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`get_float_vector_values`](Self::get_float_vector_values), and
+    /// whatever opening an input for `access` raises.
+    ///
+    /// [`DataAccessHint::Sequential`]: crate::store::DataAccessHint::Sequential
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        _access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        self.get_float_vector_values(field)
+    }
 
     /// Returns [`ByteVectorValues`] for `field`, if any.
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>>;

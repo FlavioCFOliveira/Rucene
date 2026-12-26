@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+use super::doc_values_range_support::batched_range_into_bit_set;
 use crate::internal::vectorization::DocValuesRangeSupport;
 use crate::util::{FixedBitSet, LongValues};
 
@@ -9,7 +10,7 @@ use crate::util::{FixedBitSet, LongValues};
 ///
 /// Equivalent to `org.apache.lucene.internal.vectorization.DefaultDocValuesRangeSupport`.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private with a private constructor and a
 /// package-visible `INSTANCE`. Rust has no package visibility, so the type is
@@ -36,14 +37,8 @@ impl DocValuesRangeSupport for DefaultDocValuesRangeSupport {
         bit_set: &mut FixedBitSet,
         offset: i32,
     ) {
-        // Scalar fallback implementation
-        let mut d = from_doc;
-        while d < to_doc {
-            let v = values.get(i64::from(d));
-            if v >= min_value && v <= max_value {
-                bit_set.set((d - offset) as usize);
-            }
-            d += 1;
-        }
+        batched_range_into_bit_set(
+            values, from_doc, to_doc, min_value, max_value, bit_set, offset,
+        );
     }
 }

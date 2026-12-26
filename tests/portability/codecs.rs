@@ -1,4 +1,4 @@
-//! Codec-level portability tests against Apache Lucene Core 10.5.0.
+//! Codec-level portability tests against Apache Lucene Core 10.6.1.
 //!
 //! This module drives the Java reference harness in
 //! `tests/fixtures/java-codec-harness` to produce deterministic indexes with
@@ -137,8 +137,8 @@ fn assert_harness_metadata(stdout: &str, shape: &str) {
         stdout
     );
     assert!(
-        stdout.contains("version=10.5.0"),
-        "harness stdout should report Lucene version 10.5.0\ngot:\n{}",
+        stdout.contains("version=10.6.1"),
+        "harness stdout should report Lucene version 10.6.1\ngot:\n{}",
         stdout
     );
     assert!(

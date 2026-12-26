@@ -201,3 +201,40 @@ fn test_ram_bytes_used() -> Result<()> {
     assert_equals_delta(actual as f64, reported as f64, actual as f64 * 0.10);
     Ok(())
 }
+
+/// `CompiledAutomaton.sharesAutomaton(Automaton)`: `true` only for the very
+/// automaton object a `NORMAL` automaton retains.
+#[test]
+fn shares_automaton_compares_object_identity() {
+    let compile = |a: Automaton, simplify: bool, is_binary: bool| {
+        let a = Arc::new(a);
+        let compiled = CompiledAutomaton::new(Arc::clone(&a), false, simplify, is_binary)
+            .expect("the automaton compiles");
+        (a, compiled)
+    };
+    let two_strings = || {
+        let strings = ["bar", "foo"].map(BytesRef::from_char_sequence);
+        Automata::make_string_union(strings).expect("the strings are sorted")
+    };
+
+    let (a, compiled) = compile(two_strings(), true, true);
+    assert_eq!(AutomatonType::Normal, compiled.automaton_type);
+    assert!(a.is_deterministic());
+    assert!(compiled.shares_automaton(&a));
+    assert!(!compiled.shares_automaton(&Arc::new(two_strings())));
+
+    // converted to UTF-8
+    let (a, compiled) = compile(two_strings(), true, false);
+    assert_eq!(AutomatonType::Normal, compiled.automaton_type);
+    assert!(!compiled.shares_automaton(&a));
+
+    for (automaton, expected) in [
+        (Automata::make_empty(), AutomatonType::None),
+        (Automata::make_any_binary(), AutomatonType::All),
+        (Automata::make_string("foobar"), AutomatonType::Single),
+    ] {
+        let (a, compiled) = compile(automaton, true, true);
+        assert_eq!(expected, compiled.automaton_type);
+        assert!(!compiled.shares_automaton(&a), "{expected:?}");
+    }
+}

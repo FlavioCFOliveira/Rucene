@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestSeedFixing`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): seed fixing for static
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): seed fixing for static
 //! fixtures and methods with annotations.
 
 use std::sync::Arc;

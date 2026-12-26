@@ -16,7 +16,7 @@
  */
 
 //! Helpers shared by the test targets of `rucene-queryparser` that port the
-//! tests of Lucene 10.5.0 `lucene/queryparser/src/test` (sprint 13, test
+//! tests of Lucene 10.6.1 `lucene/queryparser/src/test` (sprint 13, test
 //! passes T3a and T3b).
 //!
 //! * [`core_support`] and [`search_support`], the suite plumbing of the
@@ -75,7 +75,7 @@ pub const SURROUND_PARSE_EXCEPTION: &str =
 pub const PARSER_EXCEPTION: &str = "org.apache.lucene.queryparser.xml.ParserException";
 
 /// The queryparser's throwable classes and their superclasses (the
-/// `extends` clauses of the Lucene 10.5.0 sources), so that
+/// `extends` clauses of the Lucene 10.6.1 sources), so that
 /// `Throwable::is_instance` answers Java's `instanceof`.
 const HIERARCHY: &[(&str, &str)] = &[
     (CLASSIC_PARSE_EXCEPTION, "java.lang.Exception"),
@@ -191,9 +191,9 @@ fn sync_jdk_defaults() -> Result<()> {
     Locale::set_default(
         rucene_test_framework::jdk::locale::get_default().map(|l| to_queryparser_locale(&l)),
     );
-    TimeZone::set_default(
-        LuceneTestCase::get_default_time_zone().map(|z| TimeZone::get_time_zone(z.get_id())),
-    );
+    TimeZone::set_default(Some(TimeZone::get_time_zone(
+        LuceneTestCase::get_default_time_zone().get_id(),
+    )));
     Ok(())
 }
 

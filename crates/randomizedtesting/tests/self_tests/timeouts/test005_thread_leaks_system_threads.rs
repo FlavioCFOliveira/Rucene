@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test005ThreadLeaksSystemThreads`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): daemon threads known
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): daemon threads known
 //! JVM library calls spawn are not leaks.
 //!
 //! **Divergence.** The nested tests call `MessageDigest.getInstance("MD5")`

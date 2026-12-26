@@ -55,6 +55,12 @@ pub struct FixedShingleFilter {
     token_separator: String,
     filler_token: String,
     buffer: Vec<u16>,
+    /// Accumulates position increments from base tokens until a shingle is
+    /// emitted. This is needed when a base token cannot produce a shingle but
+    /// a later token, possibly stacked at the same position, can.
+    ///
+    /// Equivalent to the private `FixedShingleFilter.pendingPosInc`.
+    pending_pos_inc: i32,
 }
 
 impl FixedShingleFilter {
@@ -115,6 +121,7 @@ impl FixedShingleFilter {
             token_separator: token_separator.to_string(),
             filler_token: filler_token.to_string(),
             buffer: Vec::new(),
+            pending_pos_inc: 0,
         })
     }
 
@@ -155,20 +162,24 @@ impl FixedShingleFilter {
 impl TokenStream for FixedShingleFilter {
     /// Equivalent to `FixedShingleFilter.incrementToken()`.
     fn increment_token(&mut self) -> Result<bool> {
-        let mut shingle_pos_inc;
         let start_offset;
         let mut end_offset;
+        // reset pending_pos_inc to 0, since we are about to emit a shingle and
+        // any pending position increments have been accounted for in the
+        // position increment of the previous shingle
+        self.pending_pos_inc = 0;
         'outer: loop {
             if !self.graph.increment_graph()? {
+                // no more routes from the base token, so move base token to next token in the
+                // input stream
                 if !self.graph.increment_base_token()? {
+                    // no more base tokens, we are done
                     return Ok(false);
                 }
-                // starting a shingle at a new base position, use base position increment
-                shingle_pos_inc = self.pos_inc();
-            } else {
-                // starting a new shingle at the same base with a different graph, use a 0
-                // position increment
-                shingle_pos_inc = 0;
+                // Accumulate into pending_pos_inc the position increment of the new token read
+                // from the input stream. pending_pos_inc could be non-zero when we reach here
+                // without emitting a new token (from the `continue 'outer` path).
+                self.pending_pos_inc = self.pending_pos_inc.wrapping_add(self.pos_inc());
             }
 
             let (start, end) = self.offsets();
@@ -233,7 +244,7 @@ impl TokenStream for FixedShingleFilter {
         source
             .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
             .expect("INVARIANT: the constructor added the PositionIncrementAttribute")
-            .set_position_increment(shingle_pos_inc);
+            .set_position_increment(self.pending_pos_inc);
         source
             .get_attribute_interface_mut::<dyn CharTermAttribute>()
             .expect("INVARIANT: the constructor added the CharTermAttribute")
@@ -245,14 +256,23 @@ impl TokenStream for FixedShingleFilter {
         Ok(true)
     }
 
-    /// Equivalent to the inherited `GraphTokenFilter.end()`.
+    /// Equivalent to `FixedShingleFilter.end()`, which adds the increments of
+    /// the tokens no shingle followed to the final position increment.
     fn end(&mut self) -> Result<()> {
-        self.graph.end()
+        self.graph.end()?;
+        let pos_inc = self.pos_inc().wrapping_add(self.pending_pos_inc);
+        self.source()
+            .get_attribute_interface_mut::<dyn PositionIncrementAttribute>()
+            .expect("INVARIANT: the constructor added the PositionIncrementAttribute")
+            .set_position_increment(pos_inc);
+        Ok(())
     }
 
-    /// Equivalent to the inherited `GraphTokenFilter.reset()`.
+    /// Equivalent to `FixedShingleFilter.reset()`.
     fn reset(&mut self) -> Result<()> {
-        self.graph.reset()
+        self.graph.reset()?;
+        self.pending_pos_inc = 0;
+        Ok(())
     }
 
     /// Equivalent to the inherited `TokenFilter.close()`.

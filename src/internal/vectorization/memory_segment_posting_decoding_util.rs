@@ -74,7 +74,7 @@ fn load(segment: &[u8], offset: usize, lanes: &mut [i32]) {
 }
 
 /// `MemorySegmentPostingDecodingUtil.splitInts(int, int[], int, int, int,
-/// int[], int, int)` (`MemorySegmentPostingDecodingUtil.java:46-81`).
+/// int[], int, int)` (`MemorySegmentPostingDecodingUtil.java:46-82`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn split_ints(
     input: &mut dyn IndexInput,

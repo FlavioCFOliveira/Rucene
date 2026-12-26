@@ -27,7 +27,7 @@ use crate::spans::spans::{SharedSpans, SharedSpansTwoPhase};
 ///
 /// Equivalent to `org.apache.lucene.queries.spans.SpanDisiWrapper`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `next` field
+/// **Divergence from Lucene 10.6.1.** Java's `next` field
 /// (`SpanDisiWrapper.java:32`) threads the list that
 /// `SpanDisiPriorityQueue.topList()` builds through the wrappers
 /// (`SpanDisiPriorityQueue.java:65,77`). Rust

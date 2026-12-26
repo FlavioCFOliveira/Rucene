@@ -23,8 +23,7 @@ use crate::error::{LuceneError, Result};
 
 pub use crate::index::doc_values::{
     BinaryDocValues, DocValues, DocValuesIterator, DocValuesSkipper, EmptyBinaryDocValues,
-    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues,
-    EmptySortedNumericDocValues, EmptySortedSetDocValues, NumericDocValues,
+    EmptyDocValuesProducer, EmptyNumericDocValues, EmptySortedDocValues, NumericDocValues,
     SingletonSortedNumericDocValues, SingletonSortedSetDocValues, SortedDocValues,
     SortedNumericDocValues, SortedSetDocValues,
 };
@@ -103,10 +102,10 @@ pub trait DocValuesProducer: Send + Sync + fmt::Debug {
     /// (`codecs/DocValuesProducer.java:78-83`), whose return value is nullable:
     /// `PerFieldDocValuesFormat` answers `null` for a field with no producer
     /// (`codecs/perfield/PerFieldDocValuesFormat.java:348-351`) and
-    /// `SortingCodecReader` always does (`index/SortingCodecReader.java:713-716`).
+    /// `SortingCodecReader` always does (`index/SortingCodecReader.java:718-721`).
     /// As in Java, the result is undefined when the field's
     /// `doc_values_skip_index_type` is `NONE`; readers check that first
-    /// (`index/CodecReader.java:198-206`).
+    /// (`index/CodecReader.java:200-207`).
     ///
     /// # Errors
     ///
@@ -295,7 +294,7 @@ pub trait DocValuesFormat: Send + Sync + fmt::Debug {
     /// code makes on a `DocValuesFormat` (`TestUtil.getDocValuesFormat(Codec, String)` narrows
     /// to `PerFieldDocValuesFormat`, `TestUtil.java:1409-1416`).
     ///
-    /// **This has no counterpart in Lucene 10.5.0.** Java tests the run-time
+    /// **This has no counterpart in Lucene 10.6.1.** Java tests the run-time
     /// class of any object; a Rust trait object exposes its concrete type only
     /// through `Any`, which an implementation opts into by returning
     /// `Some(self)`. The default, `None`, answers `false` to every such test.
@@ -820,7 +819,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_numeric_doc_values_counts_one_value() {
-        let mut values = EmptySortedNumericDocValues::new();
+        let mut values = DocValues::empty_sorted_numeric();
         assert!(!values.advance_exact(0).unwrap());
         // `singleton(emptyNumeric()).docValueCount()` is `1`.
         assert_eq!(values.doc_value_count().unwrap(), 1);
@@ -828,7 +827,7 @@ mod tests {
 
     #[test]
     fn empty_sorted_set_doc_values_has_empty_dictionary() {
-        let mut values = EmptySortedSetDocValues::new();
+        let mut values = DocValues::empty_sorted_set();
         assert!(!values.advance_exact(0).unwrap());
         assert_eq!(values.get_value_count().unwrap(), 0);
         assert_eq!(values.lookup_ord(0).unwrap().length, 0);
@@ -874,7 +873,6 @@ mod tests {
 
         let dir: Arc<dyn crate::store::Directory> =
             Arc::new(crate::store::ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let context = &*crate::store::DEFAULT_IO_CONTEXT;
         let field_infos = FieldInfos::default();
         let segment_info = crate::codecs::tests::test_segment_info("test", 10);
@@ -888,7 +886,7 @@ mod tests {
         );
         let _consumer = format.fields_consumer(&state).unwrap();
 
-        let read_state = SegmentReadState::new(dir_ref, &segment_info, &field_infos, context);
+        let read_state = SegmentReadState::new(dir.clone(), &segment_info, &field_infos, context);
         let _producer = format.fields_producer(&read_state).unwrap();
     }
 }
@@ -1202,7 +1200,7 @@ pub fn get_merged_numeric_doc_values(
         else {
             continue;
         };
-        // `if (values != null) subs.add(...)` (`DocValuesConsumer.java:217-219`).
+        // `if (values != null) subs.add(...)` (`DocValuesConsumer.java:218-219`).
         let Some(values) = producer.get_numeric(reader_field_info)? else {
             continue;
         };
@@ -2031,7 +2029,7 @@ pub fn singleton_view(
 /// ordinals — deliberately constructed with `startWithSeek == false`, so it
 /// walks the dictionary linearly.
 ///
-/// **Divergence from Lucene 10.5.0.** This port wraps the delegate directly
+/// **Divergence from Lucene 10.6.1.** This port wraps the delegate directly
 /// rather than going through [`FilteredTermsEnum`](crate::index::terms::FilteredTermsEnum),
 /// because that type's filter is handed only the term bytes and this decision
 /// is made on the delegate's *ordinal*. Wrapping keeps the delegate reachable;
@@ -2057,10 +2055,19 @@ impl<'a> BitsFilteredTermsEnum<'a> {
             crate::index::terms::AcceptStatus::No
         })
     }
+
+    /// The `UnsupportedOperationException` of every seek of a
+    /// `FilteredTermsEnum` (`FilteredTermsEnum.java:150-222`).
+    fn unsupported_seek<T>() -> Result<T> {
+        Err(LuceneError::unsupported_operation(
+            "org.apache.lucene.codecs.DocValuesConsumer$BitsFilteredTermsEnum does not support \
+             seeking",
+        ))
+    }
 }
 
 impl std::fmt::Display for BitsFilteredTermsEnum<'_> {
-    /// `BitsFilteredTermsEnum` declares no `toString()` in Lucene 10.5.0, so
+    /// `BitsFilteredTermsEnum` declares no `toString()` in Lucene 10.6.1, so
     /// `java.lang.Object`'s applies: the binary class name, `@`, and the
     /// identity hash. See
     /// [`java_object_to_string`](crate::index::index_reader::java_object_to_string)
@@ -2078,16 +2085,27 @@ impl TermsEnum for BitsFilteredTermsEnum<'_> {
         self.inner.attributes()
     }
 
-    fn seek_ceil(&mut self, text: &BytesRef) -> Result<SeekStatus> {
-        self.inner.seek_ceil(text)
+    fn seek_exact(&mut self, _text: &BytesRef) -> Result<bool> {
+        Self::unsupported_seek()
     }
 
-    fn seek_ord(&mut self, ord: i64) -> Result<()> {
-        self.inner.seek_ord(ord)
+    fn prepare_seek_exact<'b>(
+        &'b mut self,
+        _text: &BytesRef,
+    ) -> Result<Option<Box<dyn crate::util::IOBooleanSupplier + 'b>>> {
+        Self::unsupported_seek()
     }
 
-    fn seek_term_state(&mut self, text: &BytesRef, state: &dyn TermState) -> Result<()> {
-        self.inner.seek_term_state(text, state)
+    fn seek_ceil(&mut self, _text: &BytesRef) -> Result<SeekStatus> {
+        Self::unsupported_seek()
+    }
+
+    fn seek_ord(&mut self, _ord: i64) -> Result<()> {
+        Self::unsupported_seek()
+    }
+
+    fn seek_term_state(&mut self, _text: &BytesRef, _state: &dyn TermState) -> Result<()> {
+        Self::unsupported_seek()
     }
 
     fn term(&self) -> Result<Option<&BytesRef>> {
@@ -2116,6 +2134,14 @@ impl TermsEnum for BitsFilteredTermsEnum<'_> {
 
     fn impacts(&mut self, flags: i32) -> Result<Box<dyn crate::index::postings_enum::ImpactsEnum>> {
         self.inner.impacts(flags)
+    }
+
+    /// The state of the wrapped enum.
+    ///
+    /// Equivalent to `FilteredTermsEnum.termState()`
+    /// (`FilteredTermsEnum.java:214-219`).
+    fn term_state(&mut self) -> Result<Box<dyn TermState>> {
+        self.inner.term_state()
     }
 
     /// `FilteredTermsEnum.next()` with `accept` reading `liveTerms.get(ord())`
@@ -2320,15 +2346,28 @@ mod census_gap_wrong_field_info_tests {
 mod merge_helper_member_tests {
     use super::*;
     use crate::index::postings_enum::{EmptyPostingsEnum, ImpactsEnum, PostingsEnum};
-    use crate::index::terms::AcceptStatus;
+    use crate::index::terms::{AcceptStatus, OrdTermState};
     use crate::index::DocValues;
 
-    /// A terms enum positioned at a settable ordinal: all
-    /// `BitsFilteredTermsEnum.accept` reads.
+    /// A terms enum positioned at a settable ordinal, from which it derives
+    /// its statistics and its state. It records the postings and the impacts
+    /// asked of it, with their flags.
     struct OrdTermsEnum {
         ord: i64,
         term: BytesRef,
         atts: AttributeSource,
+        pulled: Arc<std::sync::Mutex<Vec<(&'static str, i32)>>>,
+    }
+
+    impl OrdTermsEnum {
+        fn new(term: BytesRef) -> Self {
+            Self {
+                ord: 0,
+                term,
+                atts: AttributeSource::new(),
+                pulled: Arc::default(),
+            }
+        }
     }
 
     impl fmt::Display for OrdTermsEnum {
@@ -2355,19 +2394,24 @@ mod merge_helper_member_tests {
             Ok(self.ord)
         }
         fn doc_freq(&mut self) -> Result<i32> {
-            Ok(1)
+            Ok(self.ord as i32 + 10)
         }
         fn total_term_freq(&mut self) -> Result<i64> {
-            Ok(1)
+            Ok(self.ord + 20)
+        }
+        fn term_state(&mut self) -> Result<Box<dyn TermState>> {
+            Ok(Box::new(OrdTermState { ord: self.ord }))
         }
         fn postings(
             &mut self,
             _reuse: Option<Box<dyn PostingsEnum>>,
-            _flags: i32,
+            flags: i32,
         ) -> Result<Option<Box<dyn PostingsEnum>>> {
+            self.pulled.lock().unwrap().push(("postings", flags));
             Ok(Some(Box::new(EmptyPostingsEnum::new())))
         }
-        fn impacts(&mut self, _flags: i32) -> Result<Box<dyn ImpactsEnum>> {
+        fn impacts(&mut self, flags: i32) -> Result<Box<dyn ImpactsEnum>> {
+            self.pulled.lock().unwrap().push(("impacts", flags));
             Err(LuceneError::illegal_state("no impacts".to_string()))
         }
         fn next(&mut self) -> Result<Option<&BytesRef>> {
@@ -2383,11 +2427,7 @@ mod merge_helper_member_tests {
         live_terms.set(1);
         live_terms.set(3);
         let mut filtered = BitsFilteredTermsEnum::new(
-            Box::new(OrdTermsEnum {
-                ord: 0,
-                term: BytesRef::default(),
-                atts: AttributeSource::new(),
-            }),
+            Box::new(OrdTermsEnum::new(BytesRef::default())),
             live_terms,
         );
         let mut accepted = Vec::new();
@@ -2404,6 +2444,63 @@ mod merge_helper_member_tests {
                 AcceptStatus::Yes
             ]
         );
+    }
+
+    /// `FilteredTermsEnum` forwards everything but the seeks and `next()` to
+    /// the enum it wraps (`FilteredTermsEnum.java:125-148, 190-219`), its
+    /// `termState()` included.
+    #[test]
+    fn bits_filtered_terms_enum_forwards_to_the_wrapped_enum() {
+        let mut inner = OrdTermsEnum::new(BytesRef::new(b"term".to_vec()));
+        inner.ord = 3;
+        inner
+            .atts
+            .add_attribute_impl_instance(Box::new(crate::search::BoostAttributeImpl::new()));
+        let pulled = Arc::clone(&inner.pulled);
+        let mut filtered = BitsFilteredTermsEnum::new(Box::new(inner), LongBitSet::new(4).unwrap());
+        let state = filtered.term_state().unwrap();
+        let state = state
+            .as_any()
+            .downcast_ref::<OrdTermState>()
+            .expect("the state of the wrapped enum");
+        assert_eq!(state.ord, 3);
+        assert_eq!(filtered.ord().unwrap(), 3);
+        assert_eq!(filtered.term().unwrap().unwrap().slice(), b"term");
+        assert_eq!(filtered.doc_freq().unwrap(), 13);
+        assert_eq!(filtered.total_term_freq().unwrap(), 23);
+        assert!(filtered
+            .attributes()
+            .has_attribute::<crate::search::BoostAttributeImpl>());
+        assert!(filtered.postings(None, 7).unwrap().is_some());
+        assert!(filtered.impacts(9).is_err());
+        assert_eq!(*pulled.lock().unwrap(), [("postings", 7), ("impacts", 9)]);
+    }
+
+    /// `FilteredTermsEnum` supports no seek (`FilteredTermsEnum.java:150-222`),
+    /// and `BitsFilteredTermsEnum` overrides none of them.
+    #[test]
+    fn bits_filtered_terms_enum_supports_no_seek() {
+        fn assert_unsupported<T>(result: Result<T>) {
+            match result.err().expect("an exception").into_kind() {
+                crate::error::LuceneErrorKind::UnsupportedOperation { message, .. } => assert_eq!(
+                    message,
+                    "org.apache.lucene.codecs.DocValuesConsumer$BitsFilteredTermsEnum does not \
+                     support seeking"
+                ),
+                other => panic!("expected UnsupportedOperationException, got {other:?}"),
+            }
+        }
+        let mut filtered = BitsFilteredTermsEnum::new(
+            Box::new(OrdTermsEnum::new(BytesRef::default())),
+            LongBitSet::new(1).unwrap(),
+        );
+        let term = BytesRef::default();
+        assert_unsupported(filtered.seek_exact(&term));
+        assert_unsupported(filtered.prepare_seek_exact(&term));
+        assert_unsupported(filtered.seek_ceil(&term));
+        assert_unsupported(filtered.seek_ord(0));
+        let state = filtered.term_state().unwrap();
+        assert_unsupported(filtered.seek_term_state(&term, &*state));
     }
 
     /// #594: `SortedSetDocValuesSub.toString()` is

@@ -999,7 +999,7 @@ impl NodeState {
     /// The errors of closing the searchers, the manager, the writer and the
     /// directory.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's `close()`
+    /// **Divergence from Lucene 10.6.1.** Java's `close()`
     /// (`ShardSearchingTestBase.java`, `NodeState.close`) closes the
     /// searchers, the manager, the writer and the directory, and leaves the
     /// closed objects to the garbage collector. The port's

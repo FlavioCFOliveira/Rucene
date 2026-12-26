@@ -41,7 +41,7 @@ pub(crate) fn to_code_point(high: i32, low: i32) -> i32 {
 /// The body of [`SimplePatternTokenizer`]: what Lucene's
 /// `SimplePatternTokenizer` adds to `Tokenizer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java scans the units straight into the
+/// **Divergence from Lucene 10.6.1.** Java scans the units straight into the
 /// term's `char[]` and pushes back from it; the units of the token being
 /// scanned are held by this logic (`token`) and copied into the term when a
 /// token is emitted.

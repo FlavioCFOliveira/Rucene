@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.GlobFilter`,
-//! `ClassGlobFilter` and `MethodGlobFilter` (randomizedtesting 2.8.1).
+//! `ClassGlobFilter` and `MethodGlobFilter` (randomizedtesting 2.9.2).
 
 use crate::jdk::exception::Throwable;
 use crate::junit::{Description, Filter};

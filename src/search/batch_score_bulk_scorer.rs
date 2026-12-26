@@ -104,11 +104,13 @@ impl BulkScorer for BatchScoreBulkScorer {
             if self.buffer.size == 0 {
                 break;
             }
-            for i in 0..self.buffer.size {
-                let score = self.buffer.features[i];
+            let size = self.buffer.size;
+            let hits = self.buffer.docs[..size]
+                .iter()
+                .zip(&self.buffer.features[..size]);
+            for (&doc, &score) in hits {
                 self.scorable.set_score(score);
                 if score >= self.scorable.min_competitive_score() {
-                    let doc = self.buffer.docs[i];
                     collector.collect(doc, &mut self.scorable)?;
                 }
             }

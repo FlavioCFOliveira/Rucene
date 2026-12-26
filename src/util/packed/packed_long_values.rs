@@ -3,7 +3,7 @@
 //! Ported from `org.apache.lucene.util.packed.PackedLongValues`,
 //! `org.apache.lucene.util.packed.DeltaPackedLongValues` and
 //! `org.apache.lucene.util.packed.MonotonicLongValues` of Apache Lucene Core
-//! 10.5.0, together with their nested builders and iterator.
+//! 10.6.1, together with their nested builders and iterator.
 //!
 //! Java models the three as an inheritance chain — `MonotonicLongValues`
 //! extends `DeltaPackedLongValues` extends `PackedLongValues` — and dispatches
@@ -44,7 +44,7 @@ const DELTA_BUILDER_BASE_RAM_BYTES_USED: i64 = 64;
 /// The heap cost of a `MonotonicLongValues.Builder` instance itself.
 ///
 /// `RamUsageEstimator.shallowSizeOfInstance(MonotonicLongValues.Builder.class)`
-/// (`RamUsageEstimator.java:535-561`): the header, then every declared field
+/// (`RamUsageEstimator.java:563-581`): the header, then every declared field
 /// up the hierarchy summed without per-field alignment — `averages` and
 /// `mins` (two references) and `PackedLongValues.Builder`'s 44 bytes — which
 /// is 64 once aligned.

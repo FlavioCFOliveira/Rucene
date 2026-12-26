@@ -1,6 +1,6 @@
 //! Unicode conversions ported from `org.apache.lucene.util.UnicodeUtil`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`UnicodeUtil`] | `UnicodeUtil` |
 //! | [`UTF8CodePoint`] | `UnicodeUtil.UTF8CodePoint` |
@@ -37,6 +37,11 @@ pub const UNI_REPLACEMENT_CHAR: u32 = 0xFFFD;
 ///
 /// `UnicodeUtil.MAX_UTF8_BYTES_PER_CHAR`.
 pub const MAX_UTF8_BYTES_PER_CHAR: usize = 3;
+/// Maximum number of UTF-16 code units for which a string's UTF-8 byte count is
+/// guaranteed to need only a 1-byte VInt.
+///
+/// `UnicodeUtil.MAX_CHARS_FOR_1_BYTE_VINT`.
+pub const MAX_CHARS_FOR_1_BYTE_VINT: usize = 127 / MAX_UTF8_BYTES_PER_CHAR;
 
 /// Highest code point in the Basic Multilingual Plane.
 const UNI_MAX_BMP: u32 = 0x0000_FFFF;
@@ -46,14 +51,14 @@ const HALF_MASK: u32 = 0x3FF;
 const SURROGATE_OFFSET: i32 =
     0x1_0000 - ((UNI_SUR_HIGH_START as i32) << HALF_SHIFT) - UNI_SUR_LOW_START as i32;
 
-/// `LEAD_SURROGATE_SHIFT_` (`UnicodeUtil.java:537`).
+/// `LEAD_SURROGATE_SHIFT_` (`UnicodeUtil.java:540`).
 const LEAD_SURROGATE_SHIFT: i32 = 10;
-/// `TRAIL_SURROGATE_MASK_` (`UnicodeUtil.java:540`).
+/// `TRAIL_SURROGATE_MASK_` (`UnicodeUtil.java:543`).
 const TRAIL_SURROGATE_MASK: i32 = 0x3FF;
-/// `TRAIL_SURROGATE_MIN_VALUE` (`UnicodeUtil.java:543`).
+/// `TRAIL_SURROGATE_MIN_VALUE` (`UnicodeUtil.java:546`).
 const TRAIL_SURROGATE_MIN_VALUE: i32 = 0xDC00;
 /// `LEAD_SURROGATE_OFFSET_ = LEAD_SURROGATE_MIN_VALUE -
-/// (SUPPLEMENTARY_MIN_VALUE >> LEAD_SURROGATE_SHIFT_)` (`UnicodeUtil.java:551-552`).
+/// (SUPPLEMENTARY_MIN_VALUE >> LEAD_SURROGATE_SHIFT_)` (`UnicodeUtil.java:554-555`).
 const LEAD_SURROGATE_OFFSET: i32 = 0xD800 - (0x1_0000 >> LEAD_SURROGATE_SHIFT);
 
 /// A term that sorts after every legal UTF-8 term.
@@ -108,6 +113,16 @@ const fn build_utf8_code_length() -> [i32; 256] {
 }
 
 impl UnicodeUtil {
+    /// Applies Unicode simple case folding to a single code point.
+    ///
+    /// Equivalent to `UnicodeUtil.foldCase(int)` (Lucene 10.6.0): the Greek
+    /// final sigma, the long s and the micro sign fold to the letter they are
+    /// variants of, which lowercasing leaves apart; U+0130 folds to itself.
+    #[inline]
+    pub fn fold_case(codepoint: i32) -> i32 {
+        crate::util::simple_case_folding::fold(codepoint)
+    }
+
     /// Encodes `source[offset..offset + length]` (UTF-16 code units) as UTF-8
     /// into `out`, returning the number of bytes written.
     ///
@@ -124,7 +139,7 @@ impl UnicodeUtil {
         while i < end {
             // PERF: a block of 16 ASCII units (`< 0x80`) converts to the same
             // 16 bytes, one per unit, as Java's per-unit loop
-            // (`UnicodeUtil.java:133-177`) writes; it is tested and narrowed
+            // (`UnicodeUtil.java:136-180`) writes; it is tested and narrowed
             // in one vectorisable step. Any other block, or one `out` cannot
             // hold, goes through the per-unit loop below, as before.
             if i >= scalar_until && end - i >= 16 {
@@ -388,7 +403,7 @@ impl UnicodeUtil {
     /// points starting at `offset`.
     ///
     /// Port of `UnicodeUtil.newString(int[], int, int)`
-    /// (`UnicodeUtil.java:565-599`), whose result is a Java `String`: its
+    /// (`UnicodeUtil.java:568-602`), whose result is a Java `String`: its
     /// UTF-16 code units, which may include lone surrogates.
     ///
     /// # Errors
@@ -444,7 +459,7 @@ impl UnicodeUtil {
     /// [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument)
     /// for an unpaired surrogate.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java accepts an unpaired surrogate
+    /// **Divergence from Lucene 10.6.1.** Java accepts an unpaired surrogate
     /// because a Java `String` may hold lone surrogates; a Rust `String` may
     /// not, so this form fails there. [`new_string_utf16`](Self::new_string_utf16)
     /// is the faithful form.

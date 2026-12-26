@@ -224,7 +224,7 @@ fn merge_with_rucene(
     let source_info = segment_info(&directory);
     let infos = field_infos(dim, similarity);
     let read_state = SegmentReadState::new(
-        directory.as_ref(),
+        directory.clone(),
         &source_info,
         &infos,
         &*DEFAULT_IO_CONTEXT,
@@ -298,7 +298,7 @@ fn scores_with_rucene(
         Arc::new(FSDirectory::open(dir).expect("open the directory"));
     let info = segment_info(&directory);
     let infos = field_infos(dim, similarity);
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let format = Lucene104ScalarQuantizedVectorsFormat::with_encoding(encoding);
     let reader = format.fields_reader_flat(&read_state).expect("reader");
     let mut out = Vec::new();
@@ -376,7 +376,7 @@ fn read_with_rucene(
         Arc::new(FSDirectory::open(dir).expect("open the directory"));
     let info = segment_info(&directory);
     let infos = field_infos(dim, similarity);
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let format = Lucene104ScalarQuantizedVectorsFormat::with_encoding(encoding);
     let reader = format.fields_reader_flat(&read_state).expect("reader");
     reader.check_integrity().expect("check integrity");

@@ -12,7 +12,6 @@ use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::merge_policy::NoMergePolicy;
 use rucene::index::multi_reader::reader_util;
 use rucene::index::IndexReader;
-use rucene::search::score_doc::ScoreDoc;
 use rucene::util::IOUtils;
 use rucene_test_framework::util::LuceneTestCase;
 
@@ -23,27 +22,26 @@ pub fn class_def() -> Arc<Class> {
     class(
         "org.apache.lucene.index.TestReaderUtil",
         vec![
+            test("testEmpty", test_empty),
             test(
-                "testPartitionByLeafEmptyDocIds",
-                test_partition_by_leaf_empty_doc_ids,
+                "testTracksOriginalPositions",
+                test_tracks_original_positions,
             ),
             test(
-                "testPartitionByLeafSingleSegment",
-                test_partition_by_leaf_single_segment,
+                "testSkipsSegmentsWithNoHits",
+                test_skips_segments_with_no_hits,
             ),
-            test(
-                "testPartitionByLeafMultipleSegments",
-                test_partition_by_leaf_multiple_segments,
-            ),
-            test(
-                "testPartitionByLeafSkipsSegmentsWithNoHits",
-                test_partition_by_leaf_skips_segments_with_no_hits,
-            ),
-            test(
-                "testPartitionByLeafRandomized",
-                test_partition_by_leaf_randomized,
-            ),
+            test("testDoesNotMutateInput", test_does_not_mutate_input),
+            test("testRandomized", test_randomized),
         ],
+    )
+}
+
+/// The case of this port that Java's class does not cover.
+pub fn port_class_def() -> Arc<Class> {
+    class(
+        "org.apache.lucene.index.TestReaderUtilPort",
+        vec![test("testDuplicateDocIds", test_duplicate_doc_ids)],
     )
 }
 
@@ -80,70 +78,45 @@ fn with_index(
     result.and(closed)
 }
 
-/// `new ScoreDoc(doc, 1f)` for each of `docs`.
-fn hits(docs: &[i32]) -> Vec<ScoreDoc> {
-    docs.iter().map(|&d| ScoreDoc::new(d, 1.0)).collect()
+/// Adds `count` empty documents.
+fn add_docs(writer: &IndexWriter, count: i32) -> Result<()> {
+    for _i in 0..count {
+        writer.add_document(&Document::new())?;
+    }
+    Ok(())
 }
 
-/// Port of `TestReaderUtil.testPartitionByLeafEmptyDocIds`.
-fn test_partition_by_leaf_empty_doc_ids() -> Result<()> {
+/// Port of `TestReaderUtil.testEmpty`.
+fn test_empty() -> Result<()> {
     with_index(
         IndexWriterConfig::new(),
-        |writer| {
-            writer.add_document(&Document::new())?;
-            writer.add_document(&Document::new())?;
-            Ok(())
-        },
+        |writer| add_docs(writer, 2),
         |reader| {
             let leaves = Arc::clone(reader).leaves()?;
-            let result = reader_util::partition_by_leaf(&[], &leaves);
-            assert_equals(&leaves.len(), &result.len());
-            for leaf in &result {
-                assert_equals(&0, &leaf.len());
+            let partitioned = reader_util::partition_by_leaf(&[], &leaves);
+            assert_equals(&leaves.len(), &partitioned.doc_ids_by_leaf.len());
+            assert_equals(&leaves.len(), &partitioned.ordinals_by_leaf.len());
+            for i in 0..leaves.len() {
+                assert_equals(&0, &partitioned.doc_ids_by_leaf[i].len());
+                assert_equals(&0, &partitioned.ordinals_by_leaf[i].len());
             }
             Ok(())
         },
     )
 }
 
-/// Port of `TestReaderUtil.testPartitionByLeafSingleSegment`.
-fn test_partition_by_leaf_single_segment() -> Result<()> {
-    with_index(
-        IndexWriterConfig::new(),
-        |writer| {
-            for _i in 0..10 {
-                writer.add_document(&Document::new())?;
-            }
-            Ok(())
-        },
-        |reader| {
-            let leaves = Arc::clone(reader).leaves()?;
-            assert_equals(&1, &leaves.len());
-
-            let hits = hits(&[0, 3, 5, 9]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
-
-            assert_equals(&1, &result.len());
-            assert_array_equals(&[0, 3, 5, 9], &result[0]);
-            Ok(())
-        },
-    )
-}
-
-/// Port of `TestReaderUtil.testPartitionByLeafMultipleSegments`.
-fn test_partition_by_leaf_multiple_segments() -> Result<()> {
+/// Worked two-segment example with deliberately unsorted input: verifies
+/// per-leaf doc IDs are sorted, ordinals point back into the original input
+/// array, and the round-trip invariant holds.
+///
+/// Port of `TestReaderUtil.testTracksOriginalPositions`.
+fn test_tracks_original_positions() -> Result<()> {
     with_index(
         no_merge_iwc()?,
         |writer| {
-            for _i in 0..10 {
-                writer.add_document(&Document::new())?;
-            }
+            add_docs(writer, 10)?;
             writer.commit()?;
-
-            // Create second segment
-            for _i in 0..10 {
-                writer.add_document(&Document::new())?;
-            }
+            add_docs(writer, 10)?;
             writer.commit()?;
             Ok(())
         },
@@ -151,53 +124,115 @@ fn test_partition_by_leaf_multiple_segments() -> Result<()> {
             let leaves = Arc::clone(reader).leaves()?;
             assert_equals(&2, &leaves.len());
 
-            // Hits in both segments
-            let hits = hits(&[2, 9, 10, 18]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
+            // Input order is intentionally not docId-sorted; we want to verify ordinals point back
+            // into this array (and that the per-leaf doc IDs come out sorted).
+            let doc_ids = [18, 2, 10, 9];
+            let partitioned = reader_util::partition_by_leaf(&doc_ids, &leaves);
 
-            assert_equals(&2, &result.len());
-            // First segment: docs 0-9
-            assert_array_equals(&[2, 9], &result[0]);
-            // Second segment: docs 10-19
-            assert_array_equals(&[10, 18], &result[1]);
+            // Leaf 0 holds docs 0-9: {2 (ord 1), 9 (ord 3)}
+            assert_array_equals(&[2, 9], &partitioned.doc_ids_by_leaf[0]);
+            assert_array_equals(&[1, 3], &partitioned.ordinals_by_leaf[0]);
+
+            // Leaf 1 holds docs 10-19: {10 (ord 2), 18 (ord 0)}
+            assert_array_equals(&[10, 18], &partitioned.doc_ids_by_leaf[1]);
+            assert_array_equals(&[2, 0], &partitioned.ordinals_by_leaf[1]);
+
+            // Round-trip: docIdsByLeaf[k][i] == globalDocIds[ordinalsByLeaf[k][i]]
+            for k in 0..leaves.len() {
+                let leaf_docs = &partitioned.doc_ids_by_leaf[k];
+                let leaf_ords = &partitioned.ordinals_by_leaf[k];
+                assert_equals(&leaf_docs.len(), &leaf_ords.len());
+                for i in 0..leaf_docs.len() {
+                    assert_equals(&doc_ids[leaf_ords[i] as usize], &leaf_docs[i]);
+                }
+            }
             Ok(())
         },
     )
 }
 
-/// Port of `TestReaderUtil.testPartitionByLeafSkipsSegmentsWithNoHits`.
-fn test_partition_by_leaf_skips_segments_with_no_hits() -> Result<()> {
+/// Leaves with no hits (including an empty middle leaf and trailing empty
+/// leaves) come back empty.
+///
+/// Port of `TestReaderUtil.testSkipsSegmentsWithNoHits`.
+fn test_skips_segments_with_no_hits() -> Result<()> {
     with_index(
         no_merge_iwc()?,
         |writer| {
-            // Create 3 segments
-            for _seg in 0..3 {
-                for _i in 0..10 {
-                    writer.add_document(&Document::new())?;
-                }
+            // Create 4 segments (docs 0-9, 10-19, 20-29, 30-39).
+            for _seg in 0..4 {
+                add_docs(writer, 10)?;
                 writer.commit()?;
             }
             Ok(())
         },
         |reader| {
             let leaves = Arc::clone(reader).leaves()?;
-            assert_equals(&3, &leaves.len());
+            assert_equals(&4, &leaves.len());
 
-            // Hits only in first and third segment (skip middle)
-            let hits = hits(&[3, 25]);
-            let result = reader_util::partition_by_leaf(&hits, &leaves);
+            // Hits only in the first and third segments: empty middle leaf (1) and trailing empty
+            // leaf (3). Input unsorted to also exercise sorting/ordinals.
+            let partitioned = reader_util::partition_by_leaf(&[25, 3], &leaves);
 
-            assert_equals(&3, &result.len());
-            assert_array_equals(&[3], &result[0]);
-            assert_equals(&0, &result[1].len()); // middle segment has no hits
-            assert_array_equals(&[25], &result[2]);
+            assert_equals(&4, &partitioned.doc_ids_by_leaf.len());
+            assert_equals(&4, &partitioned.ordinals_by_leaf.len());
+
+            assert_array_equals(&[3], &partitioned.doc_ids_by_leaf[0]);
+            assert_array_equals(&[1], &partitioned.ordinals_by_leaf[0]); // 3 was input index 1
+            assert_equals(&0, &partitioned.doc_ids_by_leaf[1].len()); // empty middle leaf
+            assert_equals(&0, &partitioned.ordinals_by_leaf[1].len());
+            assert_array_equals(&[25], &partitioned.doc_ids_by_leaf[2]);
+            assert_array_equals(&[0], &partitioned.ordinals_by_leaf[2]); // 25 was input index 0
+            assert_equals(&0, &partitioned.doc_ids_by_leaf[3].len()); // trailing empty leaf
+            assert_equals(&0, &partitioned.ordinals_by_leaf[3].len());
             Ok(())
         },
     )
 }
 
-/// Port of `TestReaderUtil.testPartitionByLeafRandomized`.
-fn test_partition_by_leaf_randomized() -> Result<()> {
+/// Port of `TestReaderUtil.testDoesNotMutateInput`.
+fn test_does_not_mutate_input() -> Result<()> {
+    with_index(
+        IndexWriterConfig::new(),
+        |writer| add_docs(writer, 10),
+        |reader| {
+            let leaves = Arc::clone(reader).leaves()?;
+            let doc_ids = [9, 3, 0, 5];
+            let copy = doc_ids;
+            reader_util::partition_by_leaf(&doc_ids, &leaves);
+            assert_array_equals(&copy, &doc_ids);
+            Ok(())
+        },
+    )
+}
+
+/// The same doc ID given several times keeps one entry per occurrence, in
+/// input order: Java sorts the packed `(docId, ordinal)` pairs.
+fn test_duplicate_doc_ids() -> Result<()> {
+    with_index(
+        no_merge_iwc()?,
+        |writer| {
+            for _seg in 0..2 {
+                add_docs(writer, 10)?;
+                writer.commit()?;
+            }
+            Ok(())
+        },
+        |reader| {
+            let leaves = Arc::clone(reader).leaves()?;
+            assert_equals(&2, &leaves.len());
+            let partitioned = reader_util::partition_by_leaf(&[12, 4, 12, 9, 4, 4], &leaves);
+            assert_array_equals(&[4, 4, 4, 9], &partitioned.doc_ids_by_leaf[0]);
+            assert_array_equals(&[1, 4, 5, 3], &partitioned.ordinals_by_leaf[0]);
+            assert_array_equals(&[12, 12], &partitioned.doc_ids_by_leaf[1]);
+            assert_array_equals(&[0, 2], &partitioned.ordinals_by_leaf[1]);
+            Ok(())
+        },
+    )
+}
+
+/// Port of `TestReaderUtil.testRandomized`.
+fn test_randomized() -> Result<()> {
     for _iter in 0..100 {
         let num_segments = random().next_int_bound(10) + 1;
         let mut total_docs = 0;
@@ -229,12 +264,14 @@ fn test_partition_by_leaf_randomized() -> Result<()> {
                     hit_set.add(random().next_int_bound(total_docs));
                 }
                 let doc_ids: Vec<i32> = hit_set.iter().copied().collect();
-                let hits = hits(&doc_ids);
 
-                let result = reader_util::partition_by_leaf(&hits, &leaves);
+                let partitioned = reader_util::partition_by_leaf(&doc_ids, &leaves);
+                let result = &partitioned.doc_ids_by_leaf;
+                let ordinals = &partitioned.ordinals_by_leaf;
 
                 // Verify: result length matches leaves
                 assert_equals(&(num_segments as usize), &result.len());
+                assert_equals(&(num_segments as usize), &ordinals.len());
 
                 // Verify: total hits preserved
                 let total_result_docs: usize = result.iter().map(Vec::len).sum();
@@ -243,6 +280,8 @@ fn test_partition_by_leaf_randomized() -> Result<()> {
                 // Verify: each doc in correct leaf and sorted
                 for leaf_idx in 0..result.len() {
                     let leaf_docs = &result[leaf_idx];
+                    let leaf_ords = &ordinals[leaf_idx];
+                    assert_equals(&leaf_docs.len(), &leaf_ords.len());
                     let leaf = &leaves[leaf_idx];
                     let doc_base = leaf.doc_base();
                     let max_doc = leaf.leaf_reader().max_doc();
@@ -252,6 +291,8 @@ fn test_partition_by_leaf_randomized() -> Result<()> {
                         if i > 0 {
                             Assert::assert_true(leaf_docs[i] > leaf_docs[i - 1]);
                         }
+                        // ordinal points back to the original input
+                        assert_equals(&doc_ids[leaf_ords[i] as usize], &doc_id);
                     }
                 }
                 Ok(())

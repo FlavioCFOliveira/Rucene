@@ -304,6 +304,14 @@ impl<const EXT: bool> QueryParserTestBase for TestQueryParserFixture<EXT> {
     fn set_split_on_whitespace_if_classic(&mut self, qp: &mut Self::Config) -> Result<()> {
         qp.set_split_on_whitespace(true)
     }
+
+    fn multi_term_group(&self, str: &str) -> String {
+        format!("({str})")
+    }
+
+    fn multi_term_group_dao(&self, str: &str) -> String {
+        format!("+({str})")
+    }
 }
 
 /// The methods of `TestQueryParser` (with those it inherits), as methods
@@ -1131,20 +1139,20 @@ fn test_operators_and_multi_word_synonyms<const EXT: bool>(
         ("NOT (guinea pig)", "-(((+guinea +pig) cavy))"),
         ("(guinea pig)^2", "(((+guinea +pig) cavy))^2.0"),
         ("field:(guinea pig)", "((+guinea +pig) cavy)"),
-        ("+small guinea pig", "+small ((+guinea +pig) cavy)"),
-        ("-small guinea pig", "-small ((+guinea +pig) cavy)"),
-        ("!small guinea pig", "-small ((+guinea +pig) cavy)"),
-        ("NOT small guinea pig", "-small ((+guinea +pig) cavy)"),
-        ("small* guinea pig", "small* ((+guinea +pig) cavy)"),
-        ("small? guinea pig", "small? ((+guinea +pig) cavy)"),
-        ("\"small\" guinea pig", "small ((+guinea +pig) cavy)"),
-        ("guinea pig +running", "((+guinea +pig) cavy) +running"),
-        ("guinea pig -running", "((+guinea +pig) cavy) -running"),
-        ("guinea pig !running", "((+guinea +pig) cavy) -running"),
-        ("guinea pig NOT running", "((+guinea +pig) cavy) -running"),
-        ("guinea pig running*", "((+guinea +pig) cavy) running*"),
-        ("guinea pig running?", "((+guinea +pig) cavy) running?"),
-        ("guinea pig \"running\"", "((+guinea +pig) cavy) running"),
+        ("+small guinea pig", "+small (((+guinea +pig) cavy))"),
+        ("-small guinea pig", "-small (((+guinea +pig) cavy))"),
+        ("!small guinea pig", "-small (((+guinea +pig) cavy))"),
+        ("NOT small guinea pig", "-small (((+guinea +pig) cavy))"),
+        ("small* guinea pig", "small* (((+guinea +pig) cavy))"),
+        ("small? guinea pig", "small? (((+guinea +pig) cavy))"),
+        ("\"small\" guinea pig", "small (((+guinea +pig) cavy))"),
+        ("guinea pig +running", "(((+guinea +pig) cavy)) +running"),
+        ("guinea pig -running", "(((+guinea +pig) cavy)) -running"),
+        ("guinea pig !running", "(((+guinea +pig) cavy)) -running"),
+        ("guinea pig NOT running", "(((+guinea +pig) cavy)) -running"),
+        ("guinea pig running*", "(((+guinea +pig) cavy)) running*"),
+        ("guinea pig running?", "(((+guinea +pig) cavy)) running?"),
+        ("guinea pig \"running\"", "(((+guinea +pig) cavy)) running"),
         ("\"guinea pig\"~2", "\"guinea pig\" cavy"),
         ("field:\"guinea pig\"", "\"guinea pig\" cavy"),
     ] {
@@ -1289,13 +1297,13 @@ fn test_wild_card_query<const EXT: bool>(_t: &mut TestQueryParserFixture<EXT>) -
     );
     parser.set_allow_leading_wildcard(false)?;
     assert_str_eq(
-        "motley crue motl?* cru?",
+        "(motley crue) motl?* cru?",
         &parser
             .parse("Mötley Cr\u{00fc}e Mötl?* Crü?")?
             .to_query_string(FIELD),
     );
     assert_str_eq(
-        "renee zellweger ren?? zellw?ger",
+        "(renee zellweger) ren?? zellw?ger",
         &parser
             .parse("Renée Zellweger Ren?? Zellw?ger")?
             .to_query_string(FIELD),
@@ -1312,7 +1320,7 @@ fn test_prefix_query<const EXT: bool>(_t: &mut TestQueryParserFixture<EXT>) -> R
             .to_query_string(FIELD),
     );
     assert_str_eq(
-        "motley crue motl* cru*",
+        "(motley crue) motl* cru*",
         &parser
             .parse("Mötley Crüe Mötl* crü*")?
             .to_query_string(FIELD),
@@ -1346,13 +1354,13 @@ fn test_fuzzy_query<const EXT: bool>(_t: &mut TestQueryParserFixture<EXT>) -> Re
             .to_query_string(FIELD),
     );
     assert_str_eq(
-        "motley crue motley~1 crue~2",
+        "(motley crue) motley~1 crue~2",
         &parser
             .parse("Mötley Crüe Mötley~0.75 Crüe~0.5")?
             .to_query_string(FIELD),
     );
     assert_str_eq(
-        "renee zellweger renee~0 zellweger~2",
+        "(renee zellweger) renee~0 zellweger~2",
         &parser
             .parse("Renée Zellweger Renée~0.9 Zellweger~")?
             .to_query_string(FIELD),

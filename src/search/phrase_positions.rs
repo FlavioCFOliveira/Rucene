@@ -73,11 +73,16 @@ impl PhrasePositions {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the position.
-    #[inline]
+    // PERF: inlined with the whole of `nextPosition()`, whose first call on a
+    // document always accumulates the pending positions.
+    #[inline(always)]
     pub fn first_position(&mut self, postings: &mut PhrasePostings) -> Result<()> {
         // Use the cached frequency.
-        self.count = self.freq;
-        self.next_position(postings)?;
+        let count = self.freq;
+        self.count = count - 1;
+        if count > 0 {
+            self.position = postings.next_position()? - self.offset;
+        }
         Ok(())
     }
 
@@ -92,13 +97,16 @@ impl PhrasePositions {
     /// # Errors
     ///
     /// Propagates any I/O error raised while reading the position.
-    #[inline]
+    // PERF: one call per step of a sloppy match. `#[inline]` left it out of
+    // line, where it was 21 % of a sloppy phrase search (rmp #786); Java's JIT
+    // compiles it into `SloppyPhraseMatcher.nextMatch`.
+    #[inline(always)]
     pub fn next_position(&mut self, postings: &mut PhrasePostings) -> Result<bool> {
         let count = self.count;
         self.count -= 1;
         if count > 0 {
             // Read the subsequent positions.
-            self.position = postings.next_position()? - self.offset;
+            self.position = postings.next_position_in_doc()? - self.offset;
             Ok(true)
         } else {
             Ok(false)

@@ -17,7 +17,6 @@
 //! Factory for `StemmerOverrideFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.StemmerOverrideFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::TokenStream;
 use rucene::error::LuceneError;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 use super::stemmer_override_filter::{new_stemmer_override_filter, Builder, StemmerOverrideMap};
@@ -64,7 +64,7 @@ impl StemmerOverrideFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let dictionary_files = AbstractAnalysisFactory::get(args, "dictionary");
         let ignore_case = AbstractAnalysisFactory::get_boolean(args, "ignoreCase", false);
@@ -111,7 +111,7 @@ impl StemmerOverrideFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

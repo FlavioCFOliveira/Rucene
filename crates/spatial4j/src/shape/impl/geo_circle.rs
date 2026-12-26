@@ -87,7 +87,10 @@ impl GeoCircle {
                 let mut back_radius = 180.0 - radius_deg;
                 let back_x = DistanceUtils::norm_lon_deg(self.get_center().get_x() + 180.0);
                 let back_y = DistanceUtils::norm_lat_deg(self.get_center().get_y() + 180.0);
-                back_radius -= ulp(back_y.abs() + back_radius).max(ulp(back_x.abs() + back_radius));
+                back_radius -= java_math::max_f64(
+                    ulp(back_y.abs() + back_radius),
+                    ulp(back_x.abs() + back_radius),
+                );
                 if let Some(inverse) = self.inverse_circle.as_mut() {
                     inverse.reset(back_x, back_y, back_radius);
                 } else {

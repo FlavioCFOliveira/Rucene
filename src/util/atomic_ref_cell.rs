@@ -1,7 +1,7 @@
 //! A thread-safe mutable memory location with dynamically checked borrow
 //! rules: the `Sync` counterpart of [`std::cell::RefCell`].
 //!
-//! **This has no counterpart in Lucene 10.5.0.** Java shares any object
+//! **This has no counterpart in Lucene 10.6.1.** Java shares any object
 //! between threads by reference: a `Document` built on one thread is indexed by
 //! several others (`TestIndexWriterDelete.testDeleteAllRepeated`), and the
 //! token streams, readers and attribute implementations it reaches are plain

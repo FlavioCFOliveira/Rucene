@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestStackAugmentation`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): failures carry their
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): failures carry their
 //! seed in an augmented stack trace.
 
 use std::sync::{Arc, LazyLock};

@@ -75,7 +75,7 @@ impl FilterState {
     /// against `null` (`FilterFileSystemProvider.java:125-127, 260-274`); a
     /// [`Path`] always belongs to a filesystem, so here both throw the
     /// `IllegalStateException` of [`require_file_system`](Self::require_file_system).
-    /// No Lucene 10.5.0 class uses this constructor.
+    /// No Lucene 10.6.1 class uses this constructor.
     pub fn with_provider(scheme: &str, delegate: Arc<dyn FileSystemProvider>) -> FilterState {
         FilterState {
             delegate,

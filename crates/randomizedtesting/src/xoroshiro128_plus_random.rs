@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Xoroshiro128PlusRandom`
-//! (randomizedtesting 2.8.1, `Xoroshiro128PlusRandom.java`).
+//! (randomizedtesting 2.9.2, `Xoroshiro128PlusRandom.java`).
 
 use std::sync::atomic::{AtomicI64, Ordering};
 

@@ -1,5 +1,5 @@
 // Oracle for RandomGenerator.nextExponential() and nextGaussian(mean, stddev)
-// (JDK 25) in the Rucene port of randomizedtesting 2.8.1.
+// (JDK 25) in the Rucene port of randomizedtesting 2.9.2.
 //
 // 1. Dumps the numeric tables of jdk.internal.util.random.RandomSupport
 //    .DoubleZigguratTables (JDK 25, OpenJDK, GPLv2 with Classpath Exception)

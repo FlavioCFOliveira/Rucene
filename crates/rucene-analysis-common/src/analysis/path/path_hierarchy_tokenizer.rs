@@ -49,7 +49,7 @@ pub(crate) fn read_unit(input: &mut dyn CharReader) -> Result<i32> {
 /// The body of [`PathHierarchyTokenizer`]: what Lucene's
 /// `PathHierarchyTokenizer` adds to `Tokenizer`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java appends the units it reads to the
+/// **Divergence from Lucene 10.6.1.** Java appends the units it reads to the
 /// term's `char[]` and keeps the previous token in a `StringBuilder`; the
 /// token is built here in this logic's own buffers (`term`, `result_token`)
 /// and copied into the term when it is emitted. Lengths and offsets count

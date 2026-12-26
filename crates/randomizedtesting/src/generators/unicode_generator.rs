@@ -1,4 +1,4 @@
-//! Port of `com.carrotsearch.randomizedtesting.generators.UnicodeGenerator` (randomizedtesting 2.8.1).
+//! Port of `com.carrotsearch.randomizedtesting.generators.UnicodeGenerator` (randomizedtesting 2.9.2).
 
 use super::{array_length, string_from_code_points, RandomNumbers, StringGenerator};
 use crate::jdk::random::Random;

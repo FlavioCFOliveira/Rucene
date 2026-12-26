@@ -17,7 +17,6 @@
 //! Factory for `WordDelimiterFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.WordDelimiterFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::{CharArraySet, TokenStream};
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
 #[allow(deprecated)]
@@ -89,7 +89,7 @@ impl WordDelimiterFilterFactory {
     /// Returns what [`AbstractAnalysisFactory::new`] returns, what an
     /// unparsable flag raises, and `IllegalArgumentException` for a leftover
     /// argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let mut flags = 0;
         let mut flag = |name: &str, default_val: i32, bit: i32| -> Result<()> {
@@ -149,7 +149,7 @@ impl WordDelimiterFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -18,7 +18,6 @@
 //! Factory for `MinHashFilter`, ported from
 //! `org.apache.lucene.analysis.minhash.MinHashFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::min_hash_filter::{
     new_min_hash_filter, DEFAULT_BUCKET_COUNT, DEFAULT_HASH_COUNT, DEFAULT_HASH_SET_SIZE,
@@ -59,7 +59,7 @@ impl MinHashFilterFactory {
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] and
     /// [`AbstractAnalysisFactory::get_int`] return.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let hash_count = AbstractAnalysisFactory::get_int(args, "hashCount", DEFAULT_HASH_COUNT)?;
         let bucket_count =
@@ -106,7 +106,7 @@ impl MinHashFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

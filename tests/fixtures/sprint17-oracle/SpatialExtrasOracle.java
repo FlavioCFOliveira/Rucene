@@ -15,6 +15,14 @@
  * limitations under the License.
  */
 
+import com.google.common.geometry.R1Interval;
+import com.google.common.geometry.S1Interval;
+import com.google.common.geometry.S2;
+import com.google.common.geometry.S2Cap;
+import com.google.common.geometry.S2EdgeUtil;
+import com.google.common.geometry.S2LatLng;
+import com.google.common.geometry.S2LatLngRect;
+import com.google.common.geometry.S2Point;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -35,14 +43,20 @@ import org.apache.lucene.document.StringField;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.LeafReader;
+import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.search.DoubleValues;
 import org.apache.lucene.search.DoubleValuesSource;
+import org.apache.lucene.search.Explanation;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.spatial.ShapeValues;
+import org.apache.lucene.spatial.ShapeValuesSource;
 import org.apache.lucene.spatial.SpatialStrategy;
+import org.apache.lucene.spatial.bbox.BBoxOverlapRatioValueSource;
 import org.apache.lucene.spatial.bbox.BBoxStrategy;
 import org.apache.lucene.spatial.composite.CompositeSpatialStrategy;
 import org.apache.lucene.spatial.prefix.HeatmapFacetCounter;
@@ -59,9 +73,14 @@ import org.apache.lucene.spatial.query.SpatialArgs;
 import org.apache.lucene.spatial.query.SpatialOperation;
 import org.apache.lucene.spatial.serialized.SerializedDVStrategy;
 import org.apache.lucene.spatial.spatial4j.Geo3dSpatialContextFactory;
+import org.apache.lucene.spatial.util.ShapeFieldCache;
+import org.apache.lucene.spatial.util.ShapeFieldCacheDistanceValueSource;
+import org.apache.lucene.spatial.util.ShapeFieldCacheProvider;
 import org.apache.lucene.spatial.vector.PointVectorStrategy;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.util.BytesRef;
+import org.locationtech.spatial4j.context.SpatialContextFactory;
+import org.locationtech.spatial4j.distance.DistanceUtils;
 import org.locationtech.spatial4j.io.LegacyShapeWriter;
 import org.locationtech.spatial4j.shape.Shape;
 import org.locationtech.spatial4j.shape.ShapeFactory;
@@ -74,6 +93,12 @@ import org.apache.lucene.spatial.prefix.tree.QuadPrefixTree;
 import org.apache.lucene.spatial.prefix.tree.SpatialPrefixTree;
 import org.locationtech.spatial4j.context.SpatialContext;
 import org.locationtech.spatial4j.shape.Point;
+import org.locationtech.spatial4j.shape.Rectangle;
+import org.locationtech.spatial4j.shape.impl.BBoxCalculator;
+import org.locationtech.spatial4j.shape.impl.BufferedLine;
+import org.locationtech.spatial4j.shape.impl.GeoCircle;
+import org.locationtech.spatial4j.shape.impl.PointImpl;
+import org.locationtech.spatial4j.shape.impl.RectangleImpl;
 
 /**
  * The Java side of the sprint-17 oracle harness for {@code lucene/spatial-extras} (rmp #628,
@@ -152,6 +177,7 @@ public class SpatialExtrasOracle {
       case "heatmap" -> heatmap(r, out);
       case "wkt" -> wkt(r, out);
       case "decimalFormat" -> decimalFormat(r, out);
+      case "minMax" -> minMax(out);
       default -> throw unknown(scenario);
     }
   }
@@ -531,5 +557,296 @@ public class SpatialExtrasOracle {
             + ceiling.format(v));
       }
     }
+  }
+
+  /** A computation whose exception is part of the dump. */
+  interface Result {
+    Object get() throws Exception;
+  }
+
+  /** The result, or the class of the exception. */
+  static void line(PrintStream out, String name, Result result) {
+    String text;
+    try {
+      text = String.valueOf(result.get());
+    } catch (Throwable e) {
+      text = e.getClass().getName();
+    }
+    out.println(name + ": " + text);
+  }
+
+  static String lohi(R1Interval interval) {
+    return interval.lo() + " " + interval.hi();
+  }
+
+  static String box(Rectangle r) {
+    return r.getMinX() + " " + r.getMaxX() + " " + r.getMinY() + " " + r.getMaxY();
+  }
+
+  /** What {@code Math.min} and {@code Math.max} give for a NaN and for zeros of either sign. */
+  static void minMax(PrintStream out) throws Exception {
+    double[] values = {Double.NaN, 0.0, -0.0, 1, -1, 0.25};
+    minMaxS2(values, out);
+    minMaxSpatial4j(values, out);
+    minMaxSpatialExtras(out);
+  }
+
+  static void minMaxS2(double[] values, PrintStream out) {
+    S2Point[] points = {
+      new S2Point(1, 0, 0),
+      new S2Point(0, 1, 0),
+      new S2Point(-0.0, 0.6, 0.8),
+      new S2Point(Double.NaN, 1, 0),
+      new S2Point(0, Double.NaN, Double.NaN)
+    };
+    for (double a : values) {
+      S2Cap cap = S2Cap.fromAxisHeight(points[0], a);
+      line(out, "cap area " + a, cap::area);
+      line(out, "cap complement " + a, () -> cap.complement().height());
+      for (double b : values) {
+        String ab = a + " " + b;
+        line(out, "cap cap " + ab, () -> cap.addCap(S2Cap.fromAxisHeight(points[1], b)).height());
+        S2LatLng latLng = S2LatLng.fromRadians(a, b);
+        line(out, "normalized " + ab, () -> latLng.normalized().lat().radians());
+        for (double c : values) {
+          line(
+              out,
+              "distance " + ab + " " + c,
+              () -> latLng.getDistance(S2LatLng.fromRadians(c, a)).radians());
+          line(
+              out,
+              "rect distance " + ab + " " + c,
+              () ->
+                  new S2LatLngRect(new R1Interval(a, b), new S1Interval(-1, 1))
+                      .getDistance(S2LatLng.fromRadians(c, 0))
+                      .radians());
+          for (double d : values) {
+            R1Interval first = new R1Interval(a, b);
+            R1Interval second = new R1Interval(c, d);
+            String name = ab + " " + c + " " + d;
+            line(out, "union " + name, () -> lohi(first.union(second)));
+            line(out, "intersection " + name, () -> lohi(first.intersection(second)));
+          }
+        }
+      }
+      for (int i = 0; i < points.length; i++) {
+        S2Point point = points[i];
+        line(
+            out,
+            "cap point " + a + " " + i,
+            () -> cap.addPoint(point).height());
+      }
+    }
+    S2Point[] crosses = {
+      new S2Point(0, 0, 1),
+      new S2Point(0, 0, Double.POSITIVE_INFINITY),
+      new S2Point(0, 0, Double.NaN)
+    };
+    S2Point near = S2Point.normalize(new S2Point(1, 1, 0.5));
+    for (int i = 0; i < crosses.length; i++) {
+      S2Point cross = crosses[i];
+      line(
+          out,
+          "edge distance " + i,
+          () -> S2EdgeUtil.getDistance(near, points[0], points[1], cross).radians());
+      line(
+          out,
+          "wide edge distance " + i,
+          () ->
+              S2EdgeUtil.getDistance(
+                      near, new S2Point(0.6, -0.8, 0), new S2Point(-0.6, 0.8, 0), cross)
+                  .radians());
+    }
+    for (int i = 0; i < points.length; i++) {
+      for (int j = 0; j < points.length; j++) {
+        S2Point a = points[i];
+        S2Point b = points[j];
+        String ij = i + " " + j;
+        for (int k = 0; k < points.length; k++) {
+          S2Point c = points[k];
+          line(out, "girard " + ij + " " + k, () -> S2.girardArea(a, b, c));
+          line(out, "signed area " + ij + " " + k, () -> S2.signedArea(a, b, c));
+          line(
+              out,
+              "pruner " + ij + " " + k,
+              () -> {
+                S2EdgeUtil.XYZPruner pruner = new S2EdgeUtil.XYZPruner();
+                pruner.addEdgeToBounds(a, b);
+                pruner.addEdgeToBounds(points[0], points[1]);
+                // Only the x of these two points is outside the bounds.
+                pruner.setFirstIntersectPoint(new S2Point(5, 0, 0));
+                return pruner.intersects(new S2Point(5, 0, 0)) + " " + pruner.intersects(c);
+              });
+        }
+        line(
+            out,
+            "bounder " + ij,
+            () -> {
+              S2EdgeUtil.RectBounder bounder = new S2EdgeUtil.RectBounder();
+              bounder.addPoint(a);
+              bounder.addPoint(b);
+              bounder.addPoint(new S2Point(0.6, -0.6, 0.5));
+              return lohi(bounder.getBound().lat());
+            });
+      }
+    }
+  }
+
+  @SuppressWarnings("deprecation") // SpatialContext.makePoint, as Lucene's tests call it
+  static void minMaxSpatial4j(double[] values, PrintStream out) throws Exception {
+    SpatialContext geo = SpatialContext.GEO;
+    SpatialContextFactory factory = new SpatialContextFactory();
+    factory.geo = false;
+    factory.worldBounds = new RectangleImpl(0, 10, -10, 0, null);
+    SpatialContext flat = factory.newSpatialContext();
+    for (double a : values) {
+      for (double b : values) {
+        String ab = a + " " + b;
+        line(
+            out,
+            "infinite norm " + ab,
+            () ->
+                DistanceUtils.vectorDistance(
+                    new double[] {a, -1}, new double[] {b, -2}, Double.POSITIVE_INFINITY, 0));
+        line(
+            out,
+            "boundary " + ab,
+            () -> {
+              BBoxCalculator boxes = new BBoxCalculator(flat);
+              boxes.expandRange(a, b, b, a);
+              boxes.expandRange(b, a, a, b);
+              return boxes.getMinX()
+                  + " "
+                  + boxes.getMaxX()
+                  + " "
+                  + boxes.getMinY()
+                  + " "
+                  + boxes.getMaxY();
+            });
+        line(
+            out,
+            "skew " + ab,
+            () ->
+                BufferedLine.expandBufForLongitudeSkew(
+                    new PointImpl(0, a, geo), new PointImpl(0, b, geo), 1));
+        line(
+            out,
+            "circle " + ab,
+            () -> {
+              GeoCircle circle = new GeoCircle(new PointImpl(a, b, geo), 100, geo);
+              return circle
+                  + " "
+                  + circle.relate(new PointImpl(-170, 5, geo))
+                  + " "
+                  + circle.relate(new RectangleImpl(170, 175, -10, 10, geo))
+                  + " "
+                  + circle.relate(new RectangleImpl(-20, 20, -10, 10, geo));
+            });
+        for (double y : new double[] {-5, Double.NaN}) {
+          line(
+              out,
+              "buffered line " + ab + " " + y,
+              () ->
+                  box(
+                      new BufferedLine(
+                              new PointImpl(a, y, flat), new PointImpl(a, y, flat), 1, flat)
+                          .getBoundingBox()));
+        }
+        for (SpatialContext ctx : new SpatialContext[] {geo, flat}) {
+          for (double distance : new double[] {0, 1, 95}) {
+            line(
+                out,
+                "buffered " + ctx.isGeo() + " " + ab + " " + distance,
+                () -> box(new RectangleImpl(a, b, a, b, ctx).getBuffered(distance, ctx)));
+          }
+        }
+      }
+    }
+  }
+
+  static void minMaxSpatialExtras(PrintStream out) throws Exception {
+    SpatialContext geo = SpatialContext.GEO;
+    Rectangle[] boxes = {
+      new RectangleImpl(Double.NaN, Double.NaN, Double.NaN, Double.NaN, geo),
+      new RectangleImpl(-10, 0.0, -10, 0.0, geo),
+      new RectangleImpl(-0.0, 10, -0.0, 10, geo),
+      new RectangleImpl(-10, -0.0, -10, -0.0, geo),
+      new RectangleImpl(0.0, 10, 0.0, 10, geo),
+      new RectangleImpl(170, -170, -5, 5, geo),
+      new RectangleImpl(160, -0.0, -5, 5, geo)
+    };
+    try (ByteBuffersDirectory dir = new ByteBuffersDirectory()) {
+      try (IndexWriter writer = new IndexWriter(dir, new IndexWriterConfig(null))) {
+        writer.addDocument(new Document());
+      }
+      try (DirectoryReader reader = DirectoryReader.open(dir)) {
+        LeafReaderContext leaf = reader.leaves().get(0);
+        for (int i = 0; i < boxes.length; i++) {
+          for (int j = 0; j < boxes.length; j++) {
+            for (double side : new double[] {0, 1, Double.NaN}) {
+              Rectangle query = boxes[i];
+              Rectangle target = boxes[j];
+              line(
+                  out,
+                  "overlap " + i + " " + j + " " + side,
+                  () ->
+                      new BBoxOverlapRatioValueSource(oneShape(target), true, query, 0.25, side)
+                          .explain(leaf, 0, Explanation.match(1f, "score"))
+                          .toString()
+                          .replace("\n", " "));
+            }
+          }
+        }
+        double[][] lists = {{1, Double.NaN}, {Double.NaN, 1}, {2, 1}};
+        for (double[] list : lists) {
+          ShapeFieldCacheProvider<Point> provider =
+              new ShapeFieldCacheProvider<>("p", 2) {
+                @Override
+                protected Point readShape(BytesRef term) {
+                  throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public synchronized ShapeFieldCache<Point> getCache(LeafReader leaf) {
+                  ShapeFieldCache<Point> cache = new ShapeFieldCache<>(1, 2);
+                  for (double x : list) {
+                    cache.add(0, new PointImpl(x, 0, geo));
+                  }
+                  return cache;
+                }
+              };
+          DoubleValues distances =
+              new ShapeFieldCacheDistanceValueSource(geo, provider, new PointImpl(0, 0, geo), 1)
+                  .getValues(leaf, null);
+          distances.advanceExact(0);
+          out.println("cached distance " + Arrays.toString(list) + ": " + distances.doubleValue());
+        }
+      }
+    }
+  }
+
+  /** The source of a shape that every document has. */
+  static ShapeValuesSource oneShape(Shape shape) {
+    return new ShapeValuesSource() {
+      @Override
+      public ShapeValues getValues(LeafReaderContext ctx) {
+        return new ShapeValues() {
+          @Override
+          public boolean advanceExact(int doc) {
+            return true;
+          }
+
+          @Override
+          public Shape value() {
+            return shape;
+          }
+        };
+      }
+
+      @Override
+      public boolean isCacheable(LeafReaderContext ctx) {
+        return true;
+      }
+    };
   }
 }

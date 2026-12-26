@@ -86,6 +86,8 @@ import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.StoredFields;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.Query;
@@ -413,6 +415,17 @@ public class FacetOracle {
     return List.of(MatchAllDocsQuery.INSTANCE, new TermQuery(new Term("body", "b0")));
   }
 
+  /** Fast-match queries of {@code MatchingFacetSetsCounts}: two dense ones and a sparser one. */
+  static List<Query> fastMatches() {
+    return List.of(
+        MatchAllDocsQuery.INSTANCE,
+        new BooleanQuery.Builder()
+            .add(MatchAllDocsQuery.INSTANCE, BooleanClause.Occur.FILTER)
+            .add(new TermQuery(new Term("body", "b0")), BooleanClause.Occur.MUST_NOT)
+            .build(),
+        new TermQuery(new Term("body", "b0")));
+  }
+
   /** Taxonomy counts and associations over the corpus, for two queries. */
   static void taxonomy(Random r, PrintStream out) throws Exception {
     Directory indexDir = new ByteBuffersDirectory();
@@ -591,6 +604,16 @@ public class FacetOracle {
         print(out, "fs top10", fs.getTopChildren(10, "fs"));
         print(out, "fs all", fs.getAllChildren("fs"));
         printAll(out, "fs allDims", fs.getAllDims(10));
+        for (Query fast : fastMatches()) {
+          Facets matched =
+              new MatchingFacetSetsCounts(
+                  "fs",
+                  fc,
+                  FacetSetDecoder::decodeLongs,
+                  fast,
+                  matchers.toArray(new FacetSetMatcher[0]));
+          print(out, "fs fast " + fast + " all", matched.getAllChildren("fs"));
+        }
       }
     }
   }

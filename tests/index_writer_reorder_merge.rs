@@ -1,7 +1,7 @@
 //! A merge whose `OneMerge.reorder` renumbers the documents.
 //!
-//! Pins `IndexWriter.mergeMiddle` (`IndexWriter.java:5340-5362`) against Apache
-//! Lucene Core 10.5.0: the segments are read through
+//! Pins `IndexWriter.mergeMiddle` (`IndexWriter.java:5682-5704`) against Apache
+//! Lucene Core 10.6.1: the segments are read through
 //! `SlowCompositeCodecReaderWrapper`, the merged view is handed to
 //! `OneMerge.reorder`, and a `SortingCodecReader` over it is what the merge
 //! writes. Every kind of data — postings, norms, stored fields, the five kinds
@@ -10,7 +10,7 @@
 //! # Where the expected bytes come from
 //!
 //! `ReorderMergeFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar ReorderMergeFixture.java <dir>`) writes the
+//! (`java -cp lucene-core-10.6.1.jar ReorderMergeFixture.java <dir>`) writes the
 //! same documents as two committed segments and force-merges them with a
 //! `TieredMergePolicy` whose merges reverse the document order. A segment id is
 //! random, so every merged file is compared with Lucene's after Lucene's
@@ -83,7 +83,7 @@ fn doc(i: i32) -> Document {
     d.add(
         KnnFloatVectorField::with_euclidean(
             "vec",
-            &[(i % 9) as f32, ((i * 3) % 7) as f32, 1.0, (i % 4) as f32],
+            [(i % 9) as f32, ((i * 3) % 7) as f32, 1.0, (i % 4) as f32],
         )
         .unwrap(),
     );
@@ -148,15 +148,7 @@ struct JavaMerge {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn java_merge() -> JavaMerge {
@@ -389,8 +381,8 @@ impl MergePolicy for ReorderingReadersPolicy {
 
 /// `OneMerge.reorder(CodecReader, Directory, Executor)` receives the executor
 /// `MergeScheduler.getIntraMergeExecutor(merge)` returns, on both of the
-/// writer's merge paths: `mergeMiddle` (`IndexWriter.java:5327-5343`) and
-/// `addIndexesReaderMerge` (`IndexWriter.java:3547-3551`). A
+/// writer's merge paths: `mergeMiddle` (`IndexWriter.java:5669-5685`) and
+/// `addIndexesReaderMerge` (`IndexWriter.java:3599-3603`). A
 /// `SerialMergeScheduler` answers with its own `SameThreadExecutorService`
 /// (`MergeScheduler.java:60-67`), so the reorderer is handed exactly that
 /// object, twice.

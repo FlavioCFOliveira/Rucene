@@ -240,6 +240,10 @@ impl MockIndexInputWrapper {
     /// mask double-close bugs); the first unregisters a non-clone from its
     /// directory and runs `maybeThrowDeterministicException`, then closes the
     /// delegate.
+    // Inlined, so that `close` is a frame of its own: an optimised build turns
+    // a call at the end of `close` into a jump, and a `Failure` that asks
+    // `callStackContainsAnyOf("close")` would not see it.
+    #[inline(always)]
     pub(crate) fn close_impl(&mut self) -> Result<()> {
         if self.ctl.closed.swap(true, Ordering::SeqCst) {
             if self.parent.is_none() {
@@ -486,6 +490,17 @@ impl IndexInput for MockIndexInputWrapper {
     fn update_io_context(&self, context: &dyn IOContext) -> Result<()> {
         self.ensure_open_and_accessible()?;
         self.r#in.update_io_context(context)
+    }
+
+    /// `isEfficientFor(context)`: checks that the input is open and
+    /// accessible, then asks the delegate. Java throws unchecked exceptions
+    /// from the two checks; this method returns no `Result`, so it panics, as
+    /// [`length`](IndexInput::length) and [`is_loaded`](IndexInput::is_loaded)
+    /// do.
+    fn is_efficient_for(&self, context: &dyn IOContext) -> bool {
+        self.ensure_open_unchecked();
+        self.ensure_accessible_unchecked();
+        self.r#in.is_efficient_for(context)
     }
 
     fn is_loaded(&self) -> Option<bool> {

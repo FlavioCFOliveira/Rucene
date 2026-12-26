@@ -18,7 +18,7 @@
 //! The class declaration of `org.apache.lucene.tests.util.LuceneTestCase`
 //! (task #348): its annotations, its class rule chain (`classRules`), its test
 //! rule chain (`ruleChain`) and its hooks, `LuceneTestCase.java:262-279` and
-//! `:560-725`, `:1877-1940`.
+//! `:561-725`, `:1888-1951`.
 //!
 //! A suite extends the declaration with
 //! `Class::builder(name).extends(&LuceneTestCase::class())`.

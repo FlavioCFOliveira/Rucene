@@ -76,7 +76,7 @@ impl Debug for WeightOrDocIdSetIterator {
 
 /// The state a [`RewritingWeight`] and the scorer suppliers it produces share.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `RewritingWeight` keeps this state
+/// **Divergence from Lucene 10.6.1.** Java's `RewritingWeight` keeps this state
 /// in fields and its anonymous `ScorerSupplier` reads it through the enclosing
 /// instance. A `ScorerSupplier` is `'static` in this port and cannot borrow the
 /// weight, so the state lives behind an [`Arc`] that both hold. It carries a
@@ -480,7 +480,7 @@ pub fn rewriting_scorer_supplier(
 
 /// Recovers the shared [`Arc`] of a leaf context from the searcher.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's weight captures the
+/// **Divergence from Lucene 10.6.1.** Java's weight captures the
 /// `LeafReaderContext` it was handed. This port's
 /// [`Weight::scorer_supplier`](crate::search::Weight::scorer_supplier) receives
 /// a borrow and the supplier it returns is `'static`, so the owning handle is
@@ -566,7 +566,7 @@ pub fn rewriting_matches(
 /// internal implementation detail, not an extension point for users; it is
 /// public here because Rust has no package visibility.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class *is* a `Query`, and the two
+/// **Divergence from Lucene 10.6.1.** Java's class *is* a `Query`, and the two
 /// wrappers extend it and add only `createWeight`. Rust has no implementation
 /// inheritance, so each wrapper holds one of these and forwards the six members
 /// it defines. Java's type parameter over the wrapped query's class is erased
@@ -640,7 +640,7 @@ impl AbstractMultiTermQueryConstantScoreWrapper {
     /// the outer query, whose class hash Java's `classHash()` answers.
     pub fn query_hash(&self, wrapper: &dyn Query) -> i32 {
         // `31 * classHash() + query.hashCode()`
-        // (`AbstractMultiTermQueryConstantScoreWrapper.java:91-94`).
+        // (`AbstractMultiTermQueryConstantScoreWrapper.java:75-78`).
         31i32
             .wrapping_mul(wrapper.class_hash())
             .wrapping_add((&*self.query as &dyn Query).query_hash())

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the remaining test classes of Lucene 10.5.0
+//! Port of the remaining test classes of Lucene 10.6.1
 //! `lucene/analysis/common/src/test` that rmp task #453 lists, each run as a
 //! suite by the ported runner: `core.TestFlattenGraphFilter`,
 //! `miscellaneous.TestConcatenateGraphFilter`,

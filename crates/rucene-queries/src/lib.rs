@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/queries` to Rust: the query
+//! This crate ports Apache Lucene 10.6.1 `lucene/queries` to Rust: the query
 //! types outside `lucene/core`, namely function queries and value sources,
 //! intervals, spans, payload queries, more-like-this and `CommonTermsQuery`.
 //!
@@ -28,3 +28,6 @@ pub mod intervals;
 pub mod mlt;
 pub mod payloads;
 pub mod spans;
+
+#[cfg(test)]
+mod recording_iterator;

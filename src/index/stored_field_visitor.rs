@@ -1,6 +1,6 @@
 //! Low-level access to the stored field values of a document.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`StoredFieldVisitor`] | `org.apache.lucene.index.StoredFieldVisitor` |
 //! | [`StoredFieldVisitorStatus`] | `org.apache.lucene.index.StoredFieldVisitor.Status` |
@@ -93,7 +93,7 @@ pub trait StoredFieldVisitor {
         // every element.
         Vec::<u8>::new()
             .try_reserve_exact(length)
-            .map_err(|_| LuceneError::unchecked("java.lang.OutOfMemoryError", "Java heap space"))?;
+            .map_err(|_| LuceneError::jvm_out_of_memory("Java heap space"))?;
         let mut data = vec![0u8; length];
         value.data_input().read_bytes(Some(&mut data), 0, length)?;
         self.binary_field(field_info, &data)

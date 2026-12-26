@@ -1,6 +1,6 @@
 // Fixture generator for Rucene store-layer portability tests.
 //
-// This program uses Apache Lucene Core 10.5.0 classes to produce a known
+// This program uses Apache Lucene Core 10.6.1 classes to produce a known
 // binary payload and its CRC-32 checksum. The values it prints are embedded
 // as reference data in tests/store_portability.rs. Re-run this generator
 // whenever the payload shape changes and copy the new constants into the
@@ -9,12 +9,12 @@
 // Build requirements:
 //   - JRE 21 (or compatible)
 //   - Eclipse ECJ compiler jar (ecj-*.jar)
-//   - lucene-core-10.5.0.jar
+//   - lucene-core-10.6.1.jar
 //
 // Example usage:
 //   java -jar ecj-4.32.jar -source 21 -target 21 \
-//       -cp lucene-core-10.5.0.jar -d . GenerateStoreFixtures.java
-//   java -cp ".:lucene-core-10.5.0.jar" GenerateStoreFixtures
+//       -cp lucene-core-10.6.1.jar -d . GenerateStoreFixtures.java
+//   java -cp ".:lucene-core-10.6.1.jar" GenerateStoreFixtures
 
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;

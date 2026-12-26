@@ -4,7 +4,7 @@ use crate::error::{LuceneError, Result};
 use crate::util::{BytesRef, StringHelper};
 
 use super::automaton::{Automaton, AutomatonBuilder, MAX_CODE_POINT, MIN_CODE_POINT};
-use super::case_folding::CaseFolding;
+use super::case_expansion::CaseExpansion;
 use super::operations::Operations;
 use super::strings_to_automaton::StringsToAutomaton;
 
@@ -706,7 +706,7 @@ impl Automata {
     /// `IntArrayList.sort()` leaves them).
     fn to_case_insensitive_char(codepoint: i32) -> Vec<i32> {
         let mut list: Vec<i32> = Vec::new();
-        CaseFolding::expand(codepoint, |variant| list.push(variant));
+        CaseExpansion::expand(codepoint, |variant| list.push(variant));
         list.sort_unstable();
         list
     }

@@ -15,7 +15,7 @@ use crate::store::IndexInput;
 /// [`VectorizationProvider::new_posting_decoding_util`](super::VectorizationProvider::new_posting_decoding_util),
 /// so that the Panama provider can hand out the memory-segment form.
 ///
-/// # Divergences from Lucene 10.5.0, declared
+/// # Divergences from Lucene 10.6.1, declared
 ///
 /// * **One type for the class and its subclass.** Java's
 ///   `MemorySegmentPostingDecodingUtil extends PostingDecodingUtil` and
@@ -42,7 +42,7 @@ pub struct PostingDecodingUtil {
     /// built (`MemorySegmentAccessInput.segmentSliceOrNull(0, length)`), for
     /// either form; `None` when the input is not memory-mapped in one segment.
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference**
     /// (rmp #691, F22-5-5): Java's postings reader reads its tails, group
     /// varints and skip entries through `posIn`/`docIn` calls the JIT inlines;
     /// the port reads the same bytes at the same positions from here,

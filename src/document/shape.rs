@@ -38,7 +38,7 @@ use crate::util::BytesRef;
 /// (`LatLonShape.java:247-256`), or the conjunction `newGeometryQuery` wraps
 /// in a `ConstantScoreQuery` (`LatLonShape.java:369`).
 ///
-/// **Divergence from Lucene 10.5.0.** Java names that union with the common
+/// **Divergence from Lucene 10.6.1.** Java names that union with the common
 /// supertype `Query`. The factories here name it explicitly and carry each
 /// conjunction as its clauses; [`Self::into_query`] builds exactly the
 /// `BooleanQuery` (and `ConstantScoreQuery`) Java returns.
@@ -81,7 +81,7 @@ pub enum XYShapeQueryPlan {
 /// original `f64` values — `4.190951585769653E-8` for latitude and
 /// `8.381903171539307E-8` for longitude.
 ///
-/// **Divergence from Lucene 10.5.0.** Java overloads `createIndexableFields`
+/// **Divergence from Lucene 10.6.1.** Java overloads `createIndexableFields`
 /// and `createDocValueField` on the geometry type. Rust has no overloading, so
 /// each overload becomes a distinctly named function; the suffix names the
 /// geometry.
@@ -1003,7 +1003,7 @@ impl XYShape {
 /// Equivalent to the loop both `LatLonShape.createDocValueField(String, Polygon, boolean)`
 /// and `XYShape.createDocValueField(String, XYPolygon, boolean)` run.
 ///
-/// **Faithful reproduction of a Lucene 10.5.0 defect.** Both loops pass
+/// **Faithful reproduction of a Lucene 10.6.1 defect.** Both loops pass
 /// `t.isEdgefromPolygon(0)` **twice** — once for edge `ab` and once for edge
 /// `bc` — where `ShapeField.Triangle(String, Tessellator.Triangle)`, which
 /// builds the *indexed* form of the same triangle, passes
@@ -1084,7 +1084,7 @@ fn constant_score_conjunction(
 
 impl LatLonShapeQueryPlan {
     /// Returns the `Query` this plan stands for: the `Query` the
-    /// `LatLonShape` factory returns in Lucene 10.5.0.
+    /// `LatLonShape` factory returns in Lucene 10.6.1.
     ///
     /// # Errors
     ///
@@ -1111,7 +1111,7 @@ impl LatLonShapeQueryPlan {
 
 impl XYShapeQueryPlan {
     /// Returns the `Query` this plan stands for: the `Query` the `XYShape`
-    /// factory returns in Lucene 10.5.0.
+    /// factory returns in Lucene 10.6.1.
     ///
     /// # Errors
     ///
@@ -1131,7 +1131,7 @@ impl XYShapeQueryPlan {
 
 impl LatLonShapeDocValuesBoxPlan {
     /// Returns the `Query` this plan stands for: the `Query`
-    /// `LatLonShape.newSlowDocValuesBoxQuery` returns in Lucene 10.5.0.
+    /// `LatLonShape.newSlowDocValuesBoxQuery` returns in Lucene 10.6.1.
     ///
     /// # Errors
     ///

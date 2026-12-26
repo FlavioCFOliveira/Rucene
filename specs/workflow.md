@@ -18,9 +18,15 @@
 - `rmp` tasks reference the spec IDs they deliver.
 - The Knowledge Graph links features, specifications, tests, and commits.
 
+### 2.1 Lucene version of a source citation
+
+- The reference version is 10.6.1. A text that names 10.5.0 records what was measured or compared with 10.5.0; its citations still give 10.6.1 lines.
+- A citation `File.java:line` in a documentation comment gives the line numbers of Lucene 10.6.1 (tag `releases/lucene/10.6.1`).
+- When an item changes, check its citations against the 10.6.1 source.
+
 ## 3. Task granularity
 
-- Tasks are created **per class/interface** from the Lucene Core 10.5.0 source tree.
+- Tasks are created **per class/interface** from the Lucene Core 10.6.1 source tree.
 - A task may include its direct inner types, methods, and fields.
 - Tasks are grouped into sprints by module dependency order.
 
@@ -40,7 +46,7 @@ BACKLOG → SPRINT → DOING → TESTING → COMPLETED
 
 Every task must satisfy:
 
-1. Functional parity with the Lucene Core 10.5.0 equivalent.
+1. Functional parity with the Lucene Core 10.6.1 equivalent.
 2. At least one portability or behavioral test, when applicable.
 3. Unit tests for non-trivial logic.
 4. Public `rustdoc` comments with the Lucene equivalent.
@@ -58,4 +64,4 @@ If implementation discovers a better approach than what the spec mandates:
 
 - The KG is updated on every commit.
 - Nodes and edges record the commit hash and date.
-- New features, tests, and specs are linked to the corresponding Lucene Core 10.5.0 source nodes.
+- New features, tests, and specs are linked to the corresponding Lucene Core 10.6.1 source nodes.

@@ -38,7 +38,7 @@ import org.apache.lucene.util.Version;
 
 /**
  * Reads the term vectors of a segment that Rucene wrote, using the real Apache
- * Lucene Core 10.5.0 term-vectors reader.
+ * Lucene Core 10.6.1 term-vectors reader.
  *
  * <p>Rucene's indexing chain writes only the files of the consumers it drives;
  * the {@code segments_N}, {@code .si} and {@code .fnm} that a full

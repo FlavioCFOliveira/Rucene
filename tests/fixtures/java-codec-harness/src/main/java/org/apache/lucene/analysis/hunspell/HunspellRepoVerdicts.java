@@ -34,7 +34,7 @@ import org.apache.lucene.store.ByteBuffersDirectory;
 
 /**
  * Lucene's verdict on each test case of a Hunspell repository checkout: the checks of {@code
- * TestSpellChecking.checkSpellCheckerExpectations} (Lucene 10.5.0, test sources), which {@code
+ * TestSpellChecking.checkSpellCheckerExpectations} (Lucene 10.6.1, test sources), which {@code
  * TestHunspellRepositoryTestCases} runs per case, reproduced here on the main classes because the
  * test classes are not in a published jar. Usage: {@code HunspellRepoVerdicts <repo> [<case>...]};
  * prints {@code <case> ok} or {@code <case> FAIL <simple class>: <message>} per case, in name

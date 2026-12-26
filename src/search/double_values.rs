@@ -9,7 +9,7 @@ use crate::error::{LuceneError, Result};
 ///
 /// Equivalent to the abstract class `org.apache.lucene.search.DoubleValues`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java declares `doubleValue()` on an
+/// **Divergence from Lucene 10.6.1.** Java declares `doubleValue()` on an
 /// immutable-looking receiver, but every non-trivial implementation reads
 /// through an iterator it owns and advances; this port therefore takes
 /// `&mut self`, exactly as [`Scorable`](crate::search::Scorable) already does for the same reason.
@@ -35,7 +35,7 @@ pub trait DoubleValues {
 
     /// Whether these values are the `DoubleValues.EMPTY` constant.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java tests `values ==
+    /// **Divergence from Lucene 10.6.1.** Java tests `values ==
     /// DoubleValues.EMPTY` by identity
     /// (`TestFullPrecisionFloatVectorSimilarityValuesSource`); a boxed Rust
     /// value has no shared singleton identity, so the constant's type answers

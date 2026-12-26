@@ -18,7 +18,6 @@
 //! Factory class for `TypeTokenFilter`, ported from
 //! `org.apache.lucene.analysis.core.TypeTokenFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::java_collections::JavaHashSet;
 use rucene::util::resource_loader::{ResourceLoader, ResourceLoaderAware};
 
@@ -88,7 +88,7 @@ impl TypeTokenFilterFactory {
     /// Returns what [`AbstractAnalysisFactory::new`] returns,
     /// `IllegalArgumentException` when `types` is missing, and for a
     /// leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let stop_types_files = AbstractAnalysisFactory::require(args, "types")?;
         let use_whitelist = AbstractAnalysisFactory::get_boolean(args, "useWhitelist", false);
@@ -136,7 +136,7 @@ impl TypeTokenFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

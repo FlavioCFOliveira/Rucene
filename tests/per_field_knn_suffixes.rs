@@ -1,11 +1,11 @@
 //! rmp #228: `PerFieldKnnVectorsFormat.FieldsWriter` keys its writers by the
 //! format **instance** (`Map<KnnVectorsFormat, WriterAndSuffix> formats`,
-//! `PerFieldKnnVectorsFormat.java:103, 144-177`), whose `equals` is
+//! `PerFieldKnnVectorsFormat.java:104, 145-178`), whose `equals` is
 //! identity: a codec answering a new `Lucene99HnswVectorsFormat` for each of
 //! four fields writes four suffixes, `_0` to `_3`; one instance shared by
 //! every field writes one. `PerFieldKnnSuffixFixture`
 //! (`tests/fixtures/java-codec-harness`) writes the same segment with Lucene
-//! 10.5.0 and prints its vector files; Rucene's must be the same names.
+//! 10.6.1 and prints its vector files; Rucene's must be the same names.
 
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
@@ -74,15 +74,7 @@ impl Codec for PerFieldCodec {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// The `_0_*` files `PerFieldKnnSuffixFixture` writes.
@@ -142,7 +134,7 @@ fn rucene_files(shared: bool) -> Vec<String> {
     let mut doc = Document::new();
     for i in 0..4 {
         doc.add(
-            KnnFloatVectorField::with_euclidean(format!("v{i}"), &[i as f32, (i + 1) as f32])
+            KnnFloatVectorField::with_euclidean(format!("v{i}"), [i as f32, (i + 1) as f32])
                 .unwrap(),
         );
     }

@@ -1,7 +1,7 @@
 //! `IndexWriter::force_merge` of segments that carry an index sort.
 //!
-//! Pins rmp #229 against Apache Lucene Core 10.5.0: `MergeState.buildDocMaps`
-//! (`MergeState.java:212-240`) merge-sorts the incoming sorted segments through
+//! Pins rmp #229 against Apache Lucene Core 10.6.1: `MergeState.buildDocMaps`
+//! (`MergeState.java:214-240`) merge-sorts the incoming sorted segments through
 //! `MultiSorter.sort` and sets `needsIndexSort` only when that reorders
 //! documents. The port built plain deletion doc maps and derived
 //! `needs_index_sort` from the configuration alone, so sorted segments were
@@ -10,7 +10,7 @@
 //! # Where the expected bytes come from
 //!
 //! `SortedMergeFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar SortedMergeFixture.java <dir>`) writes the
+//! (`java -cp lucene-core-10.6.1.jar SortedMergeFixture.java <dir>`) writes the
 //! same documents as three committed segments sorted by `rank` and
 //! force-merges them. A segment id is random, so every merged file is compared
 //! with Lucene's after Lucene's segment id is replaced by Rucene's; the
@@ -97,15 +97,7 @@ struct JavaMerge {
 }
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn java_merge() -> JavaMerge {

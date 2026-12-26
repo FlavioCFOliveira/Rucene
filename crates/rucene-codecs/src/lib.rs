@@ -1,10 +1,10 @@
-//! Port of Apache Lucene 10.5.0 `lucene/codecs`.
+//! Port of Apache Lucene 10.6.1 `lucene/codecs`.
 //!
 //! The Lucene module holds the codecs that are not part of `lucene/core`
 //! (`org.apache.lucene.codecs.blockterms`, `bloom`, `memory`,
 //! `simpletext`, `uniformsplit`, ...). Ported so far:
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`bitvectors`] | `org.apache.lucene.codecs.bitvectors` |
 //! | [`blocktreeords`] | `org.apache.lucene.codecs.blocktreeords` |

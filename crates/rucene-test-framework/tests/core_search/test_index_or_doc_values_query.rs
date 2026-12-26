@@ -11,6 +11,7 @@ use rucene::error::Result;
 use rucene::index::directory_reader;
 use rucene::index::index_writer::IndexWriter;
 use rucene::index::IndexReader;
+use rucene::search::field_exists_query::FieldExistsQuery;
 use rucene::search::index_or_doc_values_query::IndexOrDocValuesQuery;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::term_query::TermQuery;
@@ -21,6 +22,7 @@ use rucene_test_framework::search::query_utils::QueryUtils;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::term;
+use crate::core_search::test_boost_query::assert_query_equals;
 use crate::core_support::{assert_equals, assert_not_null, assert_null, class, random, test};
 
 /// `TestIndexOrDocValuesQuery`.
@@ -38,6 +40,10 @@ pub fn class_def() -> Arc<Class> {
             ),
             test("testQueryMatchesCount", test_query_matches_count),
             test("testQueryMatchesAllOrNone", test_query_matches_all_or_none),
+            test(
+                "testRewriteToFieldExistsWhenBothSidesCoverAllValues",
+                test_rewrite_to_field_exists_when_both_sides_cover_all_values,
+            ),
         ],
     )
 }
@@ -282,4 +288,44 @@ fn test_query_matches_all_or_none() -> Result<()> {
     w.close()?;
     dir.close()?;
     result
+}
+
+/// Port of `TestIndexOrDocValuesQuery.testRewriteToFieldExistsWhenBothSidesCoverAllValues`.
+fn test_rewrite_to_field_exists_when_both_sides_cover_all_values() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let w = default_codec_writer(&dir)?;
+    for i in 0..10 {
+        let mut doc = Document::new();
+        // sparse field: a value on every doc but one, so it can't rewrite to MatchAllDocsQuery
+        if i != 5 {
+            doc.add(LongPoint::new("sparse", &[100 + i])?);
+            doc.add(SortedNumericDocValuesField::indexed_field(
+                "sparse",
+                100 + i,
+            ));
+        }
+        w.add_document(&doc)?;
+    }
+    w.force_merge(1)?;
+
+    let reader = directory_reader::open_with_writer(&*w)?;
+    let searcher = LuceneTestCase::new_searcher(Arc::clone(&reader));
+    // A range covering every value of the sparse field: both the point and the doc-values side
+    // rewrite to a FieldExistsQuery, so the wrapper collapses to a single FieldExistsQuery
+    // rather than re-wrapping two identical queries.
+    let query: Arc<dyn Query> = Arc::new(IndexOrDocValuesQuery::new(
+        LongPoint::new_range_query("sparse", &[0], &[250])?,
+        SortedNumericDocValuesField::new_slow_range_query("sparse", 0, 250),
+    ));
+    QueryUtils::check_searcher(&*random(), &query, Some(&searcher));
+    let expected: Arc<dyn Query> = Arc::new(FieldExistsQuery::new("sparse"));
+    let rewritten = query
+        .rewrite(&searcher)?
+        .unwrap_or_else(|| Arc::clone(&query));
+    assert_query_equals(&expected, &rewritten);
+    drop(searcher);
+    reader.close()?;
+    w.close()?;
+    dir.close()?;
+    Ok(())
 }

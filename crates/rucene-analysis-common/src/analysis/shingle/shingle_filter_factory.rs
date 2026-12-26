@@ -18,7 +18,6 @@
 //! Factory for `ShingleFilter`, ported from
 //! `org.apache.lucene.analysis.shingle.ShingleFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 
 use super::shingle_filter::{
     new_shingle_filter, OwnedShingleFilter, DEFAULT_FILLER_TOKEN, DEFAULT_MAX_SHINGLE_SIZE,
@@ -74,7 +74,7 @@ impl ShingleFilterFactory {
     /// [`AbstractAnalysisFactory::get_int`] return, and
     /// `IllegalArgumentException` with Java's messages for invalid shingle
     /// sizes and a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let max_shingle_size =
             AbstractAnalysisFactory::get_int(args, "maxShingleSize", DEFAULT_MAX_SHINGLE_SIZE)?;
@@ -143,7 +143,7 @@ impl ShingleFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

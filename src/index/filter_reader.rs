@@ -34,7 +34,7 @@ use crate::util::{BytesRef, IOBooleanSupplier};
 ///
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes this an abstract class that a
+/// **Divergence from Lucene 10.6.1.** Java makes this an abstract class that a
 /// caller extends, overriding only what it needs. Rust has no implementation
 /// inheritance, so the port is a concrete struct that forwards everything; a
 /// caller that wants to intercept one method wraps this type and forwards the
@@ -50,7 +50,7 @@ use crate::util::{BytesRef, IOBooleanSupplier};
 /// (`in.registerParentReader(this)`, `FilterLeafReader.java:332-339`), so that
 /// closing the wrapped reader makes this one fail `ensureOpen()`, and closes
 /// the wrapped reader when it closes (`doClose()` is `in.close()`,
-/// `FilterLeafReader.java:404-407`). Every member calls `ensureOpen()` on
+/// `FilterLeafReader.java:405-407`). Every member calls `ensureOpen()` on
 /// this reader first exactly where Java's does: not `numDocs()`, `maxDoc()`,
 /// `getFieldInfos()`, the points and vectors accessors, nor the cache
 /// helpers.
@@ -243,7 +243,7 @@ impl LeafReader for FilterLeafReader {
     /// # Panics
     ///
     /// The unchecked `AlreadyClosedException` of `ensureOpen()` once this
-    /// reader is closed (`FilterLeafReader.java:465-469`).
+    /// reader is closed (`FilterLeafReader.java:466-469`).
     fn get_meta_data(&self) -> LeafMetaData {
         self.core.ensure_open_unchecked();
         self.inner.get_meta_data()
@@ -279,7 +279,7 @@ impl LeafReader for FilterLeafReader {
 /// extends, whose three methods — `iterator()`, `terms(String)` and `size()` —
 /// all forward to the protected `in` field and are all overridable.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract
 /// class becomes a concrete struct that a subclass holds and forwards to,
 /// overriding a method by implementing it itself instead of calling this
 /// type's. The struct is generic over the delegate's type, defaulting to
@@ -340,7 +340,7 @@ impl<F: Fields + ?Sized> Fields for FilterFields<F> {
 /// delegate's specialisations — and this port forwards the same nine methods
 /// and leaves the same defaults in place.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract
 /// class becomes a concrete struct that a subclass holds and forwards to.
 pub struct FilterPostingsEnum {
     inner: Box<dyn PostingsEnum>,
@@ -429,7 +429,7 @@ impl Unwrappable<dyn PostingsEnum> for FilterPostingsEnum {
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader.FilterTerms`, whose
 /// `in` field this struct holds and whose every method is plain delegation.
 ///
-/// **Divergence from Lucene 10.5.0.** Java makes it an abstract class that a
+/// **Divergence from Lucene 10.6.1.** Java makes it an abstract class that a
 /// caller extends, overriding only what it needs; Rust has no implementation
 /// inheritance, so the port is a concrete struct that a caller wraps and
 /// forwards to — the same delegation with one more level of indirection. See
@@ -503,7 +503,7 @@ impl Terms for FilterTerms {
 ///
 /// Equivalent to `org.apache.lucene.index.FilterLeafReader.FilterTermsEnum`.
 ///
-/// **Divergence from Lucene 10.5.0.** As [`FilterTerms`]: Java's abstract class
+/// **Divergence from Lucene 10.6.1.** As [`FilterTerms`]: Java's abstract class
 /// becomes a concrete struct the caller wraps.
 pub struct FilterTermsEnum {
     inner: Box<dyn TermsEnum>,
@@ -607,7 +607,7 @@ impl TermsEnum for FilterTermsEnum {
 ///
 /// Equivalent to `org.apache.lucene.index.FilterCodecReader`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's `FilterCodecReader` is
+/// **Divergence from Lucene 10.6.1.** Java's `FilterCodecReader` is
 /// abstract: a filter extends it and overrides the calls it changes,
 /// inheriting the forwarding of the rest. Rust has no implementation
 /// inheritance, so this is a concrete struct that forwards every call to
@@ -795,6 +795,15 @@ impl LeafReader for FilterCodecReader {
         final_members::float_vector_values(self, field)
     }
 
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
+    }
+
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {
         final_members::byte_vector_values(self, field)
     }
@@ -926,7 +935,7 @@ impl Bits for ArcBits {
     }
 
     /// Forwards to the wrapped bits' `try_get`, so that an error they raise
-    /// (`ExitableDirectoryReader.java:359-387`, whose `get` throws through
+    /// (`ExitableDirectoryReader.java:370-398`, whose `get` throws through
     /// every wrapper that delegates to it) is not swallowed here.
     fn try_get(&self, index: usize) -> Result<bool> {
         self.0.try_get(index)
@@ -936,10 +945,26 @@ impl Bits for ArcBits {
         self.0.length()
     }
 
+    /// Forwards to the wrapped bits' `apply_mask`, so that their word-level
+    /// override runs.
+    fn apply_mask(&self, bit_set: &mut crate::util::FixedBitSet, offset: usize) -> Result<()> {
+        self.0.apply_mask(bit_set, offset)
+    }
+
     /// The handle is a Rust artefact: Java's `instanceof` sees the shared
     /// bits themselves.
     fn bits_as_any(&self) -> Option<&dyn std::any::Any> {
         self.0.bits_as_any()
+    }
+
+    /// As [`bits_as_any`](Bits::bits_as_any).
+    fn into_live_docs(self: Box<Self>) -> Option<Box<dyn crate::util::bit_set::LiveDocs>> {
+        Box::new(crate::index::segment_reader::SharedBits::from_arc(self.0)).into_live_docs()
+    }
+
+    /// As [`bits_as_any`](Bits::bits_as_any).
+    fn as_live_docs(&self) -> Option<&dyn crate::util::bit_set::LiveDocs> {
+        self.0.as_live_docs()
     }
 }
 
@@ -1029,6 +1054,15 @@ impl LeafReader for LiveDocsCodecReader {
 
     fn get_float_vector_values(&self, field: &str) -> Result<Option<Box<dyn FloatVectorValues>>> {
         final_members::float_vector_values(self, field)
+    }
+
+    /// `CodecReader.getFloatVectorValues(String, DataAccessHint)`, `final`.
+    fn get_float_vector_values_with_access(
+        &self,
+        field: &str,
+        access: crate::store::DataAccessHint,
+    ) -> Result<Option<Box<dyn FloatVectorValues>>> {
+        final_members::float_vector_values_with_access(self, field, access)
     }
 
     fn get_byte_vector_values(&self, field: &str) -> Result<Option<Box<dyn ByteVectorValues>>> {

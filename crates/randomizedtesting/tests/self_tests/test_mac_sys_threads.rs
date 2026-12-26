@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestMacSysThreads`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
 //! **Divergence.** The nested test touches the JVM's platform MBean server
 //! (`ManagementFactory.getPlatformMBeanServer().getMBeanCount()`,

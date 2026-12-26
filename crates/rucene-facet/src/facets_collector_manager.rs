@@ -180,8 +180,18 @@ impl FacetsCollectorManager {
         };
         let mut doc_id_set_builder =
             DocIdSetBuilder::new(matching_docs1.context.leaf_reader().max_doc());
-        doc_id_set_builder.add(&mut *matching_docs1.bits.iterator()?)?;
-        doc_id_set_builder.add(&mut *matching_docs2.bits.iterator()?)?;
+        doc_id_set_builder.add(
+            &mut *matching_docs1
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+        )?;
+        doc_id_set_builder.add(
+            &mut *matching_docs2
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+        )?;
         let total_hits = matching_docs1.total_hits + matching_docs2.total_hits;
         let bits: SharedDocIdSet = Arc::from(doc_id_set_builder.build()?);
         let mut merged = MatchingDocs::new(

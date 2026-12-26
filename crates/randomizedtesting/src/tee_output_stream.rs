@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TeeOutputStream`
-//! (randomizedtesting 2.8.1, `TeeOutputStream.java`).
+//! (randomizedtesting 2.9.2, `TeeOutputStream.java`).
 
 use std::fmt;
 use std::io::{self, Write};

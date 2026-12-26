@@ -35,7 +35,7 @@ import org.apache.lucene.store.FSDirectory;
  * four suffixes, {@code _0} to {@code _3}. Writes one segment (no compound file) of one document
  * with fields {@code v0..v3} and prints the sorted file names.
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar PerFieldKnnSuffixFixture.java <dir> <shared>}
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar PerFieldKnnSuffixFixture.java <dir> <shared>}
  * where {@code shared} is {@code true} for one instance shared by every field.
  */
 public class PerFieldKnnSuffixFixture {

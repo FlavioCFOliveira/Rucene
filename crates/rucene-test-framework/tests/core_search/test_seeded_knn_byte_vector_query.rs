@@ -15,7 +15,7 @@ use rucene::codecs::lucene99::hnsw_vectors_format::{
     Lucene99HnswVectorsFormat, DEFAULT_BEAM_WIDTH, DEFAULT_MAX_CONN,
 };
 use rucene::document::{Document, IntPoint, NumericDocValuesField};
-use rucene::error::Result;
+use rucene::error::{LuceneError, Result};
 use rucene::index::directory_reader;
 use rucene::index::index_writer_config::IndexWriterConfig;
 use rucene::index::{
@@ -542,23 +542,24 @@ impl KnnCollectorManager for AssertingSeededCollectorManager<'_> {
         num_visited: i32,
         search_strategy: Option<&KnnSearchStrategy>,
         context: &LeafReaderContext,
-    ) -> Result<Box<dyn KnnCollector>> {
-        let knn_collector =
-            self.knn_collector_manager
-                .new_collector(num_visited, search_strategy, context)?;
+    ) -> Result<Option<Box<dyn KnnCollector>>> {
+        let knn_collector = self
+            .knn_collector_manager
+            .new_collector(num_visited, search_strategy, context)?
+            .ok_or_else(LuceneError::null_pointer)?;
         if let Some(KnnSearchStrategy::Seeded(seeded)) = knn_collector.get_search_strategy() {
             if self.seed_calls.is_none() && seeded.number_of_entry_points() > 0 {
                 Assert::fail("Expected non-seeded collector but received: KnnCollector");
             }
-            return Ok(Box::new(AssertingKnnCollector::new(
+            return Ok(Some(Box::new(AssertingKnnCollector::new(
                 knn_collector,
                 self.seed_calls.clone(),
-            )));
+            ))));
         }
         if self.seed_calls.is_some() {
             Assert::fail("Expected seeded collector but received: KnnCollector");
         }
-        Ok(knn_collector)
+        Ok(Some(knn_collector))
     }
 }
 

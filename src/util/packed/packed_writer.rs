@@ -2,7 +2,7 @@
 //!
 //! Ported from `org.apache.lucene.util.packed.PackedWriter` and
 //! `org.apache.lucene.util.packed.PackedReaderIterator` of Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 
 #![warn(missing_docs)]
 
@@ -312,9 +312,9 @@ impl PackedInts {
     ///
     /// # Errors
     ///
-    /// Returns [`LuceneErrorKind::IndexFormatNotSupported`] when `version` is
-    /// outside the supported range, and [`LuceneErrorKind::IllegalArgument`] when
-    /// `bits_per_value` is not a width `format` supports.
+    /// Returns [`LuceneErrorKind::IllegalArgument`] when `version` is outside the
+    /// supported range, or when `bits_per_value` is not a width `format`
+    /// supports.
     pub fn get_reader_iterator_no_header<'a>(
         input: &'a mut dyn DataInput,
         format: Format,

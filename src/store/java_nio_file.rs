@@ -85,6 +85,8 @@ impl FileSystems {
 pub const IO_EXCEPTION: &str = "java.io.IOException";
 /// `java.io.EOFException`.
 pub const EOF_EXCEPTION: &str = "java.io.EOFException";
+/// `java.io.FileNotFoundException`.
+pub const FILE_NOT_FOUND_EXCEPTION: &str = "java.io.FileNotFoundException";
 /// `java.nio.file.FileSystemException`.
 pub const FILE_SYSTEM_EXCEPTION: &str = "java.nio.file.FileSystemException";
 /// `java.nio.file.NoSuchFileException`.
@@ -240,7 +242,7 @@ impl JavaIoException {
     /// The [`io::ErrorKind`] that stands for this class.
     pub fn kind(&self) -> io::ErrorKind {
         match self.class.as_ref() {
-            NO_SUCH_FILE_EXCEPTION => io::ErrorKind::NotFound,
+            NO_SUCH_FILE_EXCEPTION | FILE_NOT_FOUND_EXCEPTION => io::ErrorKind::NotFound,
             FILE_ALREADY_EXISTS_EXCEPTION => io::ErrorKind::AlreadyExists,
             ACCESS_DENIED_EXCEPTION => io::ErrorKind::PermissionDenied,
             DIRECTORY_NOT_EMPTY_EXCEPTION => io::ErrorKind::DirectoryNotEmpty,
@@ -280,6 +282,17 @@ pub fn java_exception_of(error: &io::Error) -> Option<&JavaIoException> {
 pub fn java_class_of(error: &io::Error) -> &str {
     match java_exception_of(error) {
         Some(exception) => exception.class_name(),
+        None if error.kind() == io::ErrorKind::UnexpectedEof => EOF_EXCEPTION,
+        None => IO_EXCEPTION,
+    }
+}
+
+/// [`java_class_of`] as a `'static` name, for a caller that keeps the name
+/// after `error` is gone.
+pub(crate) fn java_static_class_of(error: &io::Error) -> &'static str {
+    match java_exception_of(error).map(|exception| &exception.class) {
+        Some(Cow::Borrowed(class)) => class,
+        Some(Cow::Owned(class)) => crate::util::concurrent::intern_class_name(class),
         None if error.kind() == io::ErrorKind::UnexpectedEof => EOF_EXCEPTION,
         None => IO_EXCEPTION,
     }
@@ -331,7 +344,7 @@ pub fn io_exception(message: impl Into<String>) -> io::Error {
 /// `new IOException(message, cause)`: an `IOException` whose `getCause()` is
 /// `cause` — read back with [`java_cause_of`] — such as the one
 /// `IndexWriter.forceMerge` throws for a failed background merge
-/// (`IndexWriter.java:2259-2260`).
+/// (`IndexWriter.java:2311-2312`).
 pub fn io_exception_with_cause(
     message: impl Into<String>,
     cause: Option<crate::error::LuceneError>,
@@ -374,6 +387,38 @@ impl std::error::Error for IoExceptionWithCause {
             .as_deref()
             .map(|c| c as &(dyn std::error::Error + 'static))
     }
+}
+
+/// Another [`io::Error`] for the `IOException` `error` stands for: the same
+/// class, message, file fields, suppressed exceptions and cause.
+///
+/// Used where Java keeps a second reference to an exception; an [`io::Error`]
+/// has a single owner. An error of the standard library, or one with a payload
+/// of a foreign type, keeps its kind and text, which are its class and
+/// message.
+pub fn duplicate(error: &io::Error) -> io::Error {
+    if let Some(code) = error.raw_os_error() {
+        return io::Error::from_raw_os_error(code);
+    }
+    let kind = error.kind();
+    if let Some(payload) = error.get_ref() {
+        if let Some(exception) = payload.downcast_ref::<JavaIoException>() {
+            return io::Error::new(kind, exception.clone());
+        }
+        if let Some(exception) = payload.downcast_ref::<IoExceptionWithCause>() {
+            return io::Error::new(
+                kind,
+                IoExceptionWithCause {
+                    message: exception.message.clone(),
+                    cause: exception.cause.clone(),
+                },
+            );
+        }
+        if let Some(exception) = payload.downcast_ref::<crate::error::LuceneError>() {
+            return io::Error::new(kind, exception.duplicate());
+        }
+    }
+    io::Error::new(kind, error.to_string())
 }
 
 /// `new FileSystemException(file, other, reason)`.
@@ -1108,7 +1153,7 @@ pub trait FileSystemProvider: Send + Sync + Any {
 /// path object; this port keeps one path string and the filesystem it is bound
 /// to, and unwrapping a filter path rebinds the same string to the delegate
 /// filesystem ([`FileSystem::unwrap_path`]). Every `FilterPath` operation of
-/// Lucene 10.5.0 delegates to the wrapped path and wraps the result, so the
+/// Lucene 10.6.1 delegates to the wrapped path and wraps the result, so the
 /// strings, comparisons and hashes are the same; `resolve`, the one operation
 /// a filter path overrides (`WindowsPath`), dispatches through
 /// [`FileSystemProvider::resolve`].

@@ -6,6 +6,8 @@
 
 use crate::error::Result;
 use crate::index::VectorSimilarityFunction;
+use crate::internal::vectorization::default_vector_util_support::{java_math_max, java_math_min};
+use crate::util::java_math;
 
 /// Intervals that minimise mean squared error for a unit-variance Gaussian, one
 /// row per bit width from one to eight.
@@ -69,17 +71,15 @@ pub struct OptimizedScalarQuantizer {
 ///   accumulator and writes a NaN interval into the `.vemq`.
 ///
 /// The value is `floor(x + 0.5)` computed without the intermediate addition, so
-/// it does not inherit that addition's double rounding.
+/// it does not inherit that addition's double rounding. A result outside the
+/// range of `long` is the nearest `long`, as in Java.
 fn java_math_round_f64(x: f64) -> f64 {
     if x.is_nan() {
         return 0.0;
     }
     let floor = x.floor();
-    if x - floor >= 0.5 {
-        floor + 1.0
-    } else {
-        floor
-    }
+    let rounded = if x - floor >= 0.5 { floor + 1.0 } else { floor };
+    rounded.clamp(i64::MIN as f64, i64::MAX as f64)
 }
 
 /// `java.lang.Math.round(float)`, as a `f32`. See [`java_math_round_f64`] for
@@ -96,8 +96,25 @@ fn java_math_round_f32(x: f32) -> f32 {
     }
 }
 
+/// Equivalent to the private `OptimizedScalarQuantizer.clamp(double, double,
+/// double)`, `Math.min(Math.max(x, a), b)`.
+#[inline]
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
-    v.max(lo).min(hi)
+    java_math::min_f64(java_math::max_f64(v, lo), hi)
+}
+
+/// The statistics of a vector centred on a centroid, from which every bit
+/// width starts its interval.
+///
+/// The locals of `OptimizedScalarQuantizer.multiScalarQuantize` (`vecMean`,
+/// `vecStd`, `norm2`, `centroidDot`, `min`, `max`).
+struct CenteredVector {
+    mean: f64,
+    std: f64,
+    norm2: f32,
+    centroid_dot: f32,
+    min: f32,
+    max: f32,
 }
 
 impl OptimizedScalarQuantizer {
@@ -211,7 +228,10 @@ impl OptimizedScalarQuantizer {
             let a_opt = ((m2 * dax - m1 * dbx) / det) as f32;
             let b_opt = ((m0 * dbx - m1 * dax) / det) as f32;
 
-            if (interval[0] - a_opt).abs() < 1e-8 && (interval[1] - b_opt).abs() < 1e-8 {
+            // `1e-8` is a `double`, just above the `float` nearest to it.
+            if f64::from((interval[0] - a_opt).abs()) < 1e-8
+                && f64::from((interval[1] - b_opt).abs()) < 1e-8
+            {
                 return;
             }
             let new_loss = self.loss(vector, [a_opt, b_opt], points, norm2);
@@ -244,10 +264,16 @@ impl OptimizedScalarQuantizer {
             self.similarity_function != VectorSimilarityFunction::COSINE
                 || crate::util::vector_util::is_unit_vector(centroid)
         );
-        debug_assert!(vector.len() <= destination.len());
-        debug_assert!(bits > 0 && bits <= 8);
+        let centered = self.center(vector, centroid);
+        Ok(self.quantize_centered(vector, destination, bits, &centered))
+    }
 
-        let points = 1i32 << bits;
+    /// Turns `vector` into its residual against `centroid`, in place, and
+    /// returns the statistics of the residual.
+    ///
+    /// Equivalent to the first loop of `OptimizedScalarQuantizer.scalarQuantize`
+    /// and of `multiScalarQuantize`, which Java writes twice.
+    fn center(&self, vector: &mut [f32], centroid: &[f32]) -> CenteredVector {
         let mut vec_mean = 0.0f64;
         let mut vec_var = 0.0f64;
         let mut norm2 = 0.0f32;
@@ -261,15 +287,48 @@ impl OptimizedScalarQuantizer {
             }
             // Everything downstream works on the residual against the centroid.
             vector[i] -= centroid[i];
-            min = min.min(vector[i]);
-            max = max.max(vector[i]);
+            min = java_math_min(min, vector[i]);
+            max = java_math_max(max, vector[i]);
             norm2 += vector[i] * vector[i];
             let delta = f64::from(vector[i]) - vec_mean;
             vec_mean += delta / (i as f64 + 1.0);
             vec_var += delta * (f64::from(vector[i]) - vec_mean);
         }
         vec_var /= vector.len() as f64;
-        let vec_std = vec_var.sqrt();
+        CenteredVector {
+            mean: vec_mean,
+            std: vec_var.sqrt(),
+            norm2,
+            centroid_dot,
+            min,
+            max,
+        }
+    }
+
+    /// Quantizes a vector [`center`](Self::center) already centred into
+    /// `destination`, with `bits` bits.
+    ///
+    /// Equivalent to what follows the centring in
+    /// `OptimizedScalarQuantizer.scalarQuantize`, which is also the body of the
+    /// loop over the widths in `multiScalarQuantize`.
+    fn quantize_centered(
+        &self,
+        vector: &[f32],
+        destination: &mut [u8],
+        bits: u8,
+        centered: &CenteredVector,
+    ) -> QuantizationResult {
+        debug_assert!(vector.len() <= destination.len());
+        debug_assert!(bits > 0 && bits <= 8);
+        let &CenteredVector {
+            mean: vec_mean,
+            std: vec_std,
+            norm2,
+            centroid_dot,
+            min,
+            max,
+        } = centered;
+        let points = 1i32 << bits;
 
         // Start from the MSE-optimal interval for a Gaussian of this spread,
         // then refine it.
@@ -300,7 +359,7 @@ impl OptimizedScalarQuantizer {
             destination[h] = assignment as u8;
         }
 
-        Ok(QuantizationResult {
+        QuantizationResult {
             lower_interval: interval[0],
             upper_interval: interval[1],
             additional_correction: if self.similarity_function
@@ -311,12 +370,15 @@ impl OptimizedScalarQuantizer {
                 centroid_dot
             },
             quantized_component_sum: sum_query,
-        })
+        }
     }
 
-    /// Quantizes one vector at several bit widths at once.
+    /// Quantizes one vector at several bit widths at once: it is centred once
+    /// and then quantized at each width of `bits` into the destination of the
+    /// same index.
     ///
-    /// Equivalent to `OptimizedScalarQuantizer.multiScalarQuantize`.
+    /// Equivalent to `OptimizedScalarQuantizer.multiScalarQuantize`. `vector`
+    /// is modified in place, as by [`scalar_quantize`](Self::scalar_quantize).
     pub fn multi_scalar_quantize(
         &self,
         vector: &mut [f32],
@@ -333,15 +395,12 @@ impl OptimizedScalarQuantizer {
                 || crate::util::vector_util::is_unit_vector(centroid)
         );
         debug_assert!(bits.len() == destinations.len());
-        // The residual is shared across the widths, so it is computed once and
-        // the vector is restored for each pass.
-        let original = vector.to_vec();
-        let mut results = Vec::with_capacity(bits.len());
-        for (i, &b) in bits.iter().enumerate() {
-            vector.copy_from_slice(&original);
-            results.push(self.scalar_quantize(vector, destinations[i], b, centroid)?);
-        }
-        Ok(results)
+        let centered = self.center(vector, centroid);
+        Ok(bits
+            .iter()
+            .zip(destinations.iter_mut())
+            .map(|(&b, destination)| self.quantize_centered(vector, destination, b, &centered))
+            .collect())
     }
 
     /// Turns a quantized vector back into floats.
@@ -354,11 +413,16 @@ impl OptimizedScalarQuantizer {
         centroid: &[f32],
     ) -> Vec<f32> {
         let points = (1i32 << bits) - 1;
-        let step = (result.upper_interval - result.lower_interval) / points as f32;
+        // The step is the quotient of two `float`s, and the rest of the
+        // arithmetic is `double` (`OptimizedScalarQuantizer.java:261-264`).
+        let step = f64::from((result.upper_interval - result.lower_interval) / points as f32);
         quantized
             .iter()
             .zip(centroid.iter())
-            .map(|(&q, &c)| result.lower_interval + step * f32::from(q) + c)
+            .map(|(&q, &c)| {
+                let xi = f64::from(q) * step + f64::from(result.lower_interval);
+                (xi + f64::from(c)) as f32
+            })
             .collect()
     }
 
@@ -536,7 +600,24 @@ impl OptimizedScalarQuantizer {
 
 #[cfg(test)]
 mod tests {
-    use super::OptimizedScalarQuantizer;
+    use super::{java_math_round_f64, OptimizedScalarQuantizer};
+
+    /// `Math.round(double)` returns `Long.MIN_VALUE` or `Long.MAX_VALUE` for a
+    /// value outside the range of `long`.
+    #[test]
+    fn round_saturates_as_java_does() {
+        for (x, want) in [
+            (f64::INFINITY, i64::MAX),
+            (1e19, i64::MAX),
+            (f64::NEG_INFINITY, i64::MIN),
+            (-1e19, i64::MIN),
+            (f64::NAN, 0),
+            (-2.5, -2),
+            (2.5, 3),
+        ] {
+            assert_eq!(java_math_round_f64(x), want as f64, "{x}");
+        }
+    }
 
     /// `packAsBinary` (`OptimizedScalarQuantizer.java:410-422`) writes only
     /// the bytes that cover `vector` and leaves the rest of `packed` as it

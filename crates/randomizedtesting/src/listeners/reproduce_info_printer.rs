@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.listeners.ReproduceInfoPrinter`
-//! (randomizedtesting 2.8.1, `listeners/ReproduceInfoPrinter.java`).
+//! (randomizedtesting 2.9.2, `listeners/ReproduceInfoPrinter.java`).
 
 use crate::jdk::system;
 use crate::junit::{Failure, RunListener, ASSUMPTION_VIOLATED_INTERNAL};

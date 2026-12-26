@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/queryparser` to Rust: the
+//! This crate ports Apache Lucene 10.6.1 `lucene/queryparser` to Rust: the
 //! classic, flexible (standard and precedence), simple, surround, complex-phrase
 //! and extendable query parsers, and the XML query parser.
 //!

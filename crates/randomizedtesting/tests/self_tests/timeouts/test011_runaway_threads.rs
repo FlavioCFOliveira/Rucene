@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test011RunawayThreads`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0).
+//! (randomized-runner 2.9.2 test sources, Apache-2.0).
 //!
 //! `ExecutorServiceContextPropagation` runs its task on a thread of
 //! `Executors.newCachedThreadPool()` (`Test011RunawayThreads.java:49`); the

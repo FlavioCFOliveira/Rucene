@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::util::{BytesRef, IntsRef, IntsRefBuilder, UnicodeUtil};
@@ -646,6 +647,23 @@ impl Operations {
         result.finish_state();
 
         Self::merge_accept_states_with_no_transition(&Self::remove_dead_states(&result))
+    }
+
+    /// [`determinize`](Self::determinize) with Java's identity: an automaton
+    /// that is already determinized is returned itself, not a copy of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`determinize`](Self::determinize).
+    pub(crate) fn determinize_shared(
+        a: Arc<Automaton>,
+        work_limit: i32,
+    ) -> DeterminizeResult<Arc<Automaton>> {
+        if a.is_deterministic() || a.get_num_states() <= 1 {
+            // Already determinized
+            return Ok(a);
+        }
+        Self::determinize(&a, work_limit).map(Arc::new)
     }
 
     /// Determinizes the given automaton.

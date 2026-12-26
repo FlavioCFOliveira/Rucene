@@ -87,6 +87,10 @@ impl SegmentCacheable for CachingDoubleValueSource {
 }
 
 impl DoubleValuesSource for CachingDoubleValueSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.util.CachingDoubleValueSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

@@ -73,7 +73,9 @@ public class BaseSuitesDrawsOracle {
     String name = suite.getSimpleName();
     try (PrintWriter w = new PrintWriter(new File(dir, fileName), "UTF-8")) {
       w.println(
-          "# seed\tmethod\tkind\tvalue (BaseSuitesDrawsOracle, Lucene 10.5.0, JDK 25): "
+          "# seed\tmethod\tkind\tvalue (BaseSuitesDrawsOracle, Lucene "
+              + org.apache.lucene.util.Version.LATEST
+              + ", JDK 25): "
               + name
               + ", next random().nextLong() after each test and the class");
       for (String seed : SEEDS) {

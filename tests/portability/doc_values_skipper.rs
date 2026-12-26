@@ -2,7 +2,7 @@
 //! `rangeIntoBitSet` overrides of its producer.
 //!
 //! The Java harness (`DocValuesSkipperFixture`) writes one segment with
-//! Apache Lucene Core 10.5.0, whose doc-values fields carry a skip index (the
+//! Apache Lucene Core 10.6.1, whose doc-values fields carry a skip index (the
 //! `.dvs` file), walks every skipper with Lucene's own reader, and evaluates
 //! `rangeIntoBitSet` on fresh iterators. This test opens the very same index
 //! with Rucene and asserts that:
@@ -10,18 +10,19 @@
 //! 1. every skipper reports Lucene's global bounds and maximum value count, and
 //!    visits Lucene's intervals with the same levels, document ranges, value
 //!    ranges and document counts (`Lucene90DocValuesProducer.getSkipper`,
-//!    `Lucene90DocValuesProducer.java:2368-2470`);
+//!    `Lucene90DocValuesProducer.java:2610-2712`);
 //! 2. `rangeIntoBitSet` sets the same bits **and leaves the iterator where
 //!    Lucene leaves it**: the dense single-block overrides read the values by
 //!    document number without moving the iterator
-//!    (`Lucene90DocValuesProducer.java:911-970, 1898-1925, 1997-2028`), while
-//!    the generic `NumericDocValues.rangeIntoBitSet` advances it. The fields
+//!    (`Lucene90DocValuesProducer.java:1003-1084, 2087-2139`), while the sparse
+//!    override (`Lucene90DocValuesProducer.java:2212-2269`) and
+//!    the generic `NumericDocValues.rangeIntoBitSet` advance it. The fields
 //!    cover the GCD-1, GCD/delta, fixed-cardinality, sparse and constant
 //!    layouts;
 //! 3. walks with targets several intervals and level groups ahead (`jump=`
 //!    lines) visit the same intervals, which exercises the per-level jump
-//!    (`Lucene90DocValuesProducer.java:2408-2411`) and its table
-//!    (`Lucene90DocValuesFormat.java:232-246`) at every level: the `seq`
+//!    (`Lucene90DocValuesProducer.java:2650-2653`) and its table
+//!    (`Lucene90DocValuesFormat.java:242-256`) at every level: the `seq`
 //!    field is written with a 16-document skip interval so that all four
 //!    levels exist; and value-range walks through
 //!    `DocValuesSkipper.advance(long, long)` (`DocValuesSkipper.java:118-136`,
@@ -55,6 +56,17 @@ const VALUE_RANGES: [(i64, i64); 5] = [
     (13000, 13010),
 ];
 
+/// `DocValuesSkipperFixture.ENCODED_RANGES`.
+const ENCODED_RANGES: [(i64, i64); 7] = [
+    (5, 9995),
+    (4990, 5010),
+    (11, 14),
+    (i64::MIN, 25000),
+    (25000, i64::MAX),
+    (25000, i64::MAX - 1),
+    (i64::MIN, -11),
+];
+
 static HARNESS_LOCK: Mutex<()> = Mutex::new(());
 
 fn harness_dir() -> PathBuf {
@@ -68,6 +80,7 @@ fn run_java(out_dir: &Path) -> Vec<String> {
             .arg("-q")
             .arg("compile")
             .arg("exec:java")
+            .arg(jvm_fixture::LUCENE_10_6_1.maven_property())
             .arg("-Dexec.mainClass=org.apache.lucene.rucene.codec.DocValuesSkipperFixture")
             .arg(format!("-Dexec.args={}", out_dir.display()))
             .current_dir(harness_dir()),
@@ -256,6 +269,35 @@ fn read_with_rucene(dir: &Path) -> Vec<String> {
             .range_into_bit_set(from, to, min, max, &mut bits, from)
             .expect("range into bit set");
         out.push(describe(field, &bits, values.doc_id()));
+    }
+    // #756, #758: GCD-encoded columns with a negative minimum, dense and
+    // sparse, and ordinal columns, dense, sparse, of one term and in blocks.
+    let (from, to) = (101, 30000);
+    for (min, max) in ENCODED_RANGES {
+        let mut values = leaf.get_numeric_doc_values("dgcd").unwrap().unwrap();
+        let mut bits = FixedBitSet::new((to - 100) as usize);
+        values
+            .range_into_bit_set(100, to, min, max, &mut bits, 100)
+            .expect("range into bit set");
+        out.push(describe("dgcd", &bits, values.doc_id()));
+        for field in ["vgcd", "fgcd", "sgcd"] {
+            let mut values = leaf.get_sorted_numeric_doc_values(field).unwrap().unwrap();
+            let mut bits = FixedBitSet::new((to - from) as usize);
+            values
+                .range_into_bit_set(from, to, min, max, &mut bits, from)
+                .expect("range into bit set");
+            out.push(describe(field, &bits, values.doc_id()));
+        }
+    }
+    for field in ["odense", "osparse", "oone", "oblocks"] {
+        for (min, max) in [(0, 0), (3, 40), (60, 1000)] {
+            let mut values = leaf.get_sorted_doc_values(field).unwrap().unwrap();
+            let mut bits = FixedBitSet::new((to - from) as usize);
+            values
+                .ordinal_range_into_bit_set(from, to, min, max, &mut bits, from)
+                .expect("ordinal range into bit set");
+            out.push(describe(field, &bits, values.doc_id()));
+        }
     }
     out
 }

@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestOutOfScopeRandomUse`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): a context's `Random`
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): a context's `Random`
 //! cannot be used outside its scope.
 
 use std::sync::{Arc, LazyLock, Mutex};

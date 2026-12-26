@@ -1042,7 +1042,7 @@ impl ConstantScoreWeightImpl for BinaryRangeWeight {
 impl Query for BinaryRangeFieldRangeQuery {
     /// Renders the query.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java's class is abstract and leaves
+    /// **Divergence from Lucene 10.6.1.** Java's class is abstract and leaves
     /// `toString(String)` to the four typed subclasses, which print their own
     /// decoded bounds; this port's class is concrete and reachable on its own,
     /// so it prints the field and the encoded range it actually holds. The
@@ -1565,7 +1565,10 @@ impl ScorerSupplier for RangeFieldIteratorSupplier {
             };
             self.values.intersect(&mut visitor)?;
         }
-        let iterator = result.build()?.iterator()?;
+        let iterator = result
+            .build()?
+            .iterator()?
+            .ok_or_else(LuceneError::null_pointer)?;
         Ok(Box::new(ConstantScoreScorer::from_iterator(
             self.score,
             self.score_mode,
@@ -2128,7 +2131,7 @@ mod tests {
                 visitor.visit_with_value(*doc, packed).unwrap();
             }
         }
-        let mut iterator = result.build().unwrap().iterator().unwrap();
+        let mut iterator = result.build().unwrap().iterator().unwrap().unwrap();
         let mut out = Vec::new();
         loop {
             let doc = iterator.next_doc().unwrap();

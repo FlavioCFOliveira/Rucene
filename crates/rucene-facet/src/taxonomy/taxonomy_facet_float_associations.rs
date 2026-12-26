@@ -188,7 +188,10 @@ impl TaxonomyFacetFloatAssociations {
             };
             let mut function_values =
                 Arc::clone(&value_source).get_values(&hits.context, scores)?;
-            let mut bits_it = hits.bits.iterator()?;
+            let mut bits_it = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
 
             loop {
                 let doc = Intersect2::new(&mut *bits_it, &mut *ordinal_values).next_doc()?;
@@ -227,7 +230,10 @@ impl TaxonomyFacetFloatAssociations {
 
             let mut dv =
                 DocValues::get_binary(&*hits.context.leaf_reader(), &self.base.index_field_name)?;
-            let mut bits_it = hits.bits.iterator()?;
+            let mut bits_it = hits
+                .bits
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?;
             loop {
                 let doc = Intersect2::new(&mut *bits_it, &mut *dv).next_doc()?;
                 if doc == NO_MORE_DOCS {

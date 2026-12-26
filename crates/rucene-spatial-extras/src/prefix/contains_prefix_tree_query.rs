@@ -359,13 +359,28 @@ impl SmallDocSet {
         }
         bigger
     }
+}
 
+impl Bits for SmallDocSet {
+    fn get(&self, index: usize) -> bool {
+        self.int_set.exists(index as i32)
+    }
+
+    fn length(&self) -> usize {
+        self.max_int as usize
+    }
+}
+
+impl Accountable for SmallDocSet {
+    fn ram_bytes_used(&self) -> i64 {
+        RamUsageEstimator::align_object_size(RamUsageEstimator::NUM_BYTES_OBJECT_REF + 4)
+            + self.int_set.ram_bytes_used()
+    }
+}
+
+impl DocIdSet for SmallDocSet {
     /// `iterator()`: `None` (Java `null`) when the set is empty.
-    ///
-    /// # Errors
-    ///
-    /// None in practice; the signature is `DocIdSet`'s.
-    pub fn java_iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
+    fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
         if self.size() == 0 {
             return Ok(None);
         }
@@ -387,40 +402,6 @@ impl SmallDocSet {
             idx: -1,
         })))
     }
-}
-
-impl Bits for SmallDocSet {
-    fn get(&self, index: usize) -> bool {
-        self.int_set.exists(index as i32)
-    }
-
-    fn length(&self) -> usize {
-        self.max_int as usize
-    }
-}
-
-impl Accountable for SmallDocSet {
-    fn ram_bytes_used(&self) -> i64 {
-        RamUsageEstimator::align_object_size(RamUsageEstimator::NUM_BYTES_OBJECT_REF + 4)
-            + self.int_set.ram_bytes_used()
-    }
-}
-
-impl DocIdSet for SmallDocSet {
-    /// `iterator()`. Java returns `null` for an empty set (see
-    /// [`java_iterator`](SmallDocSet::java_iterator), which the query uses);
-    /// this trait cannot, so an empty set yields an exhausted iterator.
-    fn iterator(&self) -> Result<Box<dyn DocIdSetIterator>> {
-        match self.java_iterator()? {
-            Some(it) => Ok(it),
-            None => Ok(Box::new(SmallDocSetIterator {
-                docs: Vec::new(),
-                size: 0,
-                idx: -1,
-            })),
-        }
-    }
-
     /// `bits()`: if the # of docids is super small, return null since
     /// iteration is going to be faster.
     fn bits(&self) -> Result<Option<Box<dyn Bits>>> {

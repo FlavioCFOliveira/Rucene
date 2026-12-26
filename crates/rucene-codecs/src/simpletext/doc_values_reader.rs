@@ -25,10 +25,13 @@ use rucene::codecs::{DocValuesProducer, SegmentReadState};
 use rucene::error::{LuceneError, LuceneErrorKind, Result};
 use rucene::index::index_file_names::segment_file_name;
 use rucene::index::{
-    BinaryDocValues, DocValuesIterator, DocValuesSkipper, DocValuesType, FieldInfo,
+    BinaryDocValues, DocValues, DocValuesIterator, DocValuesSkipper, DocValuesType, FieldInfo,
     NumericDocValues, SortedDocValues, SortedNumericDocValues, SortedSetDocValues,
 };
-use rucene::search::{DocIdSetIterator, NO_MORE_DOCS};
+use rucene::search::{
+    DocIdSetIterator, SortFieldType, SortedNumericSelector, SortedNumericSelectorType,
+    SortedSetSelector, SortedSetSelectorType, NO_MORE_DOCS,
+};
 use rucene::store::{BufferedChecksumIndexInput, IndexInput};
 use rucene::util::java_fmt::java_utf8_to_string;
 use rucene::util::{BytesRef, BytesRefBuilder};
@@ -60,6 +63,14 @@ pub(crate) struct OneField {
 }
 
 impl OneField {
+    /// Whether every document of the field has at most one value, according to
+    /// the maximum number of values the writer recorded; `-1` means unknown.
+    ///
+    /// Port of `SimpleTextDocValuesReader.isSingleValued(OneField)`.
+    fn is_single_valued(&self) -> bool {
+        self.max_value_count >= 0 && self.max_value_count <= 1
+    }
+
     /// `pattern.length()`, in UTF-16 units.
     fn pattern_len(&self) -> i32 {
         self.pattern.encode_utf16().count() as i32
@@ -112,9 +123,10 @@ struct SharedData {
 
 impl SharedData {
     fn clone_input(&self) -> Result<Box<dyn IndexInput>> {
-        let guard = self.data.lock().map_err(|_| {
-            LuceneError::illegal_state("doc values input lock was poisoned".to_string())
-        })?;
+        let guard = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match guard.as_ref() {
             Some(data) => data.clone_input(),
             None => Err(LuceneError::already_closed("this IndexInput is closed")),
@@ -460,7 +472,7 @@ const ARRAY_INDEX_OUT_OF_BOUNDS: &str = "java.lang.ArrayIndexOutOfBoundsExceptio
 
 /// The `catch (IOException ioe) { throw new RuntimeException(ioe); }` around
 /// the body of the value functions: `IntFunction.apply` cannot throw a
-/// checked exception (`SimpleTextDocValuesReader.java:310-314`, `:420-423`).
+/// checked exception (`SimpleTextDocValuesReader.java:314-318`, `:424-427`).
 fn wrap_io_exception(error: LuceneError) -> LuceneError {
     if error.is_io_exception() {
         LuceneError::runtime_exception(error)
@@ -566,7 +578,7 @@ fn parse_length(decoder: &DecimalFormat, scratch: &JavaScratch, resource: &str) 
 /// `getBinary` turns into a `NegativeArraySizeException` in `utf8ToString()`
 /// (after a `readBytes(..., len)` whose outcome depends on the `IndexInput`)
 /// and `lookupOrd` of `getSorted`/`getSortedSet` returns as is
-/// (`SimpleTextDocValuesReader.java:416-419`, `:657-660`, `:844-847`). A Rust
+/// (`SimpleTextDocValuesReader.java:420-423`, `:661-664`, `:882-885`). A Rust
 /// `BytesRef` cannot have a negative length, so every one of these paths
 /// raises `NegativeArraySizeException` with the length.
 fn grow_no_copy_length(len: i32) -> Result<usize> {
@@ -1129,6 +1141,35 @@ impl DocValuesSkipper for TextDocValuesSkipper {
     }
 }
 
+impl SimpleTextDocValuesReader {
+    /// Port of `SimpleTextDocValuesReader.getMultiValuedSortedNumeric`.
+    fn get_multi_valued_sorted_numeric(
+        &self,
+        field_info: &FieldInfo,
+    ) -> Result<TextSortedNumericDocValues> {
+        Ok(TextSortedNumericDocValues {
+            binary: self.get_binary_impl(field_info)?,
+            values: Vec::new(),
+            index: 0,
+        })
+    }
+
+    /// Port of `SimpleTextDocValuesReader.getMultiValuedSortedSet`.
+    fn get_multi_valued_sorted_set(&self, field: &OneField) -> Result<TextSortedSetDocValues> {
+        Ok(TextSortedSetDocValues {
+            input: RefCell::new(self.data.clone_input()?),
+            scratch: RefCell::new(JavaScratch::new()),
+            term: BytesRefBuilder::new(),
+            decoder: decoder(&field.pattern)?,
+            field: field.clone(),
+            max_doc: self.max_doc,
+            current_ords: Vec::new(),
+            current_index: 0,
+            doc: -1,
+        })
+    }
+}
+
 impl DocValuesProducer for SimpleTextDocValuesReader {
     /// Port of `SimpleTextDocValuesReader.getNumeric`.
     fn get_numeric(&self, field_info: &FieldInfo) -> Result<Option<Box<dyn NumericDocValues>>> {
@@ -1169,12 +1210,21 @@ impl DocValuesProducer for SimpleTextDocValuesReader {
         &self,
         field_info: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedNumericDocValues>>> {
-        let binary = self.get_binary_impl(field_info)?;
-        Ok(Some(Box::new(TextSortedNumericDocValues {
-            binary,
-            values: Vec::new(),
-            index: 0,
-        })))
+        let multi = self.get_multi_valued_sorted_numeric(field_info)?;
+        if !self.field(field_info, "maxValueCount")?.is_single_valued() {
+            return Ok(Some(Box::new(multi)));
+        }
+
+        // Every document has at most one value: expose the column as a
+        // singleton, like the default codec does, so that consumers relying on
+        // `DocValues.unwrapSingleton()` see the same shape.
+        Ok(Some(Box::new(DocValues::singleton_numeric(
+            SortedNumericSelector::wrap(
+                Box::new(multi),
+                SortedNumericSelectorType::MIN,
+                SortFieldType::Long,
+            )?,
+        )?)))
     }
 
     /// Port of `SimpleTextDocValuesReader.getSortedSet`.
@@ -1182,20 +1232,18 @@ impl DocValuesProducer for SimpleTextDocValuesReader {
         &self,
         field_info: &FieldInfo,
     ) -> Result<Option<Box<dyn SortedSetDocValues>>> {
-        let field = self.field(field_info, "pattern")?.clone();
-        let input = RefCell::new(self.data.clone_input()?);
-        let decoder = decoder(&field.pattern)?;
-        Ok(Some(Box::new(TextSortedSetDocValues {
-            input,
-            scratch: RefCell::new(JavaScratch::new()),
-            term: BytesRefBuilder::new(),
-            decoder,
-            field,
-            max_doc: self.max_doc,
-            current_ords: Vec::new(),
-            current_index: 0,
-            doc: -1,
-        })))
+        let field = self.field(field_info, "pattern")?;
+        let multi = self.get_multi_valued_sorted_set(field)?;
+        if !field.is_single_valued() {
+            return Ok(Some(Box::new(multi)));
+        }
+
+        // Every document has at most one ordinal: expose the column as a
+        // singleton, like the default codec does, so that consumers relying on
+        // `DocValues.unwrapSingleton()` see the same shape.
+        Ok(Some(Box::new(DocValues::singleton_sorted(
+            SortedSetSelector::wrap(Box::new(multi), SortedSetSelectorType::MIN)?,
+        )?)))
     }
 
     /// Port of `SimpleTextDocValuesReader.getSkipper`.
@@ -1249,9 +1297,7 @@ impl DocValuesProducer for SimpleTextDocValuesReader {
             .data
             .data
             .lock()
-            .map_err(|_| {
-                LuceneError::illegal_state("doc values input lock was poisoned".to_string())
-            })?
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         match data {
             Some(mut data) => data.close(),
@@ -1293,13 +1339,13 @@ mod tests {
         );
         let si = segment_info(&dir, "_0", 1);
         let infos = FieldInfos::new(Vec::new()).unwrap();
-        let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+        let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
         SimpleTextDocValuesReader::new(&state, "dat").unwrap()
     }
 
     /// Regression (rmp #526): numeric values go through a `BigDecimal`
     /// decoder and `toBigIntegerExact()`, so `1.5` is `ArithmeticException:
-    /// Rounding necessary` (`SimpleTextDocValuesReader.java:303-311`); the
+    /// Rounding necessary` (`SimpleTextDocValuesReader.java:307-315`); the
     /// port read the digits before the `.`.
     #[test]
     fn fractional_numeric_value_needs_rounding() {
@@ -1329,7 +1375,7 @@ mod tests {
     /// Regression (rmp #526): the decoder is `new DecimalFormat(pattern, ...)`
     /// over the header's pattern, so a malformed pattern fails `getNumeric`
     /// with `applyPattern`'s `IllegalArgumentException`, and a `#,##0`
-    /// pattern parses grouped values (`SimpleTextDocValuesReader.java:286-311`).
+    /// pattern parses grouped values (`SimpleTextDocValuesReader.java:290-315`).
     #[test]
     fn decoder_is_built_from_the_header_pattern() {
         let open = |pattern: &str, value: &str| {
@@ -1357,7 +1403,7 @@ mod tests {
             );
             let si = segment_info(&dir, "_0", 1);
             let infos = FieldInfos::new(Vec::new()).unwrap();
-            let state = SegmentReadState::new(dir.as_ref(), &si, &infos, &*DEFAULT_IO_CONTEXT);
+            let state = SegmentReadState::new(dir.clone(), &si, &infos, &*DEFAULT_IO_CONTEXT);
             SimpleTextDocValuesReader::new(&state, "dat").unwrap()
         };
         let reader = open("0,", "12");
@@ -1381,7 +1427,7 @@ mod tests {
     }
 
     /// Regression (rmp #526): `assert field != null;` carries no message
-    /// (`SimpleTextDocValuesReader.java:283-285`); the port's error named
+    /// (`SimpleTextDocValuesReader.java:282`); the port's error named
     /// the field and the map size.
     #[cfg(debug_assertions)]
     #[test]

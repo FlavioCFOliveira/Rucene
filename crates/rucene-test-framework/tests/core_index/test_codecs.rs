@@ -299,7 +299,12 @@ fn open_producer(
     let context = LuceneTestCase::new_io_context(&*random());
     codec
         .postings_format()
-        .fields_producer(&SegmentReadState::new(&**dir, si, field_infos, &*context))
+        .fields_producer(&SegmentReadState::new(
+            dir.clone(),
+            si,
+            field_infos,
+            &*context,
+        ))
 }
 
 /// Port of `TestCodecs.testFixedPostings`.

@@ -1,5 +1,5 @@
 //! Parity of the analysis mocks of `org.apache.lucene.tests.analysis` (rmp
-//! #346) and of `BaseTokenStreamTestCase` (rmp #357) with Lucene 10.5.0:
+//! #346) and of `BaseTokenStreamTestCase` (rmp #357) with Lucene 10.6.1:
 //! replays every scenario of `AnalysisMocksOracle.java` (the oracle harness
 //! of `crates/randomizedtesting/tests/fixtures/oracle/`) and compares the rows
 //! of `tests/fixtures/analysis_mocks.tsv`.

@@ -16,7 +16,7 @@ use crate::search::two_phase_iterator::TwoPhaseIterator;
 /// `BlockMaxConjunctionScorer.approximation()` returns, fused with the
 /// anonymous `TwoPhaseIterator` that `twoPhaseIterator()` returns.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's anonymous iterator reads the outer
+/// **Divergence from Lucene 10.6.1.** Java's anonymous iterator reads the outer
 /// scorer's `minScore` field and calls back into its `advanceShallow` and
 /// `getMaxScore` — an alias Rust forbids. The clauses and the block-max state
 /// therefore live here, and [`BlockMaxConjunctionScorer`] delegates to them,
@@ -261,9 +261,7 @@ impl BlockMaxConjunctionScorer {
             .filter(|i| members[*i].has_two_phase())
             .collect();
         two_phase_order.sort_by(|a, b| {
-            members[*a]
-                .match_cost()
-                .total_cmp(&members[*b].match_cost())
+            crate::util::java_float_compare(members[*a].match_cost(), members[*b].match_cost())
         });
 
         let mut match_cost = 0.0f64;
@@ -302,6 +300,12 @@ impl BlockMaxConjunctionScorer {
 }
 
 impl DocIdSetIterator for BlockMaxConjunctionScorer {
+    /// Java's `iterator()` is the view `TwoPhaseIterator.asDocIdSetIterator`
+    /// returns when a clause has a two-phase view.
+    fn wraps_two_phase_iterator(&self) -> bool {
+        self.approximation.has_two_phase()
+    }
+
     fn doc_id(&self) -> i32 {
         self.approximation.doc_id()
     }
@@ -358,6 +362,12 @@ impl Scorable for BlockMaxConjunctionScorer {
 }
 
 impl Scorer for BlockMaxConjunctionScorer {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.BlockMaxConjunctionScorer",
+        )
+    }
+
     /// This scorer answers with itself: Java tests `instanceof BlockMaxConjunctionScorer`.
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)

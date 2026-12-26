@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.RandomizedTest`
-//! (randomizedtesting 2.8.1, `RandomizedTest.java`).
+//! (randomizedtesting 2.9.2, `RandomizedTest.java`).
 
 use std::fmt::Display;
 use std::io;
@@ -856,7 +856,7 @@ impl RandomizedTest {
 
     /// `systemPropertyAsLong(String, int)`: `Long.parseLong` of the property,
     /// returned as a `float` with an `int` default, exactly as
-    /// randomizedtesting 2.8.1 declares it.
+    /// randomizedtesting 2.9.2 declares it.
     ///
     /// # Panics
     ///

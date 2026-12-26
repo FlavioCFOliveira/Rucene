@@ -305,24 +305,24 @@ runFinished run=4 fail=0 ignore=0 assumption=0
 runStarted tests=6
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1
 desc   testSeeds
-desc     testSeeds {seed=[DEADBEEF:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[DEADBEEF:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[DEADBEEF:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[DEADBEEF:8A92106BBBEA7D8C]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[DEADBEEF:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[DEADBEEF:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[DEADBEEF:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[DEADBEEF:8A92106BBBEA7D8C]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 desc   testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 desc   testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[DEADBEEF:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[DEADBEEF:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=DEADBEEF int=-98187874 long=-7545741006505325199
-finished testSeeds {seed=[DEADBEEF:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[DEADBEEF:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[DEADBEEF:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[DEADBEEF:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=DEADBEEF int=-1074927858 long=7028500023043134886
-finished testSeeds {seed=[DEADBEEF:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[DEADBEEF:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[DEADBEEF:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[DEADBEEF:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=DEADBEEF int=33354639 long=-3833798561946593603
-finished testSeeds {seed=[DEADBEEF:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[DEADBEEF:8A92106BBBEA7D8C]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[DEADBEEF:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[DEADBEEF:8A92106BBBEA7D8C]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=DEADBEEF int=1588800268 long=6950581062704920982
-finished testSeeds {seed=[DEADBEEF:8A92106BBBEA7D8C]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[DEADBEEF:8A92106BBBEA7D8C]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 started testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testFixed runner=DEADBEEF int=-807459282 long=-5789320695819255545
 finished testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
@@ -335,26 +335,26 @@ runStarted tests=6
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1
 desc   testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 desc   testSeeds
-desc     testSeeds {seed=[1:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[1:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[1:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-desc     testSeeds {seed=[1:8A92106B6547C362]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[1:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[1:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[1:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+desc     testSeeds[seed=[1:8A92106B6547C362]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 desc   testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testPlain runner=1 int=-107622140 long=8351019260055970031
 finished testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[1:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[1:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=1 int=-98187874 long=-7545741006505325199
-finished testSeeds {seed=[1:FFFFFFFFFFFFFFFF]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[1:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[1:FFFFFFFFFFFFFFFF]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[1:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=1 int=-1074927858 long=7028500023043134886
-finished testSeeds {seed=[1:1]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[1:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[1:1]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[1:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=1 int=33354639 long=-3833798561946593603
-finished testSeeds {seed=[1:2]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
-started testSeeds {seed=[1:8A92106B6547C362]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[1:2]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+started testSeeds[seed=[1:8A92106B6547C362]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testSeeds runner=1 int=-120688802 long=-6402156171927454770
-finished testSeeds {seed=[1:8A92106B6547C362]}(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
+finished testSeeds[seed=[1:8A92106B6547C362]](com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 started testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
 testFixed runner=1 int=-807459282 long=-5789320695819255545
 finished testFixed(com.carrotsearch.randomizedtesting.RunnerOracle$Seeds1)
@@ -375,28 +375,28 @@ runFinished run=2 fail=0 ignore=0 assumption=0
 runStarted tests=6
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Repeats
 desc   testRepeat
-desc     testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 desc   testConstant
-desc     testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 desc   testOnce(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1256549101 long=-91744128484341593
-finished testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1201250308 long=6741640117147622041
-finished testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=-162682334 long=-5215377479584071661
-finished testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testConstant runner=DEADBEEF int=907587587 long=-8786983639387122901
-finished testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testConstant runner=DEADBEEF int=907587587 long=-8786983639387122901
-finished testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 started testOnce(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testOnce runner=DEADBEEF int=259447101 long=-1874411590669003007
 finished testOnce(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
@@ -405,61 +405,61 @@ runFinished run=6 fail=0 ignore=0 assumption=0
 runStarted tests=6
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Repeats
 desc   testRepeat
-desc     testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 desc   testConstant
-desc     testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 desc   testOnce
-desc     testOnce {seed=[DEADBEEF:858DF3EE3836AC3E]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testOnce {seed=[DEADBEEF:31DB4F120CF46712]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testOnce[seed=[DEADBEEF:858DF3EE3836AC3E]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testOnce[seed=[DEADBEEF:31DB4F120CF46712]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1256549101 long=-91744128484341593
-finished testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1201250308 long=6741640117147622041
-finished testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testConstant runner=DEADBEEF int=907587587 long=-8786983639387122901
-finished testConstant {seed=[DEADBEEF:ED3AE103CEDB4780]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testConstant[seed=[DEADBEEF:ED3AE103CEDB4780]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testConstant runner=DEADBEEF int=907587587 long=-8786983639387122901
-finished testConstant {seed=[DEADBEEF:ED3AE103CEDB4780] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testOnce {seed=[DEADBEEF:858DF3EE3836AC3E]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testConstant[seed=[DEADBEEF:ED3AE103CEDB4780] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testOnce[seed=[DEADBEEF:858DF3EE3836AC3E]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testOnce runner=DEADBEEF int=259447101 long=-1874411590669003007
-finished testOnce {seed=[DEADBEEF:858DF3EE3836AC3E]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testOnce {seed=[DEADBEEF:31DB4F120CF46712]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testOnce[seed=[DEADBEEF:858DF3EE3836AC3E]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testOnce[seed=[DEADBEEF:31DB4F120CF46712]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testOnce runner=DEADBEEF int=1807250909 long=6287429493824027365
-finished testOnce {seed=[DEADBEEF:31DB4F120CF46712]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testOnce[seed=[DEADBEEF:31DB4F120CF46712]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 runFinished run=6 fail=0 ignore=0 assumption=0
 === repeat-on-class
 runStarted tests=3
 desc com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass
 desc   testY(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 desc   testX
-desc     testX {seed=[DEADBEEF:1902AE21CF80C810]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
-desc     testX {seed=[DEADBEEF:AD5412DDFB42033C]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+desc     testX[seed=[DEADBEEF:1902AE21CF80C810]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+desc     testX[seed=[DEADBEEF:AD5412DDFB42033C]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 started testY(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 testY runner=DEADBEEF int=1600136164 long=6970231155980702924
 finished testY(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
-started testX {seed=[DEADBEEF:1902AE21CF80C810]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+started testX[seed=[DEADBEEF:1902AE21CF80C810]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 testX runner=DEADBEEF int=1590164340 long=1201977406923210021
-finished testX {seed=[DEADBEEF:1902AE21CF80C810]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
-started testX {seed=[DEADBEEF:AD5412DDFB42033C]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+finished testX[seed=[DEADBEEF:1902AE21CF80C810]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+started testX[seed=[DEADBEEF:AD5412DDFB42033C]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 testX runner=DEADBEEF int=-1941958237 long=8297945203565822297
-finished testX {seed=[DEADBEEF:AD5412DDFB42033C]}(com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
+finished testX[seed=[DEADBEEF:AD5412DDFB42033C]](com.carrotsearch.randomizedtesting.RunnerOracle$RepeatsOnClass)
 runFinished run=3 fail=0 ignore=0 assumption=0
 === repeat-append-seed
 runStarted tests=2
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Simple
-desc   testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
-desc   testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
-started testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+desc   testTwo[seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+desc   testOne[seed=[DEADBEEF:D40228C307D46C7F]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+started testTwo[seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
 testTwo runner=DEADBEEF int=509262577 long=6446326323076977551
-finished testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
-started testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+finished testTwo[seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+started testOne[seed=[DEADBEEF:D40228C307D46C7F]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
 testOne runner=DEADBEEF int=-1978229913 long=3852197707195956195
-finished testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+finished testOne[seed=[DEADBEEF:D40228C307D46C7F]](com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
 runFinished run=2 fail=0 ignore=0 assumption=0
 === failures
 runStarted tests=8
@@ -550,19 +550,19 @@ started testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testFast
 finished testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testOther
 finished testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testPlain
 finished testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is disabled (@Nightly(""))
+assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is not enabled (annotation: @Nightly(""), sys property: tests.nightly)
 finished testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 runFinished run=6 fail=0 ignore=0 assumption=3
 === groups-nightly
@@ -578,13 +578,13 @@ started testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testFast
 finished testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testOther
 finished testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testPlain
@@ -603,7 +603,7 @@ desc   testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 desc   testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 desc   testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'fast' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Fast())
+assumption testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'fast' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Fast(), sys property: oracle.fast)
 finished testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testSlow
@@ -612,13 +612,13 @@ started testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testOther
 finished testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'fast' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Fast())
+assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'fast' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Fast(), sys property: oracle.fast)
 finished testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testPlain
 finished testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is disabled (@Nightly(""))
+assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is not enabled (annotation: @Nightly(""), sys property: tests.nightly)
 finished testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 runFinished run=6 fail=0 ignore=0 assumption=3
 === groups-malformed
@@ -634,19 +634,19 @@ started testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testFast
 finished testFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testOther
 finished testOther(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testPlain
 finished testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is disabled (@Nightly(""))
+assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is not enabled (annotation: @Nightly(""), sys property: tests.nightly)
 finished testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 runFinished run=6 fail=0 ignore=0 assumption=3
 === filter-slow-and-not-nightly
@@ -731,7 +731,7 @@ runStarted tests=1
 desc com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite
 desc   testOne(com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite)
 started testOne(com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite)
-assumption testOne(com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite) | org.junit.AssumptionViolatedException: 'nightly' test group is disabled (@Nightly(""))
+assumption testOne(com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite) | org.junit.AssumptionViolatedException: 'nightly' test group is not enabled (annotation: @Nightly(""), sys property: tests.nightly)
 finished testOne(com.carrotsearch.randomizedtesting.RunnerOracle$NightlySuite)
 runFinished run=1 fail=0 ignore=0 assumption=1
 === method-filter
@@ -742,16 +742,16 @@ desc   testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 desc   testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 desc   testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlow(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is disabled (@com.carrotsearch.randomizedtesting.RunnerOracle.Slow())
+assumption testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'slow' test group is not enabled (annotation: @com.carrotsearch.randomizedtesting.RunnerOracle.Slow(), sys property: tests.slow)
 finished testSlowFast(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 testPlain
 finished testPlain(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 started testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
-assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is disabled (@Nightly(""))
+assumption testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups) | org.junit.AssumptionViolatedException: 'nightly' test group is not enabled (annotation: @Nightly(""), sys property: tests.nightly)
 finished testNightly(com.carrotsearch.randomizedtesting.RunnerOracle$Groups)
 runFinished run=4 fail=0 ignore=0 assumption=3
 === method-filter-none
@@ -762,19 +762,19 @@ runFinished run=0 fail=0 ignore=0 assumption=0
 runStarted tests=4
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Repeats
 desc   testRepeat
-desc     testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-desc     testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+desc     testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 desc   testConstant
-started testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1256549101 long=-91744128484341593
-finished testRepeat {seed=[DEADBEEF:26889DADE9D5073F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:26889DADE9D5073F]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=1201250308 long=6741640117147622041
-finished testRepeat {seed=[DEADBEEF:92DE2151DD17CC13]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
-started testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:92DE2151DD17CC13]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+started testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 testRepeat runner=DEADBEEF int=-162682334 long=-5215377479584071661
-finished testRepeat {seed=[DEADBEEF:1C37B78D8CD384D8]}(com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
+finished testRepeat[seed=[DEADBEEF:1C37B78D8CD384D8]](com.carrotsearch.randomizedtesting.RunnerOracle$Repeats)
 runFinished run=3 fail=0 ignore=0 assumption=0
 === class-filter-none
 runStarted tests=2
@@ -795,6 +795,105 @@ testOne runner=DEADBEEF int=-1978229913 long=3852197707195956195
 finished testOne(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
 runFinished run=2 fail=0 ignore=0 assumption=0
 === params
+runStarted tests=12
+desc com.carrotsearch.randomizedtesting.RunnerOracle$Params
+desc   testTwo
+desc     testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc   testOne
+desc     testOne[value=b p1=2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testOne[value=a p1=1](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testOne[value=c p1=3](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testOne[value=a p1=1 #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testOne[value=b p1=2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testOne b 2 runner=DEADBEEF int=-1978229913 long=3852197707195956195
+finished testOne[value=b p1=2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testOne[value=a p1=1](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testOne a 1 runner=DEADBEEF int=-1978229913 long=3852197707195956195
+finished testOne[value=a p1=1](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testOne[value=c p1=3](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testOne c 3 runner=DEADBEEF int=-1978229913 long=3852197707195956195
+finished testOne[value=c p1=3](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testOne[value=a p1=1 #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testOne a 1 runner=DEADBEEF int=-1978229913 long=3852197707195956195
+finished testOne[value=a p1=1 #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+runFinished run=12 fail=0 ignore=0 assumption=0
+=== params-formatted
+runStarted tests=6
+desc com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted
+desc   testA
+desc     testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc   testM
+desc     testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc   testZ
+desc     testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+constructor x
+testA x
+finished testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+constructor y
+testA y
+finished testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testM x
+finished testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testM y
+finished testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testZ x
+finished testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testZ y
+finished testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+runFinished run=6 fail=0 ignore=0 assumption=0
+=== params-curly
 runStarted tests=12
 desc com.carrotsearch.randomizedtesting.RunnerOracle$Params
 desc   testTwo
@@ -860,7 +959,7 @@ constructor a 1
 testOne a 1 runner=DEADBEEF int=-1978229913 long=3852197707195956195
 finished testOne {value=a p1=1 #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
 runFinished run=12 fail=0 ignore=0 assumption=0
-=== params-formatted
+=== params-formatted-curly
 runStarted tests=6
 desc com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted
 desc   testA
@@ -893,6 +992,149 @@ started testZ {20:y}(com.carrotsearch.randomizedtesting.RunnerOracle$ParamsForma
 testZ y
 finished testZ {20:y}(com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
 runFinished run=6 fail=0 ignore=0 assumption=0
+=== params-square
+runStarted tests=6
+desc com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted
+desc   testA
+desc     testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc   testM
+desc     testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc   testZ
+desc     testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+desc     testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+constructor x
+testA x
+finished testA[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+constructor y
+testA y
+finished testA[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testM x
+finished testM[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testM y
+finished testM[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testZ x
+finished testZ[10:x](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+started testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+testZ y
+finished testZ[20:y](com.carrotsearch.randomizedtesting.RunnerOracle$ParamsFormatted)
+runFinished run=6 fail=0 ignore=0 assumption=0
+=== params-method
+runStarted tests=9
+desc com.carrotsearch.randomizedtesting.RunnerOracle$Params
+desc   testTwo
+desc     testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc   testOne
+started testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo[value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo[value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo[value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo[value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo[value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2](com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+runFinished run=8 fail=0 ignore=0 assumption=0
+=== params-method-curly
+runStarted tests=9
+desc com.carrotsearch.randomizedtesting.RunnerOracle$Params
+desc   testTwo
+desc     testTwo {value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc     testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+desc   testOne
+started testTwo {value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo {value=b p1=2 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor b 2
+testTwo b 2
+finished testTwo {value=b p1=2 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo {value=c p1=3 seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor c 3
+testTwo c 3
+finished testTwo {value=c p1=3 seed=[DEADBEEF:12AF69A63FBFADBB]}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo {value=a p1=1 seed=[DEADBEEF:A6F9D55A0B7D6697] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+started testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+constructor a 1
+testTwo a 1
+finished testTwo {value=a p1=1 seed=[DEADBEEF:12AF69A63FBFADBB] #2}(com.carrotsearch.randomizedtesting.RunnerOracle$Params)
+runFinished run=8 fail=0 ignore=0 assumption=0
+=== params-method-none
+runStarted tests=2
+desc com.carrotsearch.randomizedtesting.RunnerOracle$Params
+desc   testTwo
+desc   testOne
+runFinished run=0 fail=0 ignore=0 assumption=0
+=== repeat-append-seed-curly
+runStarted tests=2
+desc com.carrotsearch.randomizedtesting.RunnerOracle$Simple
+desc   testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+desc   testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+started testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+testTwo runner=DEADBEEF int=509262577 long=6446326323076977551
+finished testTwo {seed=[DEADBEEF:A6F9D55A0B7D6697]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+started testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+testOne runner=DEADBEEF int=-1978229913 long=3852197707195956195
+finished testOne {seed=[DEADBEEF:D40228C307D46C7F]}(com.carrotsearch.randomizedtesting.RunnerOracle$Simple)
+runFinished run=2 fail=0 ignore=0 assumption=0
 === junit3-listeners
 runStarted tests=2
 desc com.carrotsearch.randomizedtesting.RunnerOracle$JUnit3Style
@@ -1035,7 +1277,7 @@ log SEVERE 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomiz
 log INFO Starting to interrupt leaked threads:
 thread leaked-test interrupted
 log INFO All leaked threads terminated.
-failure testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest): \n   1) Thread[id=68, name=leaked-test, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakTest]\n        at java.base/java.lang.Thread.beforeSleep(Thread.java:473)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:504)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:E909199F87606AA4]]
+failure testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest): \n   1) Thread[id=85, name=leaked-test, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakTest]\n        at java.base/java.lang.Thread.beforeSleep(Thread.java:473)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:504)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:E909199F87606AA4]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest -Dtests.method=testLeak -Dtests.prefix=tests -Dtests.killwait=200 -Dfile.encoding=UTF-8
 finished testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest)
 started testAfterLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakTest)
@@ -1053,7 +1295,7 @@ log SEVERE 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtestin
 log INFO Starting to interrupt leaked threads:
 thread leaked-suite interrupted
 log INFO All leaked threads terminated.
-failure com.carrotsearch.randomizedtesting.RunnerOracle$LeakSuite | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtesting.RunnerOracle$LeakSuite: \n   1) Thread[id=70, name=leaked-suite, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakSuite]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
+failure com.carrotsearch.randomizedtesting.RunnerOracle$LeakSuite | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtesting.RunnerOracle$LeakSuite: \n   1) Thread[id=87, name=leaked-suite, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakSuite]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$LeakSuite -Dtests.prefix=tests -Dtests.killwait=200 -Dfile.encoding=UTF-8
 runFinished run=1 fail=1 ignore=0 assumption=0
 === leak-none
@@ -1079,7 +1321,7 @@ desc com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly
 desc   testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly)
 started testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly)
 log SEVERE 1 thread leaked from TEST scope at testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly): 
-failure testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly): \n   1) Thread[id=86, name=warned, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakWarnOnly]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:D40228C307D46C7F]]
+failure testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly): \n   1) Thread[id=93, name=warned, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakWarnOnly]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle.lambda$sleeper$0(RunnerOracle.java:353)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:D40228C307D46C7F]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly -Dtests.method=testOne -Dtests.prefix=tests -Dfile.encoding=UTF-8
 finished testOne(com.carrotsearch.randomizedtesting.RunnerOracle$LeakWarnOnly)
 runFinished run=1 fail=1 ignore=0 assumption=0
@@ -1100,7 +1342,7 @@ log SEVERE 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomiz
 log INFO Starting to interrupt leaked threads:
 thread leaked-randomized-sleep ended by java.lang.InterruptedException: sleep interrupted
 log INFO All leaked threads terminated.
-failure testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep): \n   1) Thread[id=90, name=leaked-randomized-sleep, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakRandomizedSleep]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RandomizedTest.sleep(RandomizedTest.java:701)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep.lambda$testLeak$0(RunnerOracle.java:371)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:E909199F87606AA4]]
+failure testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep): \n   1) Thread[id=97, name=leaked-randomized-sleep, state=TIMED_WAITING, group=TGRP-RunnerOracle$LeakRandomizedSleep]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RandomizedTest.sleep(RandomizedTest.java:701)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep.lambda$testLeak$0(RunnerOracle.java:371)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:E909199F87606AA4]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep -Dtests.method=testLeak -Dtests.prefix=tests -Dtests.killwait=200 -Dfile.encoding=UTF-8
 finished testLeak(com.carrotsearch.randomizedtesting.RunnerOracle$LeakRandomizedSleep)
 runFinished run=1 fail=1 ignore=0 assumption=0
@@ -1189,9 +1431,9 @@ desc com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught
 desc   testUncaught(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught)
 desc   testClean(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught)
 started testUncaught(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught)
-log WARNING Uncaught exception in thread: Thread[#102,uncaught-thread,5,TGRP-RunnerOracle$Uncaught]
+log WARNING Uncaught exception in thread: Thread[#109,uncaught-thread,5,TGRP-RunnerOracle$Uncaught]
 testUncaught joined
-failure testUncaught(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught) | com.carrotsearch.randomizedtesting.UncaughtExceptionError: Captured an uncaught exception in thread: Thread[id=102, name=uncaught-thread, state=RUNNABLE, group=TGRP-RunnerOracle$Uncaught] [seed [DEADBEEF:785C3E12F25B8820], [DEADBEEF]] <- java.lang.RuntimeException: boom in thread
+failure testUncaught(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught) | com.carrotsearch.randomizedtesting.UncaughtExceptionError: Captured an uncaught exception in thread: Thread[id=109, name=uncaught-thread, state=RUNNABLE, group=TGRP-RunnerOracle$Uncaught] [seed [DEADBEEF:785C3E12F25B8820], [DEADBEEF]] <- java.lang.RuntimeException: boom in thread
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught -Dtests.method=testUncaught -Dtests.prefix=tests -Dfile.encoding=UTF-8
 finished testUncaught(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught)
 started testClean(com.carrotsearch.randomizedtesting.RunnerOracle$Uncaught)
@@ -1202,10 +1444,10 @@ runFinished run=2 fail=1 ignore=0 assumption=0
 runStarted tests=1
 desc com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite
 desc   testOne(com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite)
-log WARNING Uncaught exception in thread: Thread[#104,uncaught-suite,5,TGRP-RunnerOracle$UncaughtSuite]
+log WARNING Uncaught exception in thread: Thread[#111,uncaught-suite,5,TGRP-RunnerOracle$UncaughtSuite]
 started testOne(com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite)
 testOne
-failure testOne(com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite) | com.carrotsearch.randomizedtesting.UncaughtExceptionError: Captured an uncaught exception in thread: Thread[id=104, name=uncaught-suite, state=RUNNABLE, group=TGRP-RunnerOracle$UncaughtSuite] [seed [DEADBEEF:D40228C307D46C7F], [DEADBEEF]] <- java.lang.IllegalStateException: boom in suite thread
+failure testOne(com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite) | com.carrotsearch.randomizedtesting.UncaughtExceptionError: Captured an uncaught exception in thread: Thread[id=111, name=uncaught-suite, state=RUNNABLE, group=TGRP-RunnerOracle$UncaughtSuite] [seed [DEADBEEF:D40228C307D46C7F], [DEADBEEF]] <- java.lang.IllegalStateException: boom in suite thread
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite -Dtests.method=testOne -Dtests.prefix=tests -Dfile.encoding=UTF-8
 finished testOne(com.carrotsearch.randomizedtesting.RunnerOracle$UncaughtSuite)
 runFinished run=1 fail=1 ignore=0 assumption=0
@@ -1340,7 +1582,7 @@ desc   testOne(com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unme
 started testOne(com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable)
 testOne
 finished testOne(com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable)
-failure com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable | junit.framework.AssertionFailedError: Clean up static fields (in @AfterClass?) and null them, your test still has references to classes of which the sizes cannot be measured due to security restrictions or Java 9 module encapsulation:\n  - static java.lang.String com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable.text [seed [DEADBEEF]] <- java.lang.IllegalStateException: Unable to access 'private final byte[] java.lang.String.value' to estimate memory usage <- java.lang.reflect.InaccessibleObjectException: Unable to make field private final byte[] java.lang.String.value accessible: module java.base does not "opens java.lang" to unnamed module @579bb367
+failure com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable | junit.framework.AssertionFailedError: Clean up static fields (in @AfterClass?) and null them, your test still has references to classes of which the sizes cannot be measured due to security restrictions or Java 9 module encapsulation:\n  - static java.lang.String com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable.text [seed [DEADBEEF]] <- java.lang.IllegalStateException: Unable to access 'private final byte[] java.lang.String.value' to estimate memory usage <- java.lang.reflect.InaccessibleObjectException: Unable to make field private final byte[] java.lang.String.value accessible: module java.base does not "opens java.lang" to unnamed module @1de0aca6
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$StaticFields$Unmeasurable -Dtests.prefix=tests -Dfile.encoding=UTF-8
 runFinished run=1 fail=1 ignore=0 assumption=0
 === rule-adapter
@@ -1387,9 +1629,9 @@ testA
 log SEVERE 1 thread leaked from TEST scope at testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies): 
 log INFO Starting to interrupt leaked threads:
 log SEVERE There are still zombie threads that couldn't be terminated:
-failure testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies): \n   1) Thread[id=116, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:3C9258CBA67AC2BB]]
+failure testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies) | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from TEST scope at testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies): \n   1) Thread[id=126, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.beforeSleep(Thread.java:473)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:504)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:3C9258CBA67AC2BB]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$Zombies -Dtests.method=testA -Dtests.prefix=tests -Dtests.killattempts=2 -Dtests.killwait=100 -Dfile.encoding=UTF-8
-failure testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies) | com.carrotsearch.randomizedtesting.ThreadLeakError: There are still zombie threads that couldn't be terminated:\n   1) Thread[id=116, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:3C9258CBA67AC2BB]]
+failure testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies) | com.carrotsearch.randomizedtesting.ThreadLeakError: There are still zombie threads that couldn't be terminated:\n   1) Thread[id=126, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF:3C9258CBA67AC2BB]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$Zombies -Dtests.method=testA -Dtests.prefix=tests -Dtests.killattempts=2 -Dtests.killwait=100 -Dfile.encoding=UTF-8
 finished testA(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies)
 started testB(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies)
@@ -1398,9 +1640,9 @@ finished testB(com.carrotsearch.randomizedtesting.RunnerOracle$Zombies)
 log SEVERE 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies: 
 log INFO Starting to interrupt leaked threads:
 log SEVERE There are still zombie threads that couldn't be terminated:
-failure com.carrotsearch.randomizedtesting.RunnerOracle$Zombies | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies: \n   1) Thread[id=116, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
+failure com.carrotsearch.randomizedtesting.RunnerOracle$Zombies | com.carrotsearch.randomizedtesting.ThreadLeakError: 1 thread leaked from SUITE scope at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies: \n   1) Thread[id=126, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$Zombies -Dtests.prefix=tests -Dtests.killattempts=2 -Dtests.killwait=100 -Dfile.encoding=UTF-8
-failure com.carrotsearch.randomizedtesting.RunnerOracle$Zombies | com.carrotsearch.randomizedtesting.ThreadLeakError: There are still zombie threads that couldn't be terminated:\n   1) Thread[id=116, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
+failure com.carrotsearch.randomizedtesting.RunnerOracle$Zombies | com.carrotsearch.randomizedtesting.ThreadLeakError: There are still zombie threads that couldn't be terminated:\n   1) Thread[id=126, name=zombie, state=TIMED_WAITING, group=TGRP-RunnerOracle$Zombies]\n        at java.base/java.lang.Thread.sleepNanos0(Native Method)\n        at java.base/java.lang.Thread.sleepNanos(Thread.java:509)\n        at java.base/java.lang.Thread.sleep(Thread.java:540)\n        at com.carrotsearch.randomizedtesting.RunnerOracle$Zombies.lambda$testA$0(RunnerOracle.java:475)\n        at java.base/java.lang.Thread.run(Thread.java:1474) [seed [DEADBEEF]]
 reproduce -Dtests.seed=DEADBEEF -Dtests.class=com.carrotsearch.randomizedtesting.RunnerOracle$Zombies -Dtests.prefix=tests -Dtests.killattempts=2 -Dtests.killwait=100 -Dfile.encoding=UTF-8
 runFinished run=3 fail=4 ignore=0 assumption=1
 === after-zombies

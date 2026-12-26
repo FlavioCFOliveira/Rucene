@@ -17,12 +17,12 @@
 //! Abstract parent class for factories of conditional token filters, ported
 //! from `org.apache.lucene.analysis.miscellaneous.ConditionalTokenFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{AbstractAnalysisFactory, TokenFilterFactory};
 use rucene::analysis::TokenStream;
 use rucene::error::{LuceneError, Result};
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::ResourceLoader;
 
 /// The `Function<TokenStream, TokenStream>` that builds the wrapped
@@ -55,7 +55,7 @@ impl ConditionalTokenFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         Ok(Self {
             base: AbstractAnalysisFactory::new(args)?,
             inner_filters: None,
@@ -121,7 +121,7 @@ impl ConditionalTokenFilterFactory {
     /// `ConditionalTokenFilterFactory.doInform(ResourceLoader)`, whose default
     /// does nothing (a closure returning `Ok(())`).
     ///
-    /// **Divergence from Lucene 10.5.0.** An inner factory is held through an
+    /// **Divergence from Lucene 10.6.1.** An inner factory is held through an
     /// `Arc`; informing it needs the only reference to it (Java mutates the
     /// shared object). The factories this crate builds for
     /// `setInnerFilters` are never shared; an inner factory shared elsewhere

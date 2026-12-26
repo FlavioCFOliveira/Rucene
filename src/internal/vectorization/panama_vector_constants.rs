@@ -21,7 +21,7 @@ use crate::util::Constants;
 /// fixed-width lane arrays of exactly that many lanes, so each lane computes
 /// what the corresponding Java lane computes.
 ///
-/// # Divergence from Lucene 10.5.0, declared
+/// # Divergence from Lucene 10.6.1, declared
 ///
 /// The `tests.vectorsize` and `tests.forceintegervectors` system properties
 /// (`VectorizationProvider.TESTS_VECTOR_SIZE` and

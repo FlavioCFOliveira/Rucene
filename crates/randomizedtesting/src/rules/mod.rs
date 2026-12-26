@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.rules` (randomizedtesting
-//! 2.8.1, `rules/*.java`): statement and rule adapters, the hook shadowing
+//! 2.9.2, `rules/*.java`): statement and rule adapters, the hook shadowing
 //! and override checks, the assertion requirement, the static-field and
 //! system-property invariants, and the memory estimator they use.
 

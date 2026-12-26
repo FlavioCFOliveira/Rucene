@@ -732,21 +732,17 @@ impl Intervals {
         ordered: bool,
     ) -> Result<Arc<dyn IntervalsSource>> {
         let ts = analyzer.token_stream_from_str(field, text)?;
-        let result = Self::analyzed_text_stream(
-            Box::new(SharedTokenStream::new(Arc::clone(&ts))),
-            max_gaps,
-            ordered,
-        );
-        let closed = ts.borrow_mut().close();
-        match (result, closed) {
-            (Ok(source), Ok(())) => Ok(source),
-            (Ok(_), Err(e)) => Err(e),
-            (Err(mut e), Err(suppressed)) => {
-                e.add_suppressed(suppressed);
-                Err(e)
-            }
-            (Err(e), Ok(())) => Err(e),
-        }
+        rucene::util::IOUtils::try_with_resource(
+            &mut (),
+            |()| {
+                Self::analyzed_text_stream(
+                    Box::new(SharedTokenStream::new(Arc::clone(&ts))),
+                    max_gaps,
+                    ordered,
+                )
+            },
+            |()| ts.borrow_mut().close(),
+        )
     }
 
     /// Returns intervals that correspond to the tokens of a token stream; the

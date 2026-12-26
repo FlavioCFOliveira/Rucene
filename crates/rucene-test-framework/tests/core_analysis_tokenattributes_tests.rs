@@ -1,7 +1,7 @@
 //! Port of the `lucene/core/src/test/org/apache/lucene/analysis/tokenattributes/`
 //! test classes `TestSimpleAttributeImpl`, `TestBytesRefAttImpl`,
 //! `TestCharTermAttributeImpl` and `TestPackedTokenAttributeImpl` of Lucene
-//! 10.5.0, each run as a suite by the ported runner. The last three are in
+//! 10.6.1, each run as a suite by the ported runner. The last three are in
 //! `core_analysis_tokenattributes/`.
 
 mod core_analysis_tokenattributes;
@@ -25,7 +25,7 @@ use rucene_test_framework::util::TestUtil;
 /// `attribute` is the interface's simple name in
 /// `org.apache.lucene.analysis.tokenattributes.`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's map holds the value objects;
+/// **Divergence from Lucene 10.6.1.** Java's map holds the value objects;
 /// `TestUtil.assertAttributeReflection` compares each value's `Debug`
 /// rendering, so the expected map is valued the same way.
 fn single(attribute: &str, key: &str, value: impl std::fmt::Debug) -> HashMap<String, String> {

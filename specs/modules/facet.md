@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-Provide faceted indexing and search, as Lucene 10.5.0 `lucene/facet` does: facet counts and value aggregations over a search's hits, and drill-down and drill-sideways navigation.
+Provide faceted indexing and search, as Lucene 10.6.1 `lucene/facet` does: facet counts and value aggregations over a search's hits, and drill-down and drill-sideways navigation.
 
 ## 2. Key classes / concepts ported
 
@@ -18,10 +18,10 @@ Provide faceted indexing and search, as Lucene 10.5.0 `lucene/facet` does: facet
 ## 3. Design notes
 
 - One crate module per Java source file; the types of `org.apache.lucene.facet` sit at the crate root, each subpackage is a module (`taxonomy::writercache`).
-- The taxonomy index is written and read in Lucene 10.5.0's format (a Lucene index with the ordinal payload/doc values layout of `DirectoryTaxonomyWriter`), so a taxonomy written by either side is readable by the other.
+- The taxonomy index is written and read in Lucene 10.6.1's format (a Lucene index with the ordinal payload/doc values layout of `DirectoryTaxonomyWriter`), so a taxonomy written by either side is readable by the other.
 - Package-private members that Lucene's tests use are public, documented as such.
 
 ## 4. Acceptance criteria
 
-- The 38 Lucene 10.5.0 test classes under `lucene/facet/src/test` are ported in `crates/rucene-facet/tests/` and pass (rmp #630).
+- The 38 Lucene 10.6.1 test classes under `lucene/facet/src/test` are ported in `crates/rucene-facet/tests/` and pass (rmp #630).
 - The facet Java oracle (`Module::Facet`, `FacetOracle.java`) gives equal taxonomy and sorted-set counts, range facets, drill-down/drill-sideways results and taxonomy index bytes on seeded corpora.

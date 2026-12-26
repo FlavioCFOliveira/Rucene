@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestFailurePropagationCompatibility`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): failures propagate as
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): failures propagate as
 //! under JUnit's runner.
 //!
 //! **Divergence.** The test runs the same randomly failing suite under

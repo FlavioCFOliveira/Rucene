@@ -19,7 +19,7 @@
 //! instances are `static final` singletons compared by identity
 //! (`Attribute.equals` and `hashCode` are `final` and inherited from
 //! `Object`). The port declares each subclass as a Rust type implementing
-//! [`FormatField`] (with [`java_format_field_class!`]) and each constant as
+//! [`FormatField`] (with [`crate::java_format_field_class!`]) and each constant as
 //! a `static`, referenced as [`FieldRef`] (`&'static dyn FormatField`);
 //! identity is the address ([`same_attribute`]). `getClass()`,
 //! `instanceof` and `Class.isAssignableFrom` are answered from the Java

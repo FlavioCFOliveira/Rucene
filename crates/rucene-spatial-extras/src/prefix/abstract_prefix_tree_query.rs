@@ -136,8 +136,8 @@ impl TreeDocIdSet {
     /// The errors of the set.
     pub fn iterator(&self) -> Result<Option<Box<dyn DocIdSetIterator>>> {
         match self {
-            TreeDocIdSet::Core(set) => Ok(Some(set.iterator()?)),
-            TreeDocIdSet::Small(set) => set.java_iterator(),
+            TreeDocIdSet::Core(set) => set.iterator(),
+            TreeDocIdSet::Small(set) => set.iterator(),
         }
     }
 }

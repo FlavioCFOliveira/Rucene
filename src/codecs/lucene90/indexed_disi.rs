@@ -396,9 +396,9 @@ pub struct IndexedDISI {
     /// block slice a norms merge instance wraps
     /// ([`set_block_segment`](Self::set_block_segment)).
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java's SPARSE scan reads each doc id with `slice.readShort()`
-    /// (`IndexedDISI.java:597-623`, `:648-660`), which the JIT inlines into a
+    /// (`IndexedDISI.java:597-623`, `:626-646`), which the JIT inlines into a
     /// plain load. A Rust `Box<dyn IndexInput>` pays a dynamic call per short
     /// (plus, on a merge instance, the shared-input borrow and seek of
     /// `getDisiInput`'s wrapper), which made the scan ~4x Lucene's cost (rmp
@@ -414,7 +414,7 @@ pub struct IndexedDISI {
     /// not yet written back to `slice`, or `None` when `slice`'s own file
     /// pointer is current.
     ///
-    /// **Internal deviation from Lucene 10.5.0, no observable difference.**
+    /// **Internal deviation from Lucene 10.6.1, no observable difference.**
     /// Java's scan moves `slice`'s position with every `readShort()`. Taking
     /// the file pointer and seeking `slice` on every `advanceExact` costs two
     /// dynamic calls per scored document here (rmp #676), so the position is
@@ -1007,7 +1007,7 @@ impl IndexedDISI {
         let first_word = self.word_index.wrapping_add(1);
         if first_word <= target_word_index {
             // PERF (rmp #681): the words `slice.readLong()` returns
-            // (`IndexedDISI.java:668-672`), read from the mapped block bytes
+            // (`IndexedDISI.java:664,681,707`), read from the mapped block bytes
             // at the same positions when they are all there; the position
             // reached is written back lazily, as the SPARSE scan does (see
             // `block_bytes` and `scan_fp`). Otherwise through `slice`.

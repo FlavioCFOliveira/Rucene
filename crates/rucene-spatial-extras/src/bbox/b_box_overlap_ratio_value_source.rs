@@ -18,6 +18,7 @@
 //! The types declared in `BBoxOverlapRatioValueSource.java`, of the Java
 //! package `org.apache.lucene.spatial.bbox`.
 
+use rucene::util::java_math;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -126,7 +127,7 @@ impl BBoxOverlapRatioValueSource {
     }
 
     fn calc_area_with(min_side_length: f64, width: f64, height: f64) -> f64 {
-        min_side_length.max(width) * min_side_length.max(height)
+        java_math::max_f64(min_side_length, width) * java_math::max_f64(min_side_length, height)
     }
 }
 
@@ -155,8 +156,8 @@ impl BBoxSimilarityValueSource for BBoxOverlapRatioValueSource {
             0.0 // no intersection
         };
         // calculate "height": the intersection height between two boxes.
-        let top = self.query_extent.get_max_y().min(target.get_max_y());
-        let bottom = self.query_extent.get_min_y().max(target.get_min_y());
+        let top = java_math::min_f64(self.query_extent.get_max_y(), target.get_max_y());
+        let bottom = java_math::max_f64(self.query_extent.get_min_y(), target.get_min_y());
         let height = top - bottom;
         if height < 0.0 {
             return no_intersection(exp);
@@ -169,8 +170,8 @@ impl BBoxSimilarityValueSource for BBoxOverlapRatioValueSource {
             let mut b: &dyn Rectangle = target;
             if a.get_crosses_date_line() == b.get_crosses_date_line() {
                 // both either cross or don't
-                let left = a.get_min_x().max(b.get_min_x());
-                let right = a.get_max_x().min(b.get_max_x());
+                let left = java_math::max_f64(a.get_min_x(), b.get_min_x());
+                let right = java_math::min_f64(a.get_max_x(), b.get_max_x());
                 if !a.get_crosses_date_line() {
                     // both don't
                     if left <= right {
@@ -194,14 +195,14 @@ impl BBoxSimilarityValueSource for BBoxOverlapRatioValueSource {
                     b = &*self.query_extent;
                 }
                 // a crosses, b doesn't
-                let qry_west_left = a.get_min_x().max(b.get_min_x());
+                let qry_west_left = java_math::max_f64(a.get_min_x(), b.get_min_x());
                 let qry_west_right = b.get_max_x();
                 if qry_west_left < qry_west_right {
                     width += qry_west_right - qry_west_left;
                 }
 
                 let qry_east_left = b.get_min_x();
-                let qry_east_right = a.get_max_x().min(b.get_max_x());
+                let qry_east_right = java_math::min_f64(a.get_max_x(), b.get_max_x());
                 if qry_east_left < qry_east_right {
                     width += qry_east_right - qry_east_left;
                 }
@@ -317,6 +318,10 @@ impl SegmentCacheable for BBoxOverlapRatioValueSource {
 }
 
 impl DoubleValuesSource for BBoxOverlapRatioValueSource {
+    fn java_class_name(&self) -> &'static str {
+        "org.apache.lucene.spatial.bbox.BBoxOverlapRatioValueSource"
+    }
+
     fn get_values<'a>(
         self: Arc<Self>,
         ctx: &LeafReaderContext,

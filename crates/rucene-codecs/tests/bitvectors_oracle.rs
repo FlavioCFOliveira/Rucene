@@ -1,6 +1,6 @@
 //! Oracle parity of `org.apache.lucene.codecs.bitvectors` (rmp #337:
 //! `HnswBitVectorsFormat`, `FlatBitVectorsScorer`) against Apache Lucene
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! The Java oracle (`PostingsFormatOracle bitvectors knn
 //! HnswBitVectorsFormat vem vex vemf vec`, in the workspace harness
@@ -151,7 +151,7 @@ fn bitvectors_refuses_float_fields() {
     .unwrap();
     let mut doc = Document::new();
     doc.add(
-        KnnFloatVectorField::new("vb", &[1.0, 2.0], VectorSimilarityFunction::EUCLIDEAN).unwrap(),
+        KnnFloatVectorField::new("vb", [1.0, 2.0], VectorSimilarityFunction::EUCLIDEAN).unwrap(),
     );
     let err = w.add_document(&doc).expect_err("a float field is refused");
     assert_eq!(

@@ -1,6 +1,6 @@
 //! This crate ports, from s2-geometry-library-java 1.0.0
 //! (`io.sgr:s2-geometry-library-java:1.0.0`, tag `v1.0.0`, Apache-2.0, Copyright
-//! Google Inc.), the types Apache Lucene 10.5.0 `lucene/spatial-extras` imports
+//! Google Inc.), the types Apache Lucene 10.6.1 `lucene/spatial-extras` imports
 //! (`S2Cell`, `S2CellId`, `S2LatLng`, `S2Point`, `S2Projections`) and their
 //! transitive closure over the library's main code. The rest of the library is
 //! out of scope (user decision, sprint 17). Each file keeps its upstream

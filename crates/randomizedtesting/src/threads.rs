@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Threads`
-//! (randomizedtesting 2.8.1, `Threads.java`).
+//! (randomizedtesting 2.9.2, `Threads.java`).
 //!
 //! **Divergence.** `append(StringBuilder, ThreadInfo)` (`Threads.java:50`) formats a
 //! `java.lang.management.ThreadInfo` of the JVM's thread MXBean; Rust has

@@ -203,7 +203,7 @@ fn test_flush_exceptions() -> Result<()> {
     let writer = IndexWriter::new(directory.as_directory(), iwc)?;
     let mut doc = Document::new();
     let id_field = LuceneTestCase::new_string_field("id", "", Store::YES);
-    let knn_field = KnnFloatVectorField::with_euclidean("knn", &[0.0, 0.0])?;
+    let knn_field = KnnFloatVectorField::with_euclidean("knn", [0.0, 0.0])?;
     doc.add(id_field);
     // Add knn float vectors to test parallel merge
     doc.add(knn_field);
@@ -220,7 +220,7 @@ fn test_flush_exceptions() -> Result<()> {
             let (a, b) = (random().next_float(), random().next_float());
             doc.get_field_mut_as::<KnnFloatVectorField>("knn")
                 .expect("knnField")
-                .set_vector_value(&[a, b])?;
+                .set_vector_value([a, b])?;
             writer.add_document(&doc)?;
         }
 
@@ -351,7 +351,7 @@ fn test_no_wait_close() -> Result<()> {
     let directory = LuceneTestCase::new_directory();
     let mut doc = Document::new();
     let id_field = LuceneTestCase::new_string_field("id", "", Store::YES);
-    let knn_field = KnnFloatVectorField::with_euclidean("knn", &[0.0, 0.0])?;
+    let knn_field = KnnFloatVectorField::with_euclidean("knn", [0.0, 0.0])?;
     doc.add(id_field);
     // Add knn float vectors to test parallel merge
     doc.add(knn_field);
@@ -377,7 +377,7 @@ fn test_no_wait_close() -> Result<()> {
             let (a, b) = (random().next_float(), random().next_float());
             doc.get_field_mut_as::<KnnFloatVectorField>("knn")
                 .expect("knnField")
-                .set_vector_value(&[a, b])?;
+                .set_vector_value([a, b])?;
             writer.add_document(&doc)?;
         }
 

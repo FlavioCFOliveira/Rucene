@@ -6,6 +6,7 @@
 use crate::error::Result;
 use crate::index::{FreqAndNormBuffer, ImpactsSource};
 use crate::search::similarities::SimScorer;
+use crate::util::java_math;
 
 /// Computes maximum scores from the
 /// [`Impacts`](crate::index::Impacts) stored in the index and keeps them in a
@@ -14,7 +15,7 @@ use crate::search::similarities::SimScorer;
 ///
 /// Equivalent to the `final class org.apache.lucene.search.MaxScoreCache`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's cache holds the
+/// **Divergence from Lucene 10.6.1.** Java's cache holds the
 /// [`ImpactsSource`] it reads from, which is the very
 /// [`ImpactsEnum`](crate::index::ImpactsEnum) the enclosing scorer iterates.
 /// Rust forbids that aliasing, so the source is passed to every method instead
@@ -132,7 +133,7 @@ impl MaxScoreCache {
 
         let mut max_score = 0.0f32;
         for &score in &self.score_spare[..size] {
-            max_score = max_score.max(score);
+            max_score = java_math::max_f32(max_score, score);
         }
         max_score
     }

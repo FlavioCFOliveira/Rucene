@@ -411,6 +411,12 @@ impl Scorable for RandomApproximationScorer {
 }
 
 impl Scorer for RandomApproximationScorer {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.tests.search.RandomApproximationQuery$RandomApproximationScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.iterator.two_phase.approximation.doc
     }

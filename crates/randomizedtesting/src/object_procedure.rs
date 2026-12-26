@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.ObjectProcedure`
-//! (randomizedtesting 2.8.1, `ObjectProcedure.java`).
+//! (randomizedtesting 2.9.2, `ObjectProcedure.java`).
 
 /// A procedure applied to each value: `ObjectProcedure<KType>`
 /// (package-private). Any `FnMut(K)` is one.

@@ -4,16 +4,23 @@ use std::any::Any;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
+use randomizedtesting::junit::Assert;
 use rucene::document::{Document, Store};
 use rucene::error::Result;
 use rucene::index::multi_reader::MultiReader;
+use rucene::search::bit_set_doc_id_stream::BitSetDocIdStream;
+use rucene::search::constant_score_query::ConstantBulkScorer;
+use rucene::search::doc_id_stream::DocIdStream;
+use rucene::search::scorable::{Scorable, SimpleScorable};
+use rucene::util::{Bits, FixedBitSet};
 
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::phrase_query::PhraseQuery;
 use rucene::search::query_visitor::QueryVisitor;
 use rucene::search::term_range_query::TermRangeQuery;
 use rucene::search::{
-    BooleanQueryBuilder, ConstantScoreQuery, MatchNoDocsQuery, Occur, Query, ScoreMode, Weight,
+    BooleanQueryBuilder, BulkScorer, CollectionResult, ConstantScoreQuery, LeafCollector,
+    MatchNoDocsQuery, Occur, Query, ScoreMode, Weight, NO_MORE_DOCS,
 };
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
 use rucene_test_framework::search::query_utils::QueryUtils;
@@ -21,7 +28,9 @@ use rucene_test_framework::util::LuceneTestCase;
 
 use crate::core_search::support::tq;
 use crate::core_search::test_boost_query::assert_query_equals;
-use crate::core_support::{assert_equals, assert_not_null, class, random, test};
+use crate::core_support::{
+    assert_array_equals, assert_equals, assert_not_null, class, random, test,
+};
 
 /// `TestConstantScoreQuery`.
 pub fn class_def() -> Arc<Class> {
@@ -40,6 +49,14 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testRewriteBubblesUpMatchNoDocsQuery",
                 test_rewrite_bubbles_up_match_no_docs_query,
+            ),
+            test(
+                "testConstantBulkScorerForwardsDocIdStream",
+                test_constant_bulk_scorer_forwards_doc_id_stream,
+            ),
+            test(
+                "testConstantBulkScorerForwardsCollectRange",
+                test_constant_bulk_scorer_forwards_collect_range,
             ),
         ],
     )
@@ -186,5 +203,115 @@ fn test_rewrite_bubbles_up_match_no_docs_query() -> Result<()> {
         &(Arc::new(MatchNoDocsQuery::instance()) as Arc<dyn Query>),
         &searcher.rewrite(query)?,
     );
+    Ok(())
+}
+
+/// `scorable()`.
+fn scorable() -> SimpleScorable {
+    let mut scorable = SimpleScorable::new();
+    scorable.set_score(1.0);
+    scorable
+}
+
+/// The anonymous `BulkScorer`s: they push a stream of documents, or a range.
+enum PushingBulkScorer {
+    Stream(FixedBitSet),
+    Range(i32, i32),
+}
+
+impl BulkScorer for PushingBulkScorer {
+    fn score(
+        &mut self,
+        collector: &mut dyn LeafCollector,
+        _accept_docs: Option<&dyn Bits>,
+        _min: i32,
+        _max: i32,
+    ) -> CollectionResult<i32> {
+        let mut scorer = scorable();
+        collector.set_scorer(&mut scorer)?;
+        match self {
+            Self::Stream(docs) => {
+                collector.collect_stream(&mut BitSetDocIdStream::new(docs, 0), &mut scorer)?;
+            }
+            Self::Range(min, max) => collector.collect_range(*min, *max, &mut scorer)?,
+        }
+        Ok(NO_MORE_DOCS)
+    }
+
+    fn cost(&self) -> i64 {
+        2
+    }
+}
+
+/// The anonymous `LeafCollector`s: what they received, by method.
+#[derive(Default)]
+struct BulkOnlyCollector {
+    collected: Vec<i32>,
+    ranges: Vec<(i32, i32)>,
+}
+
+impl LeafCollector for BulkOnlyCollector {
+    fn set_scorer(&mut self, scorer: &mut dyn Scorable) -> Result<()> {
+        assert_equals(&2.0f32, &scorer.score()?);
+        Ok(())
+    }
+
+    fn collect(&mut self, _doc: i32, _scorer: &mut dyn Scorable) -> CollectionResult<()> {
+        Assert::fail("ConstantBulkScorer should preserve bulk collection")
+    }
+
+    fn collect_stream(
+        &mut self,
+        stream: &mut dyn DocIdStream,
+        scorer: &mut dyn Scorable,
+    ) -> CollectionResult<()> {
+        assert_equals(&2.0f32, &scorer.score()?);
+        let mut buffer = [0; 2];
+        let mut size = stream.into_array(&mut buffer);
+        while size != 0 {
+            self.collected.extend_from_slice(&buffer[..size]);
+            size = stream.into_array(&mut buffer);
+        }
+        Ok(())
+    }
+
+    fn collect_range(
+        &mut self,
+        min: i32,
+        max: i32,
+        scorer: &mut dyn Scorable,
+    ) -> CollectionResult<()> {
+        assert_equals(&2.0f32, &scorer.score()?);
+        self.ranges.push((min, max));
+        Ok(())
+    }
+}
+
+fn push(source: PushingBulkScorer) -> Result<BulkOnlyCollector> {
+    let mut collector = BulkOnlyCollector::default();
+    let mut scorer = ConstantBulkScorer::new(Box::new(source), 2.0);
+    assert_equals(
+        &NO_MORE_DOCS,
+        &scorer
+            .score(&mut collector, None, 0, 8)
+            .map_err(|e| e.into_lucene_error())?,
+    );
+    Ok(collector)
+}
+
+fn test_constant_bulk_scorer_forwards_doc_id_stream() -> Result<()> {
+    let mut docs = FixedBitSet::new(8);
+    docs.set(1);
+    docs.set(3);
+    let collector = push(PushingBulkScorer::Stream(docs))?;
+    assert_array_equals(&[1, 3], &collector.collected);
+    assert_equals(&0, &collector.ranges.len());
+    Ok(())
+}
+
+fn test_constant_bulk_scorer_forwards_collect_range() -> Result<()> {
+    let collector = push(PushingBulkScorer::Range(2, 5))?;
+    assert_equals(&vec![(2, 5)], &collector.ranges);
+    assert_equals(&0, &collector.collected.len());
     Ok(())
 }

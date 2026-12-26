@@ -118,8 +118,14 @@ impl ConstantScoreWeightImpl for PointInGeo3DShapeWeight {
             );
             values.intersect(&mut visitor)?;
         }
-        let scorer =
-            ConstantScoreScorer::from_iterator(score, self.score_mode, result.build()?.iterator()?);
+        let scorer = ConstantScoreScorer::from_iterator(
+            score,
+            self.score_mode,
+            result
+                .build()?
+                .iterator()?
+                .ok_or_else(rucene::error::LuceneError::null_pointer)?,
+        );
         Ok(Some(Box::new(DefaultScorerSupplier::new(Box::new(scorer)))))
     }
 

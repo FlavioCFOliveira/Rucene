@@ -55,7 +55,7 @@ pub trait IndriDisjunctionScoring: Debug + Send {
 /// matching ones, so that a smoothing score can be computed when there is no
 /// exact match.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the sub-scorers twice — in
+/// **Divergence from Lucene 10.6.1.** Java keeps the sub-scorers twice — in
 /// `subScorersList` and inside the `DisiWrapper`s of the approximation — and
 /// both views point at the same objects. Rust cannot alias them, so this port
 /// keeps only the approximation, which owns the wrappers, and
@@ -124,6 +124,12 @@ impl<I: IndriDisjunctionScoring> Scorable for IndriDisjunctionScorer<I> {
 }
 
 impl<I: IndriDisjunctionScoring> Scorer for IndriDisjunctionScorer<I> {
+    fn scorer_to_string(&self) -> String {
+        crate::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.search.IndriAndScorer",
+        )
+    }
+
     fn as_indri_scorer(&mut self) -> Option<&mut dyn IndriScorer> {
         Some(self)
     }

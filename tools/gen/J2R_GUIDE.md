@@ -14,7 +14,7 @@ that establishes it.
   the class runs. Never skip, stub or `#[ignore]` a method; keep Lucene's own
   annotations (`@Nightly`, `@Monster`, `@AwaitsFix`, `@SuppressCodecs`, …).
 * **Missing Lucene members.** A member a test needs and Rucene lacks is
-  translated from Lucene 10.5.0 (`/tmp/lucene1050/lucene/core/src/java/…`) as
+  translated from Lucene 10.6.1 (`/tmp/lucene1061/lucene/core/src/java/…`) as
   is, in `src/`, in the module that mirrors Lucene's package. A
   package-private Java member becomes `pub`, with a doc line saying so.
 * **No new divergence** unless Lucene's way is impossible in Rust; then
@@ -34,7 +34,7 @@ that establishes it.
 
    ```bash
    python3 tools/gen/j2r_skeleton.py \
-     /tmp/lucene1050/lucene/core/src/test/org/apache/lucene/index/TestX.java \
+     /tmp/lucene1061/lucene/core/src/test/org/apache/lucene/index/TestX.java \
      crates/rucene-test-framework/tests/core_index/test_x.rs --target core_index
    ```
 

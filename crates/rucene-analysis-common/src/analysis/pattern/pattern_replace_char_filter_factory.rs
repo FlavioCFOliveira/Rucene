@@ -18,7 +18,6 @@
 //! Factory for `PatternReplaceCharFilter`, ported from
 //! `org.apache.lucene.analysis.pattern.PatternReplaceCharFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -27,6 +26,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::java_regex::JavaPattern;
 use rucene::analysis::CharReader;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::pattern_replace_char_filter::PatternReplaceCharFilter;
 use crate::spi::check_unknown_parameters;
@@ -65,11 +65,11 @@ impl PatternReplaceCharFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] and
-    /// [`AbstractAnalysisFactory::get_java_pattern`] return, and
+    /// [`AbstractAnalysisFactory::get_pattern`] return, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
-        let pattern = AbstractAnalysisFactory::get_java_pattern(
+        let pattern = AbstractAnalysisFactory::get_pattern(
             args,
             "pattern",
             "PatternReplaceCharFilterFactory",
@@ -112,7 +112,7 @@ impl PatternReplaceCharFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn CharFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn CharFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -1,5 +1,5 @@
 // Oracle of task #339 (rucene-test-framework/tests/mockfile_oracle.rs): the
-// fault models of Lucene 10.5.0's org.apache.lucene.tests.mockfile filesystems
+// fault models of Lucene 10.6.1's org.apache.lucene.tests.mockfile filesystems
 // driven through fixed operation sequences. Writes
 // <out>/rucene-test-framework/mockfile.tsv; the temporary directory is masked
 // as $D and identity hash codes as @HASH.

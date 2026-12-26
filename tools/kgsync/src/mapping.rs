@@ -2,7 +2,7 @@
 //!
 //! * `PORTS` (`evidence: "doc-comment"`) — an item's doc says `Equivalent to
 //!   \`org.apache.lucene.X\`` (or `Port of …`, or a lead-in of that family), or
-//!   the module's `| Rucene | Apache Lucene Core 10.5.0 |` table names it;
+//!   the module's `| Rucene | Apache Lucene Core 10.6.1 |` table names it;
 //! * `SKELETON_OF` / `PLANS_PORT` (`evidence: "skeleton-doc-comment"`) — the
 //!   ``Skeleton of `X`; ported by rmp task #N.`` paragraph;
 //! * `Divergence` + `DECLARED_IN` / `CONCERNS` / `DIVERGES_FROM` — the declared
@@ -635,7 +635,7 @@ fn file_mapping(f: &RFile, l: &Lucene) -> FileMap {
                 }
             }
         }
-        // Module tables: `| Rucene | Apache Lucene Core 10.5.0 |`.
+        // Module tables: `| Rucene | Apache Lucene Core 10.6.1 |`.
         if b.inner {
             let mut in_table = false;
             for (ln, t) in &b.lines {

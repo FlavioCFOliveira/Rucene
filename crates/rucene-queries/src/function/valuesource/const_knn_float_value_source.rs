@@ -22,14 +22,12 @@ use std::sync::Arc;
 
 use rucene::error::Result;
 use rucene::index::LeafReaderContext;
-use rucene::util::java_collections::java_arrays_hash_code_floats;
+use rucene::util::java_collections::{java_arrays_equals_floats, java_arrays_hash_code_floats};
 use rucene::util::java_fmt::float_to_string;
 use rucene::util::vector_util;
 
 use crate::function::function_values::FunctionValues;
-use crate::function::value_source::{
-    class_hash, float_to_int_bits, objects_hash, ValueSource, ValueSourceContext,
-};
+use crate::function::value_source::{class_hash, objects_hash, ValueSource, ValueSourceContext};
 
 /// `Arrays.toString(float[])`: `[e1, e2, ...]`, each element rendered with
 /// `Float.toString`.
@@ -100,14 +98,7 @@ impl ValueSource for ConstKnnFloatValueSource {
         other
             .as_any()
             .downcast_ref::<ConstKnnFloatValueSource>()
-            .is_some_and(|other| {
-                self.vector.len() == other.vector.len()
-                    && self
-                        .vector
-                        .iter()
-                        .zip(&other.vector)
-                        .all(|(&a, &b)| float_to_int_bits(a) == float_to_int_bits(b))
-            })
+            .is_some_and(|other| java_arrays_equals_floats(&self.vector, &other.vector))
     }
 
     /// `Objects.hash(getClass().hashCode(), Arrays.hashCode(vector))`.
@@ -123,5 +114,20 @@ impl ValueSource for ConstKnnFloatValueSource {
             "ConstKnnFloatValueSource({})",
             floats_to_string(&self.vector)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ConstKnnFloatValueSource.equals` compares the vectors with
+    /// `Arrays.equals(float[], float[])`, for which `0.0` and `-0.0` differ
+    /// (`NaN` is refused by the constructor).
+    #[test]
+    fn equality_tells_the_sign_of_zero() {
+        let source = |v: f32| ConstKnnFloatValueSource::new(vec![v, 1.0]).unwrap();
+        assert!(source(0.0).value_source_eq(&source(0.0)));
+        assert!(!source(0.0).value_source_eq(&source(-0.0)));
     }
 }

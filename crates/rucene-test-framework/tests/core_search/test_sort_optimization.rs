@@ -38,6 +38,7 @@ use rucene::search::field_comparator::SortValue;
 use rucene::search::field_doc::FieldDoc;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::sort::{MissingValue, Sort, SortField, SortFieldType};
+use rucene::search::sorted_set_sort_field::SortedSetSortField;
 use rucene::search::term_query::TermQuery;
 use rucene::search::top_field_collector_manager::TopFieldCollectorManager;
 use rucene::search::total_hits::TotalHitsRelation;
@@ -118,6 +119,18 @@ pub fn class_def() -> Arc<Class> {
                 test_doc_sort_optimization_with_after_collects_all_docs,
             ),
             test("testDocSortOptimization", test_doc_sort_optimization),
+            test(
+                "testStringSortOptimizationFieldMissingInWholeIndex",
+                test_string_sort_optimization_field_missing_in_whole_index,
+            ),
+            test(
+                "testStringSortOptimizationSingleValueInWholeIndex",
+                test_string_sort_optimization_single_value_in_whole_index,
+            ),
+            test(
+                "testStringSortOptimizationQueueAllMissingSortMissingFirst",
+                test_string_sort_optimization_queue_all_missing_sort_missing_first,
+            ),
             test("testDocSort", test_doc_sort),
             test("testPointValidation", test_point_validation),
             test("testMaxDocVisited", test_max_doc_visited),
@@ -1673,6 +1686,117 @@ fn string_sort_optimization_field_missing_in_segment(
         CheckHits::check_equal(&match_all, &score_docs(&top_docs), &score_docs(&unpruned));
     }
 
+    close_all(&reader, dir)
+}
+
+/// GITHUB#12370: when the sort field is missing from the whole index (not just
+/// one segment) and the sort has no tie breaker, all documents tie on the
+/// missing value, so once the top-N queue is full the remaining documents are
+/// non-competitive and must be skipped rather than fully collected.
+///
+/// Port of `TestSortOptimization.testStringSortOptimizationFieldMissingInWholeIndex`.
+fn test_string_sort_optimization_field_missing_in_whole_index() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+
+    // None of the documents index the sort field, so it is absent from every segment's FieldInfos.
+    let num_docs = LuceneTestCase::at_least(10000);
+    for i in 0..num_docs {
+        let mut doc = Document::new();
+        doc.add(StringField::new("other", i.to_string(), Store::NO)?);
+        writer.add_document(&doc)?;
+    }
+    let reader = open_and_close(&writer)?;
+    let num_hits = 5;
+
+    // ascending, sort-missing-first (the default for SortedSetSortField): missing is the best
+    // value, but with no tie breaker a second missing value can never displace one already in the
+    // queue, so the tail should be skipped; then descending, sort-missing-first.
+    for reverse in [false, true] {
+        let sort_field =
+            SortedSetSortField::new("field_does_not_exist", reverse)?.into_sort_field();
+        let top_docs = assert_search_hits(&reader, &sort_of(vec![sort_field])?, num_hits, None)?;
+        assert_non_competitive_hits_are_skipped(top_docs.total_hits.value(), i64::from(num_docs));
+    }
+    close_all(&reader, dir)
+}
+
+/// GITHUB#12370: every document carries the SAME single value for the sort
+/// field, so with no tie breaker they all compare equal and the tail is
+/// non-competitive once the queue is full, exactly as when the field is
+/// missing from every segment.
+///
+/// Port of `TestSortOptimization.testStringSortOptimizationSingleValueInWholeIndex`.
+fn test_string_sort_optimization_single_value_in_whole_index() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+
+    let num_docs = LuceneTestCase::at_least(10000);
+    for i in 0..num_docs {
+        let mut doc = Document::new();
+        doc.add(SortedDocValuesField::new(
+            "field",
+            BytesRef::from_char_sequence("the only value"),
+        ));
+        doc.add(StringField::new(
+            "field",
+            "the only value".to_string(),
+            Store::NO,
+        )?);
+        doc.add(StringField::new("other", i.to_string(), Store::NO)?);
+        writer.add_document(&doc)?;
+    }
+    let reader = open_and_close(&writer)?;
+    let num_hits = 5;
+
+    // ascending, then descending
+    for reverse in [false, true] {
+        let sort_field =
+            SortField::new_reverse(Some("field".to_string()), SortFieldType::String, reverse)?;
+        let top_docs = assert_search_hits(&reader, &sort_of(vec![sort_field])?, num_hits, None)?;
+        assert_non_competitive_hits_are_skipped(top_docs.total_hits.value(), i64::from(num_docs));
+    }
+    close_all(&reader, dir)
+}
+
+/// GITHUB#12370, the remaining case: the sort field DOES exist and some
+/// documents have a value, but with sort-missing-first the top-N queue fills
+/// entirely with missing values. With no tie breaker a further missing value
+/// cannot displace one already in the queue, so the tail must be skipped.
+///
+/// Port of `TestSortOptimization.testStringSortOptimizationQueueAllMissingSortMissingFirst`.
+fn test_string_sort_optimization_queue_all_missing_sort_missing_first() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = IndexWriter::new(dir.as_directory(), IndexWriterConfig::new())?;
+
+    // Most documents lack the sort field, a few carry a value, so the field is present in
+    // FieldInfos but not dense -- unlike the missing-from-the-whole-index case above.
+    let num_docs = LuceneTestCase::at_least(10000);
+    for i in 0..num_docs {
+        let mut doc = Document::new();
+        if i % 1000 == 0 {
+            let value = format!("value{i}");
+            doc.add(SortedDocValuesField::new(
+                "field",
+                BytesRef::from_char_sequence(&value),
+            ));
+            doc.add(StringField::new("field", value, Store::NO)?);
+        }
+        doc.add(StringField::new("other", i.to_string(), Store::NO)?);
+        writer.add_document(&doc)?;
+    }
+    let reader = open_and_close(&writer)?;
+    let num_hits = 5;
+
+    // sortMissingFirst ascending: missing sorts best, so the queue is all-missing once full.
+    let sort_field = sf_missing(
+        "field",
+        SortFieldType::String,
+        false,
+        MissingValue::StringFirst,
+    )?;
+    let top_docs = assert_search_hits(&reader, &sort_of(vec![sort_field])?, num_hits, None)?;
+    assert_non_competitive_hits_are_skipped(top_docs.total_hits.value(), i64::from(num_docs));
     close_all(&reader, dir)
 }
 

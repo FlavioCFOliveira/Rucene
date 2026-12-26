@@ -1,4 +1,4 @@
-# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.5.0, JDK 25): TestChunkedDirectorySuiteDraws, next random().nextLong() after each test and the class
+# seed	method	kind	value (BaseSuitesDrawsOracle, Lucene 10.6.1, JDK 25): TestChunkedDirectorySuiteDraws, next random().nextLong() after each test and the class
 DEADBEEF	#class	next	1699571085047181339
 DEADBEEF	#counts	run=70 fail=0 assume=2	-
 DEADBEEF	testAlignedFloats	next	-822820125615739414
@@ -45,7 +45,7 @@ DEADBEEF	testPendingDeletions	next	7061732251106898722
 DEADBEEF	testPrefetch	next	-6338316696550402710
 DEADBEEF	testPrefetchOnSlice	next	-403093923632446920
 DEADBEEF	testRandomByte	next	-6217658432810057977
-DEADBEEF	testRandomChunkSizes	next	6492867960432073709
+DEADBEEF	testRandomChunkSizes	next	-154075630862782010
 DEADBEEF	testRandomInt	next	315355986119337589
 DEADBEEF	testRandomLong	next	2295202869120818109
 DEADBEEF	testRandomShort	next	6375121586015620053
@@ -119,7 +119,7 @@ DEADBEEF	testZLong	next	4430709044089936735
 1	testPrefetch	next	2444811601908835238
 1	testPrefetchOnSlice	next	-3206857337598857719
 1	testRandomByte	next	-6809513275186486338
-1	testRandomChunkSizes	next	2756781781120060602
+1	testRandomChunkSizes	next	371191382713326117
 1	testRandomInt	next	-1093867715693113611
 1	testRandomLong	next	6262599606967430182
 1	testRandomShort	next	4927044059139000219
@@ -193,7 +193,7 @@ C0FFEE	testPendingDeletions	next	-6584766990513573700
 C0FFEE	testPrefetch	next	-7821624084487340521
 C0FFEE	testPrefetchOnSlice	next	-4105355176317119382
 C0FFEE	testRandomByte	next	862534065371210510
-C0FFEE	testRandomChunkSizes	next	4342869631343971412
+C0FFEE	testRandomChunkSizes	next	3889887295810863109
 C0FFEE	testRandomInt	next	4187357418697830085
 C0FFEE	testRandomLong	next	3068000622306217548
 C0FFEE	testRandomShort	next	2121477437200174559

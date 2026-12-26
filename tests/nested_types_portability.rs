@@ -1,6 +1,6 @@
 //! The ten nested Lucene types of Sprint 8's last port effort, driven through
 //! the public paths that reach them and compared with Apache Lucene Core
-//! 10.5.0.
+//! 10.6.1.
 //!
 //! | Test | Lucene type | Public path |
 //! | --- | --- | --- |
@@ -15,8 +15,8 @@
 //! # The oracle
 //!
 //! Each Lucene-backed test runs `NestedTypesFixture` from
-//! `tests/fixtures/java-codec-harness` on a real Lucene 10.5.0 (`java -cp
-//! lucene-core-10.5.0.jar NestedTypesFixture.java <dir> <case> [<variant>]`)
+//! `tests/fixtures/java-codec-harness` on a real Lucene 10.6.1 (`java -cp
+//! lucene-core-10.6.1.jar NestedTypesFixture.java <dir> <case> [<variant>]`)
 //! and compares what it prints, or the files it leaves, with what this port
 //! does with the same input. Files are compared **byte for byte**; a segment id
 //! is random, so Lucene's id is replaced by this port's wherever it occurs, and
@@ -74,15 +74,7 @@ use rucene::util::{BytesRef, InfoStream, StringHelper, Version};
 // ---------------------------------------------------------------------------
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 /// What one run of `NestedTypesFixture` printed, and the index it left.
@@ -142,6 +134,9 @@ fn run_java(case: &str, variant: &str) -> JavaRun {
     let dir = tmp.path().join("index");
     let mut command = Command::new("java");
     command
+        // `Math.pow` and `Math.log` as `rucene::util::java_math` computes them:
+        // HotSpot's LIBM intrinsics, its declared divergence, are off.
+        .args(["-XX:+UnlockDiagnosticVMOptions", "-XX:-UseLibmIntrinsic"])
         .arg("-cp")
         .arg(lucene_jar())
         .arg(&fixture)
@@ -452,7 +447,7 @@ fn binary_index_sort_descending_missing_last_matches_lucene() {
 /// private to it and limited to the documents added before it. The segment is
 /// then sorted on flush, so the limit is in the pre-sort doc space and every
 /// match is mapped back through the sort map before the comparison
-/// (`FrozenBufferedUpdates.java:397-409`, with `ReadersAndUpdates.sortMap` set
+/// (`FrozenBufferedUpdates.java:403-415`, with `ReadersAndUpdates.sortMap` set
 /// by `IndexWriter.publishFlushedSegment`).
 #[test]
 fn binary_index_sort_segment_private_delete_matches_lucene() {
@@ -968,7 +963,17 @@ fn assert_dv_update(variant: &str) {
         .keys()
         .filter(|f| f.starts_with("_0_1"))
         .collect();
-    assert_eq!(generation.len(), 4, "the .fnm and three doc-values files");
+    assert_eq!(
+        generation,
+        [
+            "_0_1.fnm",
+            "_0_1_Lucene90_0.dvd",
+            "_0_1_Lucene90_0.dvm",
+            "_0_1_Lucene90_0.dvp",
+            "_0_1_Lucene90_0.dvs",
+        ],
+        "the .fnm and four doc-values files Lucene writes"
+    );
     for name in generation {
         let (lucene, rucene) = compare_file(&java, dir.as_ref(), &rust_id, name)
             .unwrap_or_else(|difference| panic!("{variant}: {difference}"));
@@ -1057,7 +1062,7 @@ fn rust_dv_update_multi_field() -> Arc<dyn Directory> {
 /// Five numeric fields and one binary field updated in one commit: each field
 /// is written as its own doc-values generation, in the iteration order of
 /// `ReadersAndUpdates.pendingDVUpdates`, a `java.util.HashMap`
-/// (`ReadersAndUpdates.java:78, 293, 456`). The field names are chosen so that
+/// (`ReadersAndUpdates.java:91, 328, 639`). The field names are chosen so that
 /// Java's order — price, rating, weight, label, stock, views — is neither the
 /// update order nor the sorted order, and no two share a bucket (so the order
 /// does not depend on the insertion order `Map.copyOf` randomises in
@@ -1071,10 +1076,17 @@ fn dv_update_of_several_fields_follows_java_hash_map_order() {
         .keys()
         .filter(|f| f.starts_with("_0_") && !f.starts_with("_0_Lucene"))
         .collect();
+    let mut expected_files: Vec<String> = (1..=6)
+        .flat_map(|generation| {
+            ["dvd", "dvm", "dvp", "dvs"].map(|ext| format!("_0_{generation}_Lucene90_0.{ext}"))
+        })
+        .collect();
+    expected_files.push("_0_1.fnm".to_string());
+    expected_files.sort();
     assert_eq!(
-        generation_files.len(),
-        19,
-        "one .fnm and six times three doc-values files"
+        generation_files,
+        expected_files.iter().collect::<Vec<_>>(),
+        "one .fnm and six times four doc-values files, as Lucene writes them"
     );
     for run in 0..6 {
         let dir = rust_dv_update_multi_field();
@@ -1557,7 +1569,7 @@ fn assert_sorted_full_flush(variant: &str) {
 /// belong to the same source document — and the merged segment holds exactly
 /// Lucene's documents, live and deleted, each at Lucene's doc id: the two
 /// segments are interleaved through `MultiSorter.sort`
-/// (`MergeState.java:212-240`), with an `OrdinalMap` across the segments for
+/// (`MergeState.java:214-240`), with an `OrdinalMap` across the segments for
 /// the string sort (rmp #229).
 fn assert_sorted_merge(variant: &str) {
     let java = run_java("sorted-merge", variant);
@@ -1680,15 +1692,15 @@ fn rust_merge_observer(variant: &str) -> Vec<String> {
         format!("numCompletedMerges={}", observer.num_completed_merges()),
         format!(
             "awaitTimeout={}",
-            observer.await_timeout(Duration::from_millis(10))
+            observer.await_timeout(Duration::from_millis(10)).unwrap()
         ),
         format!("awaitAsyncDone={}", observer.await_async().is_done()),
     ];
     if variant == "wait" {
-        lines.push(format!("await={}", observer.r#await()));
+        lines.push(format!("await={}", observer.r#await().unwrap()));
     }
     // After the wait, each merge renders the merged segment's name too
-    // (`OneMerge.segString`, `MergePolicy.java:357-359`).
+    // (`OneMerge.segString`, `MergePolicy.java:358-359`).
     lines.push(format!(
         "toString={}",
         observer.to_string().replace('\n', "|")

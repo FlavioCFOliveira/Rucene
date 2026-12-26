@@ -12,7 +12,8 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::codecs::knn_vectors::{
     ByteVectorValues, FieldVectorWriter, FloatVectorValues, KnnFieldVectorsWriter,
@@ -22,10 +23,13 @@ use crate::codecs::postings::MergeState;
 use crate::codecs::state::{OwnedSegmentWriteState, SegmentReadState};
 use crate::codecs::stub::FieldInfo;
 use crate::error::{LuceneError, Result};
-use crate::index::vector_values::{from_bytes, from_floats, KnnVectorValues};
+use crate::index::vector_values::{
+    from_byte_list, from_float_list, list_index_out_of_bounds, KnnVectorValues, VectorList,
+};
 use crate::index::{VectorEncoding, VectorSimilarityFunction};
 use crate::util::hnsw::{
-    RandomVectorScorer, RandomVectorScorerSupplier, UpdateableRandomVectorScorer,
+    CloseableRandomVectorScorerSupplier, RandomVectorScorer, RandomVectorScorerSupplier,
+    UpdateableRandomVectorScorer,
 };
 use crate::util::quantization::{LegacyQuantizedByteVectorValues, QuantizedVectorsReader};
 use crate::util::Bits;
@@ -38,7 +42,7 @@ use crate::util::{FixedBitSet, RamUsageEstimator};
 /// Accumulator for documents that have a value for a field.
 ///
 /// Equivalent to `org.apache.lucene.index.DocsWithFieldSet`
-/// (`index/DocsWithFieldSet.java:24-118`).
+/// (`index/DocsWithFieldSet.java:29-110`).
 ///
 /// This is optimized for the dense case where every document has a value: in
 /// that case no bit set is allocated and the cardinality alone is tracked.
@@ -68,7 +72,7 @@ impl DocsWithFieldSet {
     /// and `lastDocId`, aligned — 24 bytes with compressed references.
     ///
     /// Equivalent to the private `DocsWithFieldSet.BASE_RAM_BYTES_USED`
-    /// (`DocsWithFieldSet.java:28-29`).
+    /// (`DocsWithFieldSet.java:31-32`).
     pub const BASE_RAM_BYTES_USED: i64 = RamUsageEstimator::align_object_size(
         RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
             + RamUsageEstimator::NUM_BYTES_OBJECT_REF
@@ -210,7 +214,7 @@ impl DocsWithFieldSet {
     /// Returns the approximate RAM bytes used by this set.
     ///
     /// Equivalent to `DocsWithFieldSet.ramBytesUsed()`
-    /// (`DocsWithFieldSet.java:95-98`):
+    /// (`DocsWithFieldSet.java:96-98`):
     /// `BASE_RAM_BYTES_USED + (set == null ? 0 : set.ramBytesUsed())`.
     pub fn ram_bytes_used(&self) -> i64 {
         use crate::util::Accountable;
@@ -329,46 +333,22 @@ impl crate::search::DocIdSetIterator for FixedBitSetIterator<'_> {
 /// Writer for a single vector field.
 ///
 /// Equivalent to `org.apache.lucene.codecs.hnsw.FlatFieldVectorsWriter`.
-///
-/// **Divergence from Lucene 10.5.0.** Java's `getVectors()` and
-/// `getDocsWithFieldSet()` return the writer's own objects. A writer that
-/// wraps another flat field writer answers with the wrapped writer's objects
-/// (`Lucene104ScalarQuantizedVectorsWriter.FieldWriter`,
-/// `Lucene104ScalarQuantizedVectorsWriter.java:507-525`), which here sit behind
-/// the lock of a [`SharedFlatFieldVectorsWriter`] and cannot be lent past it.
-/// [`vectors`](Self::vectors) and [`docs_with_field_set`](Self::docs_with_field_set)
-/// therefore answer a [`Cow`]: the writer's own objects when it holds them,
-/// and a copy of the same values when it wraps another writer.
-pub trait FlatFieldVectorsWriter<T>: KnnFieldVectorsWriter<T> {
-    /// Returns the buffered vectors to be written.
+pub trait FlatFieldVectorsWriter<T: Clone>: KnnFieldVectorsWriter<T> {
+    /// Returns the buffered vectors to be written: the writer's own list,
+    /// which grows as values are added.
     ///
     /// Equivalent to `FlatFieldVectorsWriter.getVectors()`.
-    fn vectors(&self) -> Cow<'_, [T]>
-    where
-        T: Clone;
+    fn vectors(&self) -> Arc<dyn VectorList<T>>;
 
     /// Returns a [`KnnVectorValues`] view over the vectors to be written.
     ///
-    /// Wraps [`vectors`](Self::vectors) through
-    /// [`from_floats`] /
-    /// [`from_bytes`], the way Java
-    /// wraps `getVectors()` through `FloatVectorValues.fromFloats` /
-    /// `ByteVectorValues.fromBytes`. An implementation backed by other storage
-    /// may override it to return a richer view.
+    /// Wraps [`vectors`](Self::vectors) through [`from_float_list`] or
+    /// [`from_byte_list`]. An implementation backed by other storage may
+    /// override it to return a richer view.
     ///
-    /// # Errors
-    ///
-    /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when the buffered element type
-    /// does not match `encoding`, which is the state Java's unchecked cast
-    /// would turn into a `ClassCastException`.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java casts the whole list —
-    /// `(List<float[]>) getVectors()` — and hands the very same list to the
-    /// view (`FlatFieldVectorsWriter.java:52-56`). Rust cannot cast `&[T]` to
-    /// `&[Vec<f32>]`, so the element type is recovered one vector at a time
-    /// with [`Any`](std::any::Any) — the checked form of Java's unchecked cast
-    /// — and the vectors are cloned into the list the view owns. The values
-    /// are identical; only the sharing is not.
+    /// When the element type does not match `encoding`, reading a vector
+    /// from the view raises `ClassCastException`, as Java's unchecked cast of
+    /// the list does.
     ///
     /// Equivalent to
     /// `org.apache.lucene.codecs.hnsw.FlatFieldVectorsWriter#asKnnVectorValues`.
@@ -378,78 +358,22 @@ pub trait FlatFieldVectorsWriter<T>: KnnFieldVectorsWriter<T> {
         dim: i32,
     ) -> Result<Box<dyn KnnVectorValues>>
     where
-        T: std::any::Any + Clone,
+        T: 'static,
     {
-        let vectors = self.vectors();
-        let vectors: &[T] = &vectors;
-        match encoding {
+        Ok(match encoding {
             VectorEncoding::FLOAT32 => {
-                let mut floats = Vec::with_capacity(vectors.len());
-                for vector in vectors {
-                    let vector = (vector as &dyn std::any::Any)
-                        .downcast_ref::<Vec<f32>>()
-                        // Java's unchecked cast fails where a `byte[]` is
-                        // read as a `float[]`.
-                        .ok_or_else(|| {
-                            LuceneError::unchecked(
-                                "java.lang.ClassCastException",
-                                "class [B cannot be cast to class [F ([B and [F are in module \
-                                 java.base of loader 'bootstrap')",
-                            )
-                        })?;
-                    floats.push(vector.clone());
-                }
-                Ok(Box::new(from_floats(floats, dim)))
+                Box::new(from_float_list(cast_vector_list(self.vectors()), dim))
             }
-            VectorEncoding::BYTE => {
-                let mut bytes = Vec::with_capacity(vectors.len());
-                for vector in vectors {
-                    let vector = (vector as &dyn std::any::Any)
-                        .downcast_ref::<Vec<u8>>()
-                        // As above, with a `float[]` read as a `byte[]`.
-                        .ok_or_else(|| {
-                            LuceneError::unchecked(
-                                "java.lang.ClassCastException",
-                                "class [F cannot be cast to class [B ([F and [B are in module \
-                                 java.base of loader 'bootstrap')",
-                            )
-                        })?;
-                    bytes.push(vector.clone());
-                }
-                Ok(Box::new(from_bytes(bytes, dim)))
-            }
-        }
-    }
-
-    /// Returns the number of buffered vectors.
-    ///
-    /// Equivalent to `getVectors().size()`, which the HNSW field writer asks
-    /// of the live list (`Lucene99HnswVectorsWriter.java:765-769`). A writer
-    /// whose [`vectors`](Self::vectors) copies should override it.
-    fn vector_count(&self) -> usize
-    where
-        T: Clone,
-    {
-        self.vectors().len()
-    }
-
-    /// Returns a copy of buffered vector `ord`, or `None` past the end.
-    ///
-    /// Equivalent to `getVectors().get(ord)` on the live list, which the view
-    /// the HNSW graph builder scores through reads one vector at a time
-    /// (`FloatVectorValues.fromFloats`). A writer whose
-    /// [`vectors`](Self::vectors) copies should override it.
-    fn vector_at(&self, ord: usize) -> Option<T>
-    where
-        T: Clone,
-    {
-        self.vectors().get(ord).cloned()
+            VectorEncoding::BYTE => Box::new(from_byte_list(cast_vector_list(self.vectors()), dim)),
+        })
     }
 
     /// Returns the set of documents that have a value for this field.
     ///
-    /// Equivalent to `FlatFieldVectorsWriter.getDocsWithFieldSet()`.
-    fn docs_with_field_set(&self) -> Cow<'_, DocsWithFieldSet>;
+    /// Equivalent to `FlatFieldVectorsWriter.getDocsWithFieldSet()`. The set
+    /// is shared, not copied; a caller reads it once the field has all its
+    /// values, as the flush does.
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet>;
 
     /// Marks this writer as finished; no new vectors may be added afterwards.
     fn finish(&mut self) -> Result<()>;
@@ -458,14 +382,123 @@ pub trait FlatFieldVectorsWriter<T>: KnnFieldVectorsWriter<T> {
     fn is_finished(&self) -> bool;
 }
 
+/// The unchecked cast `(List<U>) list`: the same list when its elements are of
+/// type `U`, and otherwise a list whose every read raises
+/// `ClassCastException`.
+fn cast_vector_list<T: Clone + 'static, U: Clone + 'static>(
+    list: Arc<dyn VectorList<T>>,
+) -> Arc<dyn VectorList<U>> {
+    match (&list as &dyn std::any::Any).downcast_ref::<Arc<dyn VectorList<U>>>() {
+        Some(list) => Arc::clone(list),
+        None => Arc::new(MiscastVectorList(list)),
+    }
+}
+
+/// A list read as if it held elements of another type.
+struct MiscastVectorList<T>(Arc<dyn VectorList<T>>);
+
+impl<T: Clone + 'static, U: Clone> VectorList<U> for MiscastVectorList<T> {
+    fn size(&self) -> usize {
+        self.0.size()
+    }
+
+    fn get(&self, index: i32) -> Result<Cow<'_, U>> {
+        self.0.get(index)?;
+        let (from, to) = if std::any::TypeId::of::<T>() == std::any::TypeId::of::<Vec<u8>>() {
+            ("[B", "[F")
+        } else {
+            ("[F", "[B")
+        };
+        Err(LuceneError::unchecked(
+            "java.lang.ClassCastException",
+            format!(
+                "class {from} cannot be cast to class {to} ({from} and {to} are in module \
+                 java.base of loader 'bootstrap')"
+            ),
+        ))
+    }
+}
+
+/// The number of elements of the first chunk of an [`AppendOnlyVectorList`],
+/// as a power of two.
+const FIRST_CHUNK_BITS: u32 = 3;
+
+/// The chunks of an [`AppendOnlyVectorList`]: enough for `i32::MAX` elements.
+const CHUNKS: usize = (i32::BITS - FIRST_CHUNK_BITS) as usize;
+
+/// The list a field writer appends to while the scorers of its graph read it.
+///
+/// Equivalent to the `ArrayList` of `Lucene99FlatVectorsWriter.FieldWriter`,
+/// which Java shares by reference between the field writer and the vector
+/// values the graph builder scores. An element is written once and never
+/// moves, so a read borrows it without a lock and without a copy: chunk `n`
+/// holds `8 << n` elements and is allocated when the list reaches it.
+struct AppendOnlyVectorList<T> {
+    chunks: [OnceLock<Box<[OnceLock<T>]>>; CHUNKS],
+    size: AtomicUsize,
+}
+
+impl<T> AppendOnlyVectorList<T> {
+    fn new() -> Self {
+        Self {
+            chunks: [const { OnceLock::new() }; CHUNKS],
+            size: AtomicUsize::new(0),
+        }
+    }
+
+    /// The chunk that holds element `index`, and its place in the chunk.
+    #[inline]
+    fn locate(index: usize) -> (usize, usize) {
+        let biased = index + (1 << FIRST_CHUNK_BITS);
+        let bit = biased.ilog2();
+        ((bit - FIRST_CHUNK_BITS) as usize, biased - (1 << bit))
+    }
+
+    /// Appends `element`. Only the field writer that owns the list calls it,
+    /// through its `&mut self`, so appends never race one another.
+    ///
+    /// Equivalent to `ArrayList.add(E)`.
+    fn add(&self, element: T) {
+        let size = self.size.load(Ordering::Relaxed);
+        let (chunk, place) = Self::locate(size);
+        let slots = self.chunks[chunk].get_or_init(|| {
+            std::iter::repeat_with(OnceLock::new)
+                .take(1 << (chunk as u32 + FIRST_CHUNK_BITS))
+                .collect()
+        });
+        let added = slots[place].set(element).is_ok();
+        debug_assert!(added, "INVARIANT: a slot past the size is empty");
+        // `Release`: a reader that sees the new size sees the element.
+        self.size.store(size + 1, Ordering::Release);
+    }
+}
+
+impl<T: Clone + Send + Sync> VectorList<T> for AppendOnlyVectorList<T> {
+    fn size(&self) -> usize {
+        self.size.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn get(&self, index: i32) -> Result<Cow<'_, T>> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| {
+                let (chunk, place) = Self::locate(index);
+                self.chunks.get(chunk)?.get()?.get(place)?.get()
+            })
+            .map(Cow::Borrowed)
+            .ok_or_else(|| list_index_out_of_bounds(index, self.size()))
+    }
+}
+
 /// A [`FlatFieldVectorsWriter`] that the flat writer which created it and the
 /// writer which added the field both hold.
 ///
 /// Java's `FlatVectorsWriter.addField` keeps the field writer it creates in its
 /// own field list, which it writes at `flush`, and returns that same object to
 /// the caller, which adds the values and reads them back
-/// (`Lucene99HnswVectorsWriter.java:194-207`,
-/// `Lucene104ScalarQuantizedVectorsWriter.java:118-129`). Both references are
+/// (`Lucene99HnswVectorsWriter.java:208-221`,
+/// `Lucene104ScalarQuantizedVectorsWriter.java:133-144`). Both references are
 /// this handle here; the lock is what lets the two share one buffer.
 pub type SharedFlatFieldVectorsWriter<T> = Arc<Mutex<dyn FlatFieldVectorsWriter<T>>>;
 
@@ -500,7 +533,7 @@ impl From<FlatFieldVectorWriter> for FieldVectorWriter {
 }
 
 /// The shared field writer, reached through its lock.
-impl<T: Send + 'static> KnnFieldVectorsWriter<T> for SharedFlatFieldVectorsWriter<T> {
+impl<T: Clone + Send + 'static> KnnFieldVectorsWriter<T> for SharedFlatFieldVectorsWriter<T> {
     fn add_value(&mut self, doc_id: i32, vector_value: T) -> Result<()> {
         self.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -526,21 +559,31 @@ impl<T: Send + 'static> KnnFieldVectorsWriter<T> for SharedFlatFieldVectorsWrite
 
 /// Default on-heap buffer for a single vector field.
 ///
-/// Equivalent to `Lucene99FlatVectorsWriter.FieldWriter`, the one concrete
-/// `FlatFieldVectorsWriter` Lucene 10.5.0 ships
-/// (`Lucene99FlatVectorsWriter.java:370-434`). It buffers every added vector
+/// Equivalent to `Lucene99FlatVectorsWriter.DefaultFieldWriter`, the default
+/// `FlatFieldVectorsWriter` of Lucene 10.6.1
+/// (`Lucene99FlatVectorsWriter.java:369-459`). It buffers every added vector
 /// together with the set of documents that have a value, and — like Java's —
 /// it carries the field's [`FieldInfo`], which it needs for the duplicate-value
 /// message and for its RAM footprint.
-#[derive(Debug, Clone)]
 pub struct DefaultFlatFieldVectorsWriter<T> {
     field_info: FieldInfo,
-    vectors: Vec<T>,
-    docs_with_field_set: DocsWithFieldSet,
+    vectors: Arc<AppendOnlyVectorList<T>>,
+    docs_with_field_set: Arc<DocsWithFieldSet>,
     /// The last doc id added, `-1` before the first. Java keeps the same field
     /// and compares against it to reject a second value in one document.
     last_doc_id: i32,
     finished: bool,
+}
+
+impl<T> fmt::Debug for DefaultFlatFieldVectorsWriter<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DefaultFlatFieldVectorsWriter")
+            .field("field_info", &self.field_info)
+            .field("size", &self.vectors.size.load(Ordering::Acquire))
+            .field("last_doc_id", &self.last_doc_id)
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> DefaultFlatFieldVectorsWriter<T> {
@@ -548,8 +591,8 @@ impl<T> DefaultFlatFieldVectorsWriter<T> {
     pub fn new(field_info: FieldInfo) -> Self {
         Self {
             field_info,
-            vectors: Vec::new(),
-            docs_with_field_set: DocsWithFieldSet::new(),
+            vectors: Arc::new(AppendOnlyVectorList::new()),
+            docs_with_field_set: Arc::new(DocsWithFieldSet::new()),
             last_doc_id: -1,
             finished: false,
         }
@@ -558,7 +601,7 @@ impl<T> DefaultFlatFieldVectorsWriter<T> {
     /// Returns the RAM this writer currently holds.
     ///
     /// Equivalent to `Lucene99FlatVectorsWriter.FieldWriter.ramBytesUsed()`
-    /// (`Lucene99FlatVectorsWriter.java:419-430`): a shallow size, plus the
+    /// (`Lucene99FlatVectorsWriter.java:424-435`): a shallow size, plus the
     /// document set, plus one array header and reference per buffered vector,
     /// plus the vector payload itself. The shallow size is an approximation —
     /// Java measures a JVM object layout that has no Rust counterpart — but the
@@ -569,10 +612,10 @@ impl<T> DefaultFlatFieldVectorsWriter<T> {
             RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
                 + 5 * RamUsageEstimator::NUM_BYTES_OBJECT_REF,
         );
-        if self.vectors.is_empty() {
+        let count = self.vectors.size.load(Ordering::Acquire) as i64;
+        if count == 0 {
             return shallow;
         }
-        let count = self.vectors.len() as i64;
         shallow
             + self.docs_with_field_set.ram_bytes_used()
             + count
@@ -598,7 +641,7 @@ impl<T: Clone> DefaultFlatFieldVectorsWriter<T> {
                 "already finished, cannot add more values".to_string(),
             ));
         }
-        // Java's guard, verbatim (`Lucene99FlatVectorsWriter.java:406-412`): a
+        // Java's guard, verbatim (`Lucene99FlatVectorsWriter.java:411-417`): a
         // vector field is single-valued, and a document that offers two is a
         // caller error rather than a corrupt index. `DocsWithFieldSet::add`
         // would also reject the repeat, but with the generic out-of-order
@@ -609,10 +652,10 @@ impl<T: Clone> DefaultFlatFieldVectorsWriter<T> {
                 self.field_info.name
             )));
         }
-        // Java asserts `docID > lastDocID` here (`Lucene99FlatVectorsWriter.java:412`).
+        // Java asserts `docID > lastDocID` here (`Lucene99FlatVectorsWriter.java:417`).
         debug_assert!(doc_id > self.last_doc_id);
-        self.docs_with_field_set.add(doc_id)?;
-        self.vectors.push(vector_value);
+        Arc::make_mut(&mut self.docs_with_field_set).add(doc_id)?;
+        self.vectors.add(vector_value);
         self.last_doc_id = doc_id;
         Ok(())
     }
@@ -634,30 +677,15 @@ impl<T: Clone + Send + Sync + 'static> KnnFieldVectorsWriter<T>
     }
 }
 
-impl<T> DefaultFlatFieldVectorsWriter<T> {
-    /// Returns the buffered vectors, borrowed: the writer's own list, which
-    /// [`FlatFieldVectorsWriter::vectors`] lends as a [`Cow::Borrowed`].
-    pub fn vectors(&self) -> &[T] {
-        &self.vectors
-    }
-
-    /// Returns the documents that have a value, borrowed: the writer's own
-    /// set, which [`FlatFieldVectorsWriter::docs_with_field_set`] lends as a
-    /// [`Cow::Borrowed`].
-    pub fn docs_with_field_set(&self) -> &DocsWithFieldSet {
-        &self.docs_with_field_set
-    }
-}
-
 impl<T: Clone + Send + Sync + 'static> FlatFieldVectorsWriter<T>
     for DefaultFlatFieldVectorsWriter<T>
 {
-    fn vectors(&self) -> Cow<'_, [T]> {
-        Cow::Borrowed(&self.vectors)
+    fn vectors(&self) -> Arc<dyn VectorList<T>> {
+        Arc::clone(&self.vectors) as Arc<dyn VectorList<T>>
     }
 
-    fn docs_with_field_set(&self) -> Cow<'_, DocsWithFieldSet> {
-        Cow::Borrowed(&self.docs_with_field_set)
+    fn docs_with_field_set(&self) -> Arc<DocsWithFieldSet> {
+        Arc::clone(&self.docs_with_field_set)
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -724,10 +752,10 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// case `Lucene99ScalarQuantizedVectorScorer` and
     /// `ScalarQuantizedVectorScorer` test with `instanceof`
     /// (`Lucene99ScalarQuantizedVectorScorer.java:50-59`,
-    /// `ScalarQuantizedVectorScorer.java:61-73`) and answer from the quantized
+    /// `ScalarQuantizedVectorScorer.java:62-73`) and answer from the quantized
     /// bytes.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has one method per query kind,
+    /// **Divergence from Lucene 10.6.1.** Java has one method per query kind,
     /// taking any `KnnVectorValues`, and the quantized scorers narrow it at run
     /// time. This port's methods take the typed [`FloatVectorValues`] and
     /// [`ByteVectorValues`], and [`LegacyQuantizedByteVectorValues`] is
@@ -761,10 +789,10 @@ pub trait FlatVectorsScorer: Send + Sync + fmt::Debug + fmt::Display {
     /// KnnVectorValues, float[])` called with a
     /// `LegacyQuantizedByteVectorValues`
     /// (`Lucene99ScalarQuantizedVectorScorer.java:61-80`,
-    /// `ScalarQuantizedVectorScorer.java:75-102`): the target is quantized the
+    /// `ScalarQuantizedVectorScorer.java:76-102`): the target is quantized the
     /// way the stored vectors were, and scored against them.
     ///
-    /// **Divergence from Lucene 10.5.0.** As for
+    /// **Divergence from Lucene 10.6.1.** As for
     /// [`get_random_vector_scorer_supplier_legacy_quantized`](Self::get_random_vector_scorer_supplier_legacy_quantized).
     /// In Java a scorer with no quantized branch hands byte values with a
     /// float target to `DefaultFlatVectorScorer`, which rejects them
@@ -863,7 +891,7 @@ impl<T: FlatVectorsScorer + ?Sized> FlatVectorsScorer for Arc<T> {
 /// Returns [`LuceneErrorKind::IllegalArgument`](crate::error::LuceneErrorKind::IllegalArgument) when the two lengths differ, with
 /// the message Java's `IllegalArgumentException` carries.
 ///
-/// **Divergence from Lucene 10.5.0.** Java declares this as a `static` method
+/// **Divergence from Lucene 10.6.1.** Java declares this as a `static` method
 /// on the `FlatVectorsScorer` interface (`FlatVectorsScorer.java:69-74`). A
 /// Rust trait method that takes no receiver would make [`FlatVectorsScorer`]
 /// unusable as a trait object, which this port needs it to be, so the helper
@@ -962,6 +990,8 @@ impl FlatVectorsScorer for DefaultFlatVectorScorer {
 struct FloatVectorScorer {
     values: Arc<dyn FloatVectorValues>,
     query: Vec<f32>,
+    /// Where values that hold no vectors in memory read the vector to score.
+    buffer: Vec<f32>,
     similarity_function: VectorSimilarityFunction,
 }
 
@@ -973,6 +1003,7 @@ impl FloatVectorScorer {
     ) -> Self {
         Self {
             values,
+            buffer: vec![0.0f32; query.len()],
             query,
             similarity_function,
         }
@@ -989,8 +1020,8 @@ impl crate::util::hnsw::HasKnnVectorValues for FloatVectorScorer {
 
 impl RandomVectorScorer for FloatVectorScorer {
     fn score(&mut self, node: i32) -> Result<f32> {
-        let v = self.values.vector_value(node)?;
-        self.similarity_function.compare_f32(&self.query, &v)
+        let vector = self.values.vector_value_ref(node, &mut self.buffer)?;
+        self.similarity_function.compare_f32(&self.query, vector)
     }
 
     fn max_ord(&self) -> i32 {
@@ -1012,6 +1043,8 @@ impl RandomVectorScorer for FloatVectorScorer {
 struct ByteVectorScorer {
     values: Arc<dyn ByteVectorValues>,
     query: Vec<u8>,
+    /// Where values that hold no vectors in memory read the vector to score.
+    buffer: Vec<u8>,
     similarity_function: VectorSimilarityFunction,
 }
 
@@ -1023,6 +1056,7 @@ impl ByteVectorScorer {
     ) -> Self {
         Self {
             values,
+            buffer: vec![0u8; query.len()],
             query,
             similarity_function,
         }
@@ -1039,8 +1073,8 @@ impl crate::util::hnsw::HasKnnVectorValues for ByteVectorScorer {
 
 impl RandomVectorScorer for ByteVectorScorer {
     fn score(&mut self, node: i32) -> Result<f32> {
-        let v = self.values.vector_value(node)?;
-        self.similarity_function.compare_bytes(&self.query, &v)
+        let vector = self.values.vector_value_ref(node, &mut self.buffer)?;
+        self.similarity_function.compare_bytes(&self.query, vector)
     }
 
     fn max_ord(&self) -> i32 {
@@ -1087,7 +1121,7 @@ impl RandomVectorScorerSupplier for FloatScoringSupplier {
             values: Arc::clone(&self.vectors),
             target_vectors: Arc::clone(&self.target_vectors),
             query,
-            target: vec![0.0f32; dimension as usize],
+            buffer: vec![0.0f32; dimension as usize],
             similarity_function: self.similarity_function,
         }))
     }
@@ -1115,11 +1149,10 @@ struct UpdateableFloatVectorScorer {
     values: Arc<dyn FloatVectorValues>,
     target_vectors: Arc<dyn FloatVectorValues>,
     query: Vec<f32>,
-    /// The vector `score` compares with: Java reads it into the values'
-    /// reused `value` array (`targetVectors.vectorValue(node)`,
-    /// `OffHeapFloatVectorValues.java:78-86`); the port reads it here, once
-    /// allocated per scorer.
-    target: Vec<f32>,
+    /// Where values that hold no vectors in memory read the vector to score:
+    /// Java's `value` array of `OffHeapFloatVectorValues`
+    /// (`OffHeapFloatVectorValues.java:78-86`), one per scorer.
+    buffer: Vec<f32>,
     similarity_function: VectorSimilarityFunction,
 }
 
@@ -1133,11 +1166,10 @@ impl crate::util::hnsw::HasKnnVectorValues for UpdateableFloatVectorScorer {
 
 impl RandomVectorScorer for UpdateableFloatVectorScorer {
     fn score(&mut self, node: i32) -> Result<f32> {
-        // PERF: read into the scorer's buffer, not a new vector per node.
-        self.target_vectors
-            .vector_value_into(node, &mut self.target)?;
-        self.similarity_function
-            .compare_f32(&self.query, &self.target)
+        let vector = self
+            .target_vectors
+            .vector_value_ref(node, &mut self.buffer)?;
+        self.similarity_function.compare_f32(&self.query, vector)
     }
 
     fn max_ord(&self) -> i32 {
@@ -1193,7 +1225,7 @@ impl RandomVectorScorerSupplier for ByteScoringSupplier {
             values: Arc::clone(&self.vectors),
             target_vectors: Arc::clone(&self.target_vectors),
             query,
-            target: vec![0u8; dimension as usize],
+            buffer: vec![0u8; dimension as usize],
             similarity_function: self.similarity_function,
         }))
     }
@@ -1221,8 +1253,8 @@ struct UpdateableByteVectorScorer {
     values: Arc<dyn ByteVectorValues>,
     target_vectors: Arc<dyn ByteVectorValues>,
     query: Vec<u8>,
-    /// The vector `score` compares with, as for the float scorer.
-    target: Vec<u8>,
+    /// As for the float scorer.
+    buffer: Vec<u8>,
     similarity_function: VectorSimilarityFunction,
 }
 
@@ -1236,11 +1268,10 @@ impl crate::util::hnsw::HasKnnVectorValues for UpdateableByteVectorScorer {
 
 impl RandomVectorScorer for UpdateableByteVectorScorer {
     fn score(&mut self, node: i32) -> Result<f32> {
-        // PERF: read into the scorer's buffer, not a new vector per node.
-        self.target_vectors
-            .vector_value_into(node, &mut self.target)?;
-        self.similarity_function
-            .compare_bytes(&self.query, &self.target)
+        let vector = self
+            .target_vectors
+            .vector_value_ref(node, &mut self.buffer)?;
+        self.similarity_function.compare_bytes(&self.query, vector)
     }
 
     fn max_ord(&self) -> i32 {
@@ -1280,7 +1311,7 @@ pub trait FlatVectorsFormat: KnnVectorsFormat {
     /// Takes the owning [`OwnedSegmentWriteState`], as
     /// [`KnnVectorsFormat::fields_writer`] does: Java's writers keep the
     /// `SegmentWriteState` they receive, its `infoStream` included
-    /// (`Lucene104ScalarQuantizedVectorsWriter.java:99, 150-153`), which a
+    /// (`Lucene104ScalarQuantizedVectorsWriter.java:96, 165-168`), which a
     /// borrowed [`SegmentWriteState`](crate::codecs::SegmentWriteState) cannot outlive.
     ///
     /// Equivalent to `FlatVectorsFormat.fieldsWriter(SegmentWriteState)`.
@@ -1309,7 +1340,7 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
 
     /// Returns a random vector scorer for the given float target vector, or
     /// `None` where Java returns `null` (a field the reader holds no entry
-    /// for, `Lucene104ScalarQuantizedVectorsReader.java:195-199`).
+    /// for, `Lucene104ScalarQuantizedVectorsReader.java:214-218`).
     ///
     /// Equivalent to `FlatVectorsReader.getRandomVectorScorer(String, float[])`.
     fn get_random_vector_scorer_float(
@@ -1331,30 +1362,13 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
     /// Returns an instance optimized for merging.
     fn get_merge_instance_flat(&self) -> Result<Box<dyn FlatVectorsReader>>;
 
-    /// Returns an independent reader over the same files, leaving the read
-    /// advice of every input as it is.
-    ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: a reader
-    /// that does not override `getMergeInstance()` answers `this`
-    /// (`FlatVectorsReader.java:90-93`) and keeps sharing the flat reader it
-    /// wraps, untouched. A Rust `&self` cannot hand out a second owning handle
-    /// to itself, so such a reader clones itself, and clones the reader it
-    /// wraps with this method rather than with
-    /// [`get_merge_instance_flat`](Self::get_merge_instance_flat), which in
-    /// `Lucene99FlatVectorsReader` also re-advises the data file for a merge.
-    ///
-    /// # Errors
-    ///
-    /// Propagates whatever cloning the inputs raises.
-    fn clone_flat_reader(&self) -> Result<Box<dyn FlatVectorsReader>>;
-
     /// Returns this reader as a [`QuantizedVectorsReader`] when it stores
     /// quantized vectors, and `None` when it does not.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java has no such method: the readers
+    /// **Divergence from Lucene 10.6.1.** Java has no such method: the readers
     /// that wrap a flat reader ask `flatVectorsReader instanceof
-    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:427-448`,
-    /// `Lucene99HnswVectorsWriter.java:435`). Rust cannot narrow a
+    /// QuantizedVectorsReader` (`Lucene99HnswVectorsReader.java:444-463`,
+    /// `Lucene99HnswVectorsWriter.java:493`). Rust cannot narrow a
     /// `dyn FlatVectorsReader` to a `dyn QuantizedVectorsReader`, so the
     /// question is asked of the reader itself. The default answers `None`,
     /// which is what Java's `instanceof` answers for every flat reader that
@@ -1371,13 +1385,13 @@ pub trait FlatVectorsReader: KnnVectorsReader + crate::util::Accountable {
 /// Writes flat vectors to an index.
 ///
 /// Equivalent to `org.apache.lucene.codecs.hnsw.FlatVectorsWriter`, which
-/// extends `KnnVectorsWriter` (`FlatVectorsWriter.java:31`).
+/// extends `KnnVectorsWriter` (`FlatVectorsWriter.java:34`).
 pub trait FlatVectorsWriter: KnnVectorsWriter {
     /// Adds a new field for indexing and returns its writer, which this writer
     /// also keeps and writes at [`flush`](KnnVectorsWriter::flush).
     ///
     /// Equivalent to `FlatVectorsWriter.addField(FieldInfo)`
-    /// (`FlatVectorsWriter.java:47-55`), which narrows the return type of
+    /// (`FlatVectorsWriter.java:50-58`), which narrows the return type of
     /// `KnnVectorsWriter.addField` to `FlatFieldVectorsWriter<?>`. A Rust trait
     /// cannot narrow the return type of a supertrait method, so this is a
     /// second method under the same name, called as
@@ -1403,6 +1417,87 @@ pub trait FlatVectorsWriter: KnnVectorsWriter {
         field_info: &FieldInfo,
         merge_state: &MergeState,
     ) -> Result<()>;
+
+    /// Merges one field and, while writing the merged vectors, optionally
+    /// prepares what a merge scorer needs, so that the merged float vectors
+    /// need not be read back.
+    ///
+    /// A wrapping writer should forward this method along with
+    /// [`merge_one_flat_vector_field`](Self::merge_one_flat_vector_field).
+    /// Forwarding only the latter stays correct, but the wrapped writer then
+    /// prepares nothing. Forwarding helps only when the wrapping format's
+    /// reader over the merged segment is the wrapped writer's own reader.
+    /// Otherwise [`MergeScorerData::scorer_supplier`] rejects the prepared data
+    /// and the merge uses its fallback.
+    ///
+    /// `needs_merge_scorer` tells whether to prepare scorer data for a vector
+    /// count. The writer applies it to the number of live vectors written
+    /// after deletions, so it does not prepare data for a merged field that is
+    /// too small to build a graph.
+    ///
+    /// Returns prepared data that the caller must close, or `None` if none was
+    /// prepared, which is what the default implementation returns and what any
+    /// writer returns for a field it cannot prepare for. The caller then builds
+    /// the scorer itself.
+    ///
+    /// Equivalent to
+    /// `FlatVectorsWriter.mergeOneFlatVectorFieldForMergeScorer(FieldInfo, MergeState, IntPredicate)`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever merging the field raises.
+    fn merge_one_flat_vector_field_for_merge_scorer(
+        &mut self,
+        field_info: &FieldInfo,
+        merge_state: &MergeState,
+        needs_merge_scorer: &dyn Fn(i32) -> bool,
+    ) -> Result<Option<Box<dyn MergeScorerData>>> {
+        let _ = needs_merge_scorer;
+        self.merge_one_flat_vector_field(field_info, merge_state)?;
+        Ok(None)
+    }
+}
+
+/// Data prepared while merging a field for scoring its merged vectors.
+///
+/// The caller must [`close`](Self::close) it whether or not it obtains a
+/// supplier; closing releases only what
+/// [`scorer_supplier`](Self::scorer_supplier) did not hand over. A single merge
+/// thread uses each instance at a time.
+///
+/// Equivalent to `org.apache.lucene.codecs.hnsw.FlatVectorsWriter.MergeScorerData`.
+pub trait MergeScorerData: Send {
+    /// Creates a scorer supplier for `merged_reader`, a reader over the segment
+    /// the writer wrote. The caller must close the supplier to release the
+    /// prepared data.
+    ///
+    /// The reader is matched to the preparing writer's own reader by type; any
+    /// other reader is rejected with `None`.
+    ///
+    /// This method may be called at most once, after the preparing writer is
+    /// finished and closed and `merged_reader` is open on the segment it wrote.
+    ///
+    /// Equivalent to `MergeScorerData.scorerSupplier(FlatVectorsReader)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LuceneErrorKind::IllegalState`](crate::error::LuceneErrorKind::IllegalState) on a second call and on a call
+    /// after [`close`](Self::close), and whatever opening the prepared data
+    /// raises.
+    fn scorer_supplier(
+        &mut self,
+        merged_reader: &dyn FlatVectorsReader,
+    ) -> Result<Option<Box<dyn CloseableRandomVectorScorerSupplier>>>;
+
+    /// Releases what [`scorer_supplier`](Self::scorer_supplier) did not hand
+    /// over. Closing twice does nothing more.
+    ///
+    /// Equivalent to the `Closeable.close()` that `MergeScorerData` extends.
+    ///
+    /// # Errors
+    ///
+    /// Whatever releasing the prepared data raises.
+    fn close(&mut self) -> Result<()>;
 }
 
 // -----------------------------------------------------------------------------
@@ -1540,7 +1635,7 @@ mod tests {
             DefaultFlatFieldVectorsWriter::new(test_float_field_info("v", 2));
         writer.add_value(0, vec![1.0, 2.0]).unwrap();
         writer.add_value(2, vec![3.0, 4.0]).unwrap();
-        assert_eq!(writer.vectors().len(), 2);
+        assert_eq!(writer.vectors().size(), 2);
         assert_eq!(writer.docs_with_field_set().cardinality(), 2);
         writer.finish().unwrap();
         assert!(writer.is_finished());
@@ -1624,7 +1719,7 @@ mod tests {
             values: Arc::clone(&floats),
             target_vectors: Arc::clone(&float_copy),
             query: vec![0.0; 2],
-            target: vec![0.0; 2],
+            buffer: vec![0.0; 2],
             similarity_function: sim,
         };
         assert_eq!(addr(s.values().unwrap()), addr(&*floats));
@@ -1633,7 +1728,7 @@ mod tests {
             values: Arc::clone(&bytes),
             target_vectors: Arc::clone(&byte_copy),
             query: vec![0; 2],
-            target: vec![0; 2],
+            buffer: vec![0; 2],
             similarity_function: sim,
         };
         assert_eq!(addr(s.values().unwrap()), addr(&*bytes));

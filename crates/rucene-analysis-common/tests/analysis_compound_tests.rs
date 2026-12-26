@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-//! Port of the test classes of Lucene 10.5.0 `lucene/analysis/common/src/test`
+//! Port of the test classes of Lucene 10.6.1 `lucene/analysis/common/src/test`
 //! that rmp task #461 lists, each run as a suite by the ported runner:
 //! `org.apache.lucene.analysis.compound.TestCompoundWordTokenFilter`,
 //! `TestDictionaryCompoundWordTokenFilterFactory`,
@@ -397,6 +397,30 @@ fn cw_test_token_ending_with_word_component_of_minimum_length() -> Result<()> {
         &[0, 0, 0, 0],
         &[6, 6, 6, 6],
         &[1, 0, 0, 0],
+    )
+}
+
+fn cw_test_type_on_extracted_word() -> Result<()> {
+    let dict = make_dictionary(&["Schl\u{fc}ssel", "Kasten"]);
+
+    let mut tf = new_dictionary_compound_word_token_filter_with_only_longest_match(
+        ws("Schl\u{fc}sselkasten")?,
+        Some(dict),
+        DEFAULT_MIN_WORD_SIZE,
+        DEFAULT_MIN_SUBWORD_SIZE,
+        DEFAULT_MAX_SUBWORD_SIZE,
+        false,
+        true,
+    )?;
+
+    B::assert_token_stream_contents_types_pos_lengths(
+        &mut tf,
+        &["Schl\u{fc}sselkasten", "Schl\u{fc}ssel", "kasten"],
+        Some(&[0, 0, 0]),
+        Some(&[15, 15, 15]),
+        Some(&["word", "subword", "subword"]),
+        Some(&[1, 0, 0]),
+        None,
     )
 }
 
@@ -926,6 +950,7 @@ fn compound_word_token_filter_class() -> Arc<Class> {
             "testWordComponentWithLessThanMinimumLength",
             cw_test_word_component_with_less_than_minimum_length,
         ))
+        .method(t("testTypeOnExtractedWord", cw_test_type_on_extracted_word))
         .method(t("testReset", cw_test_reset))
         .method(t("testRetainMockAttribute", cw_test_retain_mock_attribute))
         .method(t("testLucene8124", cw_test_lucene8124))

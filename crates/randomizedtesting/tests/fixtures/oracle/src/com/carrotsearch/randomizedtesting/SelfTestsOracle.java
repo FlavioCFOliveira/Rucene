@@ -1,4 +1,4 @@
-// Oracle for the port of randomizedtesting 2.8.1's own test suite
+// Oracle for the port of randomizedtesting's own test suite
 // (randomized-runner/src/test, task #330; Rust: tests/self_tests/).
 //
 // Runs every test class of that suite under JUnit 4.13.1, as Maven's
@@ -8,7 +8,7 @@
 // compares.
 //
 // The test classes must be on the class path; regenerate.sh compiles them
-// from $RANDOMIZEDTESTING_SRC (a checkout of tag release/2.8.1) and passes
+// from $RANDOMIZEDTESTING_SRC (a checkout of its release tag) and passes
 // that directory as the second argument. A test class is a concrete
 // top-level class with a @Test method in its hierarchy, or one annotated
 // @RunWith (what JUnit can run); support classes (Utils, WithNestedTestClass,
@@ -51,10 +51,6 @@ public class SelfTestsOracle {
 
   public static void main(String[] args) throws Exception {
     Path out = Paths.get(args[0]);
-    if (args.length < 2) {
-      System.err.println("SelfTestsOracle: no RANDOMIZEDTESTING_SRC; self_tests.tsv kept as is");
-      return;
-    }
     Path src = Paths.get(args[1], "randomized-runner", "src", "test", "java");
     List<String> names;
     try (Stream<Path> s = Files.walk(src)) {

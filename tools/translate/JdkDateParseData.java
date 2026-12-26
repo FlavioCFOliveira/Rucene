@@ -512,6 +512,16 @@ public class JdkDateParseData {
         variants.computeIfAbsent(lang, k -> new TreeSet<>());
       }
     }
+    // the languages of the aliases: an alias applies to a whole tag only, so the
+    // JDK resolves `tl-PH` through `tl` and not as `fil-PH`, a class of its own
+    for (Map.Entry<String, String> e : aliases.entrySet()) {
+      for (String t : new String[] {e.getKey(), e.getValue()}) {
+        Locale l = Locale.forLanguageTag(t);
+        scripts.computeIfAbsent(l.getLanguage(), k -> new TreeSet<>()).add(l.getScript());
+        regs.computeIfAbsent(l.getLanguage(), k -> new TreeSet<>()).add(l.getCountry());
+        variants.computeIfAbsent(l.getLanguage(), k -> new TreeSet<>()).add(l.getVariant());
+      }
+    }
     TreeSet<String> tags = new TreeSet<>(aliases.keySet());
     tags.add("qaa");
     tags.add("und");

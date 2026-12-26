@@ -17,7 +17,6 @@
 //! Factory for `DateRecognizerFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.DateRecognizerFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -25,6 +24,7 @@ use rucene::analysis::factories::{
 };
 use rucene::analysis::TokenStream;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::date_recognizer_filter::new_date_recognizer_filter_with;
 use crate::jdk::locale::Locale;
@@ -73,7 +73,7 @@ impl DateRecognizerFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, the `IllformedLocaleException` of an ill-formed `locale` tag or of its region override (`-u-rg-`), the `IllegalArgumentException` of an invalid `datePattern`, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let locale = Self::get_locale(AbstractAnalysisFactory::get(args, Self::LOCALE).as_deref())?;
         let date_format = Arc::new(Self::get_data_format_for(
@@ -150,7 +150,7 @@ impl DateRecognizerFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

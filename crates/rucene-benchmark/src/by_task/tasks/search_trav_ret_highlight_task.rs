@@ -387,7 +387,7 @@ struct State {
 /// reader is opened at start and closed at the end.
 ///
 /// Takes optional multivalued, comma separated param string as:
-/// type[<enum>],maxFrags[<int>],fields[name1;name2;...]
+/// `type[<enum>],maxFrags[<int>],fields[name1;name2;...]`
 ///
 /// * type - the highlighter implementation, e.g. "UH"
 /// * maxFrags - The maximum number of fragments to score by the highlighter

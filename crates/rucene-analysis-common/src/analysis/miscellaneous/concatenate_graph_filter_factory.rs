@@ -17,7 +17,6 @@
 //! Factory for `ConcatenateGraphFilter`, ported from
 //! `org.apache.lucene.analysis.miscellaneous.ConcatenateGraphFilterFactory`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -26,6 +25,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::TokenStream;
 use rucene::error::LuceneError;
 use rucene::error::Result;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::concatenate_graph_filter::{
     ConcatenateGraphFilter, DEFAULT_MAX_GRAPH_EXPANSIONS, DEFAULT_PRESERVE_POSITION_INCREMENTS,
@@ -67,7 +67,7 @@ impl ConcatenateGraphFilterFactory {
     /// # Errors
     ///
     /// Returns what [`AbstractAnalysisFactory::new`] returns, `IllegalArgumentException` for a `tokenSeparator` longer than one char, what an unparsable `maxGraphExpansions` raises, and `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let token_separator = Self::get_character(args, "tokenSeparator", DEFAULT_TOKEN_SEPARATOR)?;
         let preserve_position_increments = AbstractAnalysisFactory::get_boolean(
@@ -117,7 +117,7 @@ impl ConcatenateGraphFilterFactory {
     /// `IllegalArgumentException` "name should be a char. \"s\" is invalid"
     /// for a value longer than one UTF-16 unit.
     pub fn get_character(
-        args: &mut HashMap<String, String>,
+        args: &mut JavaHashMap<String>,
         name: &str,
         default_val: Option<char>,
     ) -> Result<Option<char>> {
@@ -149,7 +149,7 @@ impl ConcatenateGraphFilterFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenFilterFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenFilterFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

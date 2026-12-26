@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{LuceneError, Result};
 use crate::index::doc_values_update::{DocValuesUpdate, DocValuesUpdateValue};
-use crate::index::Term;
+use crate::index::{DocValuesType, Term};
 use crate::util::bytes_ref_array::{
     BytesRefArrayIterator, IndexedBytesRefIterator, SortState, SortableBytesRefArray,
 };
@@ -18,15 +18,15 @@ use crate::util::{
 };
 
 /// `RamUsageEstimator.shallowSizeOfInstance(FieldUpdatesBuffer.class)`: an
-/// object header, eight references, an `int`, two `long`s and two `boolean`s,
+/// object header, nine references, an `int`, two `long`s and two `boolean`s,
 /// aligned — 72 bytes with compressed references, measured against
 /// `lucene-core-10.5.0.jar`.
 ///
 /// Equivalent to `FieldUpdatesBuffer.SELF_SHALLOW_SIZE`
-/// (`FieldUpdatesBuffer.java:46-47`).
+/// (`FieldUpdatesBuffer.java:44-45`).
 const SELF_SHALLOW_SIZE: i64 = RamUsageEstimator::align_object_size(
     RamUsageEstimator::NUM_BYTES_OBJECT_HEADER
-        + 8 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
+        + 9 * RamUsageEstimator::NUM_BYTES_OBJECT_REF
         + 4
         + 2 * 8
         + 2,
@@ -38,13 +38,13 @@ const SELF_SHALLOW_SIZE: i64 = RamUsageEstimator::align_object_size(
 /// runs on.
 ///
 /// Equivalent to `FieldUpdatesBuffer.STRING_SHALLOW_SIZE`
-/// (`FieldUpdatesBuffer.java:48-49`).
+/// (`FieldUpdatesBuffer.java:46-47`).
 const STRING_SHALLOW_SIZE: i64 = 24;
 
 /// A run of updates to one kind of doc-values field.
 ///
 /// Equivalent to `org.apache.lucene.index.FieldUpdatesBuffer`
-/// (`index/FieldUpdatesBuffer.java:43-410`): the update terms are kept in a
+/// (`index/FieldUpdatesBuffer.java:43-396`): the update terms are kept in a
 /// `BytesRefArray`, the binary values in another, and the term fields, the
 /// `docUpTo` limits and the numeric values in parallel arrays that stay a
 /// single slot long for as long as every update agrees with the first one, so
@@ -56,7 +56,7 @@ const STRING_SHALLOW_SIZE: i64 = 24;
 /// `BufferedUpdates.fieldUpdatesBytesUsed` — which the term and value arrays
 /// share, exactly as in Java.
 ///
-/// **Divergence from Lucene 10.5.0.** Java charges the term field of an update
+/// **Divergence from Lucene 10.6.1.** Java charges the term field of an update
 /// only when the `String` is not the very object the first update used
 /// (`field != fields[0]`, a reference comparison). Rust has no object identity
 /// for strings, so the port compares the names: an equal name held by a
@@ -86,6 +86,11 @@ pub struct FieldUpdatesBuffer {
     /// Java's `String[] fields`; a slot past the last update is `None`, as
     /// Java's `ArrayUtil.grow` leaves it `null`.
     fields: Vec<Option<String>>,
+    /// The actual doc-values type of the updated field. A sorted-numeric
+    /// update sets a single long value per document, identical to a numeric
+    /// update, so it shares the numeric buffering path but keeps its own type,
+    /// so that the write and read sides can apply the singleton wrapping.
+    dv_type: DocValuesType,
     is_numeric: bool,
     finished: bool,
 }
@@ -97,8 +102,8 @@ impl FieldUpdatesBuffer {
     /// Equivalent to the two public constructors
     /// `FieldUpdatesBuffer(Counter, NumericDocValuesUpdate, int)` and
     /// `FieldUpdatesBuffer(Counter, BinaryDocValuesUpdate, int)`
-    /// (`FieldUpdatesBuffer.java:82-107`) over the private common one
-    /// (`FieldUpdatesBuffer.java:63-78`). The kind of the update decides which:
+    /// (`FieldUpdatesBuffer.java:90-117`) over the private common one
+    /// (`FieldUpdatesBuffer.java:63-82`). The kind of the update decides which:
     /// an update without a value is numeric unless its doc-values type says
     /// binary.
     ///
@@ -113,17 +118,15 @@ impl FieldUpdatesBuffer {
         let is_numeric = match &initial_value.value {
             DocValuesUpdateValue::Numeric(_) => true,
             DocValuesUpdateValue::Binary(_) => false,
-            DocValuesUpdateValue::None => {
-                initial_value.doc_values_type != crate::index::DocValuesType::BINARY
-            }
+            DocValuesUpdateValue::None => initial_value.doc_values_type != DocValuesType::BINARY,
         };
-        // `initialValue.hasValue()` (`FieldUpdatesBuffer.java:76, 91, 103`).
+        // `initialValue.hasValue()` (`FieldUpdatesBuffer.java:80, 98, 110`).
         let has_value = initial_value.has_value();
         bytes_used.add_and_get(SELF_SHALLOW_SIZE);
         let mut term_values = BytesRefArray::new(Arc::clone(&bytes_used));
         term_values.append(initial_value.term.bytes())?;
         // `fields = new String[] {initialValue.term.field}`
-        // (`FieldUpdatesBuffer.java:73`): the field a buffered update records
+        // (`FieldUpdatesBuffer.java:77`): the field a buffered update records
         // is the field its *term* is looked up in, not the doc-values field it
         // updates.
         let fields = vec![Some(initial_value.term.field().to_string())];
@@ -153,6 +156,7 @@ impl FieldUpdatesBuffer {
             max_numeric: i64::MIN,
             min_numeric: i64::MAX,
             fields,
+            dv_type: initial_value.doc_values_type,
             is_numeric,
             finished: false,
         };
@@ -176,11 +180,18 @@ impl FieldUpdatesBuffer {
         Ok(buffer)
     }
 
+    /// Returns the doc-values type of the updated field.
+    ///
+    /// Equivalent to the package-private `FieldUpdatesBuffer.getType()`.
+    pub fn get_type(&self) -> DocValuesType {
+        self.dv_type
+    }
+
     /// Returns the largest numeric value buffered, or `0` when no update
     /// carried one.
     ///
     /// Equivalent to `FieldUpdatesBuffer.getMaxNumeric()`
-    /// (`FieldUpdatesBuffer.java:108-114`).
+    /// (`FieldUpdatesBuffer.java:119-125`).
     pub fn get_max_numeric(&self) -> i64 {
         debug_assert!(self.is_numeric);
         if self.min_numeric == i64::MAX && self.max_numeric == i64::MIN {
@@ -193,7 +204,7 @@ impl FieldUpdatesBuffer {
     /// carried one.
     ///
     /// Equivalent to `FieldUpdatesBuffer.getMinNumeric()`
-    /// (`FieldUpdatesBuffer.java:116-122`).
+    /// (`FieldUpdatesBuffer.java:127-133`).
     pub fn get_min_numeric(&self) -> i64 {
         debug_assert!(self.is_numeric);
         if self.min_numeric == i64::MAX && self.max_numeric == i64::MIN {
@@ -207,7 +218,7 @@ impl FieldUpdatesBuffer {
     /// from the first one.
     ///
     /// Equivalent to the package-private `FieldUpdatesBuffer.add(String, int,
-    /// int, boolean)` (`FieldUpdatesBuffer.java:125-169`).
+    /// int, boolean)` (`FieldUpdatesBuffer.java:136-180`).
     fn add(&mut self, field: &str, doc_up_to: i32, ord: i32, has_value: bool) {
         debug_assert!(!self.finished, "buffer was finished already");
         let ord_index = ord as usize;
@@ -281,7 +292,7 @@ impl FieldUpdatesBuffer {
     /// Buffers a numeric update.
     ///
     /// Equivalent to `FieldUpdatesBuffer.addUpdate(Term, long, int)`
-    /// (`FieldUpdatesBuffer.java:171-189`).
+    /// (`FieldUpdatesBuffer.java:182-200`).
     ///
     /// # Errors
     ///
@@ -323,12 +334,12 @@ impl FieldUpdatesBuffer {
     /// Buffers an update that clears the field.
     ///
     /// Equivalent to `FieldUpdatesBuffer.addNoValue(Term, int)`
-    /// (`FieldUpdatesBuffer.java:191-194`), which records `term.field`.
+    /// (`FieldUpdatesBuffer.java:202-205`), which records `term.field`.
     ///
     /// # Errors
     ///
     /// Propagates whatever appending the term raises. A finished buffer is
-    /// only asserted against, as in Java (`FieldUpdatesBuffer.java:125`).
+    /// only asserted against, as in Java (`FieldUpdatesBuffer.java:136`).
     pub fn add_no_value(&mut self, term: &Term, doc_up_to: i32) -> Result<()> {
         let ord = self.append(term)?;
         self.add(term.field(), doc_up_to, ord, false);
@@ -338,7 +349,7 @@ impl FieldUpdatesBuffer {
     /// Buffers a binary update.
     ///
     /// Equivalent to `FieldUpdatesBuffer.addUpdate(Term, BytesRef, int)`
-    /// (`FieldUpdatesBuffer.java:196-201`).
+    /// (`FieldUpdatesBuffer.java:207-212`).
     ///
     /// # Errors
     ///
@@ -369,7 +380,7 @@ impl FieldUpdatesBuffer {
     /// Appends the update's term and returns its ordinal.
     ///
     /// Equivalent to the private `FieldUpdatesBuffer.append(Term)`
-    /// (`FieldUpdatesBuffer.java:203-206`).
+    /// (`FieldUpdatesBuffer.java:214-217`).
     fn append(&mut self, term: &Term) -> Result<i32> {
         self.term_values.append(term.bytes())?;
         let ord = self.num_updates;
@@ -381,7 +392,7 @@ impl FieldUpdatesBuffer {
     /// documents selected by terms of one field, the terms are sorted (stably)
     /// so that they can be applied in term order.
     ///
-    /// Equivalent to `FieldUpdatesBuffer.finish()` (`FieldUpdatesBuffer.java:208-219`).
+    /// Equivalent to `FieldUpdatesBuffer.finish()` (`FieldUpdatesBuffer.java:219-230`).
     ///
     /// # Errors
     ///
@@ -409,7 +420,7 @@ impl FieldUpdatesBuffer {
     }
 
     /// Equivalent to `FieldUpdatesBuffer.assertTermAndDocInOrder()`
-    /// (`FieldUpdatesBuffer.java:221-246`).
+    /// (`FieldUpdatesBuffer.java:232-257`).
     fn assert_term_and_doc_in_order(&self) -> bool {
         let mut iterator = self
             .term_values
@@ -444,7 +455,7 @@ impl FieldUpdatesBuffer {
 
     /// Returns an iterator over the buffered updates.
     ///
-    /// Equivalent to `FieldUpdatesBuffer.iterator()` (`FieldUpdatesBuffer.java:248-253`).
+    /// Equivalent to `FieldUpdatesBuffer.iterator()` (`FieldUpdatesBuffer.java:256-261`).
     ///
     /// # Errors
     ///
@@ -477,7 +488,7 @@ impl FieldUpdatesBuffer {
     /// Returns whether every numeric update carries the same value.
     ///
     /// Equivalent to `FieldUpdatesBuffer.hasSingleValue()`
-    /// (`FieldUpdatesBuffer.java:260-263`): `isNumeric && numericValues.length
+    /// (`FieldUpdatesBuffer.java:268-271`): `isNumeric && numericValues.length
     /// == 1`. We only do this optimization for numerics so far.
     pub fn has_single_value(&self) -> bool {
         self.is_numeric
@@ -491,7 +502,7 @@ impl FieldUpdatesBuffer {
     /// carries none.
     ///
     /// Equivalent to `FieldUpdatesBuffer.getNumericValue(int)`
-    /// (`FieldUpdatesBuffer.java:265-270`). A binary buffer answers `0`, where
+    /// (`FieldUpdatesBuffer.java:273-278`). A binary buffer answers `0`, where
     /// Java would dereference its null `numericValues`.
     pub fn get_numeric_value(&self, index: usize) -> i64 {
         if let Some(has_values) = self.has_values.as_ref() {
@@ -510,7 +521,7 @@ impl FieldUpdatesBuffer {
 /// `String` of `string`'s UTF-16 length is charged.
 ///
 /// Equivalent to the private `FieldUpdatesBuffer.sizeOfString(String)`
-/// (`FieldUpdatesBuffer.java:80-82`).
+/// (`FieldUpdatesBuffer.java:90-92`).
 fn size_of_string(string: &str) -> i64 {
     STRING_SHALLOW_SIZE + string.encode_utf16().count() as i64 * 2
 }
@@ -519,7 +530,7 @@ fn size_of_string(string: &str) -> i64 {
 /// every update.
 ///
 /// Equivalent to the private static `FieldUpdatesBuffer.getArrayIndex(int, int)`
-/// (`FieldUpdatesBuffer.java:405-409`).
+/// (`FieldUpdatesBuffer.java:391-395`).
 fn get_array_index(array_length: usize, index: usize) -> usize {
     debug_assert!(
         array_length == 1 || array_length > index,
@@ -531,7 +542,7 @@ fn get_array_index(array_length: usize, index: usize) -> usize {
 /// One update, as [`BufferedUpdateIterator::next`] hands it out.
 ///
 /// Equivalent to `FieldUpdatesBuffer.BufferedUpdate`
-/// (`FieldUpdatesBuffer.java:273-303`), whose fields Java overwrites in place on
+/// (`FieldUpdatesBuffer.java:285-314`), whose fields Java overwrites in place on
 /// every `next()`; this port returns a fresh value.
 #[derive(Debug, Clone)]
 pub struct BufferedUpdate {
@@ -553,7 +564,7 @@ pub struct BufferedUpdate {
 /// buffer sorted its terms, in term order with repeated terms collapsed.
 ///
 /// Equivalent to `FieldUpdatesBuffer.BufferedUpdateIterator`
-/// (`FieldUpdatesBuffer.java:305-403`).
+/// (`FieldUpdatesBuffer.java:316-389`).
 pub struct BufferedUpdateIterator<'a> {
     buffer: &'a FieldUpdatesBuffer,
     term_values_iterator: BytesRefArrayIterator<'a>,
@@ -597,7 +608,7 @@ impl<'a> BufferedUpdateIterator<'a> {
     /// Moves to the next update, or returns `None` once every update has been
     /// consumed.
     ///
-    /// Equivalent to `BufferedUpdateIterator.next()` (`FieldUpdatesBuffer.java:337-366`).
+    /// Equivalent to `BufferedUpdateIterator.next()` (`FieldUpdatesBuffer.java:348-377`).
     ///
     /// # Errors
     ///
@@ -647,7 +658,7 @@ impl<'a> BufferedUpdateIterator<'a> {
     }
 
     /// Equivalent to the private `BufferedUpdateIterator.nextTerm()`
-    /// (`FieldUpdatesBuffer.java:368-389`).
+    /// (`FieldUpdatesBuffer.java:370-388`).
     fn next_term(&mut self) -> Result<Option<BytesRef>> {
         let Some(look_ahead) = self.look_ahead_term_iterator.as_mut() else {
             return self.term_values_iterator.next();
@@ -776,7 +787,7 @@ mod tests {
     }
 
     /// The constructor asks the first update `hasValue()`
-    /// (`FieldUpdatesBuffer.java:76, 91`): a first update without a value
+    /// (`FieldUpdatesBuffer.java:80, 98`): a first update without a value
     /// starts the `hasValues` bits, so the iterator reports it as a reset, and
     /// a later update with a value as a value.
     #[test]
@@ -798,11 +809,11 @@ mod tests {
 
     /// rmp #259: a binary reset (`BinaryDocValuesUpdate` without a value)
     /// goes through Java's binary constructor
-    /// (`FieldUpdatesBuffer.java:99-105`): the buffer is binary, takes binary
+    /// (`FieldUpdatesBuffer.java:107-112`): the buffer is binary, takes binary
     /// updates and refuses numeric ones, and iterates the reset without a
     /// value; a numeric reset (the positive control) stays numeric.
     /// `addUpdate(Term, long, int)` asserts `isNumeric`
-    /// (`FieldUpdatesBuffer.java:172`): a binary buffer fails it in a debug
+    /// (`FieldUpdatesBuffer.java:183`): a binary buffer fails it in a debug
     /// build; without assertions this port refuses the update.
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "self.is_numeric"))]
@@ -876,7 +887,7 @@ mod tests {
         buffer.finish().unwrap();
         assert!(buffer.finish().is_err(), "buffer was finished already");
         // Adding to a finished buffer is only asserted against
-        // (`FieldUpdatesBuffer.java:125`): an assertion failure under
+        // (`FieldUpdatesBuffer.java:136`): an assertion failure under
         // `debug_assertions`, as under Java's `-ea`.
         if cfg!(debug_assertions) {
             let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -1,10 +1,10 @@
 //! Portability tests for the `Object` and `Iterable` contract methods of the
-//! `document`, `search` and `geo` packages, against Apache Lucene Core 10.5.0.
+//! `document`, `search` and `geo` packages, against Apache Lucene Core 10.6.1.
 //!
 //! Every expected string in this file was **measured**, not written from the
 //! Java source: `tests/fixtures/java-codec-harness/src/main/java/org/apache/
 //! lucene/document/RuceneObjectContractFixture.java` constructs the same inputs
-//! against `lucene-core-10.5.0.jar` and prints what `toString()` returns, and
+//! against `lucene-core-10.6.1.jar` and prints what `toString()` returns, and
 //! the literals below are that output. Reproduce it with
 //!
 //! ```text

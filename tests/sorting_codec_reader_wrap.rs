@@ -7,7 +7,7 @@
 //! `DocValues.getNumeric`, `getSorted`, `getSortedNumeric` and `getSortedSet`
 //! — and a reader already in order is returned as-is under the new metadata.
 //! `SortingCodecReaderWrapFixture` (`tests/fixtures/java-codec-harness`, run
-//! with `java -cp lucene-core-10.5.0.jar SortingCodecReaderWrapFixture.java`)
+//! with `java -cp lucene-core-10.6.1.jar SortingCodecReaderWrapFixture.java`)
 //! wraps one five-document segment with every sort below and prints the
 //! resulting document order; Rucene must print the same. Two segments of
 //! document blocks, with and without a parent field, cover the block half of
@@ -263,13 +263,7 @@ fn rucene_report() -> String {
 }
 
 fn java_report() -> String {
-    let jar = Path::new(&std::env::var("HOME").unwrap())
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    let jar = jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          SortingCodecReaderWrapFixture.java",

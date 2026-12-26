@@ -2,6 +2,8 @@
 
 #![deny(unsafe_code)]
 
+use std::sync::Arc;
+
 use crate::index::Term;
 use crate::search::boolean_clause::Occur;
 use crate::search::query::Query;
@@ -23,13 +25,15 @@ pub trait QueryVisitor {
     /// Equivalent to
     /// `QueryVisitor.consumeTermsMatching(Query, String, Supplier<ByteRunAutomaton>)`,
     /// whose default delegates to [`visit_leaf`](Self::visit_leaf) for backward
-    /// compatibility. The Java `Supplier` becomes a closure so that building
-    /// the automaton stays lazy.
+    /// compatibility. The Java `Supplier` becomes a closure, so that building
+    /// the automaton stays lazy; the reference it returns is an [`Arc`], so
+    /// that a query can hand out the very automaton it holds, and `None` is
+    /// Java's `null`, which a query over an NFA supplies.
     fn consume_terms_matching(
         &mut self,
         query: &dyn Query,
         _field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         self.visit_leaf(query); // default impl for backward compatibility
     }
@@ -66,7 +70,7 @@ pub trait QueryVisitor {
     /// whose default returns `this` unless `occur` is
     /// [`Occur::MUST_NOT`], in which case it returns the empty visitor.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java returns a bare reference, which
+    /// **Divergence from Lucene 10.6.1.** Java returns a bare reference, which
     /// is either the same object or a shared immutable singleton. Rust cannot
     /// return "either a borrow of self or a static", so the result is boxed;
     /// the identity of the visitor — and therefore the state it accumulates —
@@ -95,7 +99,7 @@ impl<T: QueryVisitor + ?Sized> QueryVisitor for &mut T {
         &mut self,
         query: &dyn Query,
         field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<Arc<ByteRunAutomaton>>,
     ) {
         (**self).consume_terms_matching(query, field, automaton);
     }
@@ -153,7 +157,7 @@ impl QueryVisitor for EmptyQueryVisitor {
 ///
 /// Equivalent to the visitor returned by
 /// `QueryVisitor.termCollector(Set<Term>)`, which adds every consumed term to
-/// the caller's `Set` (`QueryVisitor.java:79-86`). As in Java the set is the
+/// the caller's `Set` (`QueryVisitor.java:92-99`). As in Java the set is the
 /// caller's choice: any collection that can be extended with terms. Lucene's
 /// callers pass a `java.util.HashSet`, whose iteration order
 /// [`JavaObjectHashSet`](crate::util::java_collections::JavaObjectHashSet)

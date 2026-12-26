@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.Randomness`
-//! (randomizedtesting 2.8.1, `Randomness.java`).
+//! (randomizedtesting 2.9.2, `Randomness.java`).
 
 use std::fmt;
 use std::sync::Arc;

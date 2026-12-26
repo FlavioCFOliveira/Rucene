@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.timeouts.Test009TimeoutOrNotIdenticalSequence`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): the random sequence
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): the random sequence
 //! does not depend on `@Timeout`.
 
 use std::sync::{Arc, LazyLock, Mutex};

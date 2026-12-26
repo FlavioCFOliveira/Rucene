@@ -31,6 +31,7 @@ pub mod bulk_scorer;
 pub mod byte_vector_similarity_query;
 pub mod byte_vector_similarity_values_source;
 pub mod caching_collector;
+pub mod caching_collector_manager;
 pub mod collection_terminated_exception;
 pub mod collector;
 pub mod combined_field_query;
@@ -67,6 +68,7 @@ pub mod double_values;
 pub mod double_values_source;
 pub mod double_values_source_rescorer;
 pub mod exact_phrase_matcher;
+pub mod explicit_vector_similarity_collector;
 pub mod field_comparator;
 pub mod field_comparator_source;
 pub mod field_doc;
@@ -124,12 +126,11 @@ pub mod multiset;
 pub mod named_matches;
 pub mod ngram_phrase_query;
 pub mod numeric_doc_values_range_query;
-pub mod numeric_field_stats;
 pub mod patience_knn_vector_query;
 pub mod phrase_matcher;
 pub mod phrase_positions;
 pub mod phrase_query;
-pub mod phrase_queue;
+mod phrase_queue;
 pub mod phrase_scorer;
 pub mod phrase_weight;
 pub mod point_in_set_query;
@@ -226,7 +227,7 @@ pub use similarities::{
     LMDirichletSimilarity, LMJelinekMercerSimilarity, LMSimilarity, LMStats, Lambda, LambdaDF,
     LambdaTTF, MultiSimilarity, NoNormalization, Normalization, NormalizationH1, NormalizationH2,
     NormalizationH3, NormalizationZ, PerFieldSimilarityWrapper, RawTFSimilarity, SimScorer,
-    Similarity, SimilarityBase, TFIDFSimilarity, TermStatistics,
+    Similarity, SimilarityBase, StableTflSimilarity, TFIDFSimilarity, TermStatistics,
 };
 pub use sloppy_phrase_matcher::SloppyPhraseMatcher;
 pub use sort::{
@@ -280,9 +281,13 @@ pub use boolean_weight::{BooleanWeight, WeightedBooleanClause};
 pub use boost_attribute::{BoostAttribute, BoostAttributeImpl, DEFAULT_BOOST};
 pub use boost_query::BoostQuery;
 pub use bulk_scorer::{BulkScorer, DefaultBulkScorer};
-pub use byte_vector_similarity_query::ByteVectorSimilarityQuery;
+#[allow(deprecated)]
+pub use byte_vector_similarity_query::{
+    Adaptive as ByteVectorSimilarityQueryAdaptive, Explicit as ByteVectorSimilarityQueryExplicit,
+};
 pub use byte_vector_similarity_values_source::ByteVectorSimilarityValuesSource;
 pub use caching_collector::{CachingCollector, NoOpCollector};
+pub use caching_collector_manager::CachingCollectorManager;
 pub use collection_terminated_exception::{
     CollectionError, CollectionResult, CollectionTerminatedException, TimeExceededException,
 };
@@ -326,7 +331,7 @@ pub use disjunction_score_block_boundary_propagator::{
 };
 pub use disjunction_scorer::{ByMatchCost, DisjunctionScorer, DisjunctionScorerImpl};
 pub use disjunction_sum_scorer::DisjunctionSumScorer;
-pub use doc_and_score_query::{find_segment_starts, DocAndScoreQuery};
+pub use doc_and_score_query::{find_segment_starts, DocAndScoreQuery, NoMatchExplainer};
 pub use doc_id_set_bulk_iterator::DocIdSetBulkIterator;
 pub use doc_id_stream::{CheckedIntConsumer, DocIdStream, RangeDocIdStream};
 pub use doc_values_range_iterator::DocValuesRangeIterator;
@@ -339,6 +344,8 @@ pub use double_values_source_rescorer::{
     DoubleValuesSourceRescorer, DoubleValuesSourceRescorerImpl,
 };
 pub use exact_phrase_matcher::{merge_impacts, ExactPhraseMatcher, MergedImpactsSource};
+#[allow(deprecated)]
+pub use explicit_vector_similarity_collector::ExplicitVectorSimilarityCollector;
 pub use field_comparator::{
     is_relevance_comparator, FieldComparator, RelevanceComparator, SharedFieldComparator,
     SharedLeafComparator, SlotComparator, SortValue, TermValComparator,
@@ -348,7 +355,10 @@ pub use field_doc::FieldDoc;
 pub use field_exists_query::FieldExistsQuery;
 pub use field_value_hit_queue::{Entry as FieldValueHitQueueEntry, FieldValueHitQueue};
 pub use filter_matches_iterator::FilterMatchesIterator;
-pub use float_vector_similarity_query::FloatVectorSimilarityQuery;
+#[allow(deprecated)]
+pub use float_vector_similarity_query::{
+    Adaptive as FloatVectorSimilarityQueryAdaptive, Explicit as FloatVectorSimilarityQueryExplicit,
+};
 pub use float_vector_similarity_values_source::FloatVectorSimilarityValuesSource;
 pub use full_precision_float_vector_similarity_values_source::FullPrecisionFloatVectorSimilarityValuesSource;
 pub use fuzzy_automaton_builder::FuzzyAutomatonBuilder;
@@ -428,7 +438,6 @@ pub use multiset::Multiset;
 pub use named_matches::{wrap_query, NamedMatches, NamedQuery};
 pub use ngram_phrase_query::NGramPhraseQuery;
 pub use numeric_doc_values_range_query::NumericDocValuesRangeQuery;
-pub use numeric_field_stats::{NumericFieldStats, Stats as NumericFieldStatsValues};
 pub use patience_knn_vector_query::PatienceKnnVectorQuery;
 pub use phrase_matcher::{
     DummyImpactsSource, IteratorWithImpacts, PhraseImpactsDISI, PhraseMatcher, SharedPostings,
@@ -437,7 +446,6 @@ pub use phrase_positions::PhrasePositions;
 pub use phrase_query::{
     term_positions_cost, Builder as PhraseQueryBuilder, PhraseQuery, PostingsAndFreq,
 };
-pub use phrase_queue::PhraseQueue;
 pub use phrase_scorer::PhraseScorer;
 pub use phrase_weight::{PhraseWeight, PhraseWeightImpl};
 pub use point_in_set_query::{PointFormatter, PointInSetQuery};

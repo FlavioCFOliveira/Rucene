@@ -1,10 +1,12 @@
 //! Port of `lucene/core/src/test/org/apache/lucene/search/TestIndexSortSortedNumericDocValuesRangeQuery.java`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use randomizedtesting::jdk::reflect::Class;
 use rucene::document::{
-    Document, IntPoint, LongPoint, SortedNumericDocValuesField, Store, StringField,
+    Document, IntPoint, LongPoint, NumericDocValuesField, NumericValue,
+    SortedNumericDocValuesField, Store, StoredField, StringField,
 };
 use rucene::error::Result;
 use rucene::index::index_writer_config::IndexWriterConfig;
@@ -12,9 +14,10 @@ use rucene::search::field_exists_query::FieldExistsQuery;
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::index_sort_sorted_numeric_doc_values_range_query::IndexSortSortedNumericDocValuesRangeQuery;
 use rucene::search::sort::MissingValue;
+use rucene::search::term_query::TermQuery;
 use rucene::search::{
-    query_to_string, BooleanQueryBuilder, MatchNoDocsQuery, Query, ScoreMode, Sort, SortField,
-    SortFieldType, SortedNumericSelectorType, SortedNumericSortField, Weight,
+    query_to_string, BooleanQueryBuilder, BoostQuery, MatchNoDocsQuery, Query, ScoreMode, Sort,
+    SortField, SortFieldType, SortedNumericSelectorType, SortedNumericSortField, Weight,
 };
 use rucene_test_framework::analysis::MockAnalyzer;
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
@@ -23,10 +26,11 @@ use rucene_test_framework::search::query_utils::QueryUtils;
 use rucene_test_framework::util::lucene_test_case::SuppressCodecs;
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
-use crate::core_search::support::assert_query_not_equals;
+use crate::core_search::support::term;
 use crate::core_search::test_boost_query::assert_query_equals;
 use crate::core_support::{
-    assert_equals, assert_equals_delta, assert_not_null, assert_null, class_annotated, random, test,
+    assert_equals, assert_equals_delta, assert_equals_msg, assert_not_null, assert_null,
+    class_annotated, random, test,
 };
 
 /// `TestIndexSortSortedNumericDocValuesRangeQuery`
@@ -60,7 +64,6 @@ pub fn class_def() -> Arc<Class> {
             test("testIndexSortMissingValues", test_index_sort_missing_values),
             test("testNoDocuments", test_no_documents),
             test("testRewriteExhaustiveRange", test_rewrite_exhaustive_range),
-            test("testRewriteFallbackQuery", test_rewrite_fallback_query),
             test("testNoIndexSort", test_no_index_sort),
             test("testIndexSortOnWrongField", test_index_sort_on_wrong_field),
             test("testOtherSortTypes", test_other_sort_types),
@@ -74,6 +77,36 @@ pub fn class_def() -> Arc<Class> {
             test(
                 "testRandomCountWithBkdDesc",
                 test_random_count_with_bkd_desc,
+            ),
+            test(
+                "testRewriteFallbackToMatchNone",
+                test_rewrite_fallback_to_match_none,
+            ),
+            test(
+                "testRewriteFallbackReWrapped",
+                test_rewrite_fallback_re_wrapped,
+            ),
+            test(
+                "testRewriteFallbackToFieldExists",
+                test_rewrite_fallback_to_field_exists,
+            ),
+            test(
+                "testCountWithMultiValuedField",
+                test_count_with_multi_valued_field,
+            ),
+            test(
+                "testBlocksChildrenWithoutValue",
+                test_blocks_children_without_value,
+            ),
+            test(
+                "testBlocksChildrenWithValue",
+                test_blocks_children_with_value,
+            ),
+            test("testNoOpPrimarySort", test_no_op_primary_sort),
+            test("testMissingPrimarySort", test_missing_primary_sort),
+            test(
+                "testSingleValuedSortedNumericUsesTheIndexSort",
+                test_single_valued_sorted_numeric_uses_the_index_sort,
             ),
         ],
         |b| {
@@ -555,39 +588,6 @@ fn test_rewrite_exhaustive_range() -> Result<()> {
     Ok(())
 }
 
-fn test_rewrite_fallback_query() -> Result<()> {
-    let dir = LuceneTestCase::new_directory();
-    let writer = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
-    writer.add_document(&Document::new())?;
-    let reader = writer.get_reader()?;
-
-    // Create an (unrealistic) fallback query that is sure to be rewritten.
-    let fallback_query: Arc<dyn Query> = Arc::new(BooleanQueryBuilder::new().build());
-    let query: Arc<dyn Query> = Arc::new(IndexSortSortedNumericDocValuesRangeQuery::new(
-        "field",
-        1,
-        42,
-        fallback_query,
-    ));
-
-    let rewritten_query = rewrite_once(&query, &LuceneTestCase::new_searcher(Arc::clone(&reader)))?;
-    assert_query_not_equals(&query, &rewritten_query);
-    // MatcherAssert.assertThat(rewrittenQuery, instanceOf(IndexSortSortedNumericDocValuesRangeQuery.class))
-    let range_query = rewritten_query
-        .as_any()
-        .downcast_ref::<IndexSortSortedNumericDocValuesRangeQuery>();
-    randomizedtesting::junit::Assert::assert_true(range_query.is_some());
-
-    let range_query = range_query.expect("instanceOf checked");
-    let expected: Arc<dyn Query> = Arc::new(MatchNoDocsQuery::instance());
-    assert_query_equals(&expected, range_query.get_fallback_query());
-
-    writer.close()?;
-    reader.close()?;
-    dir.close()?;
-    Ok(())
-}
-
 /// Test that the index sort optimization not activated if there is no index sort.
 fn test_no_index_sort() -> Result<()> {
     let dir = LuceneTestCase::new_directory();
@@ -1031,5 +1031,359 @@ fn add_doc_with_bkd(
         doc.add(LongPoint::new(field.to_string(), &[value])?);
         index_writer.add_document(&doc)?;
     }
+    Ok(())
+}
+
+fn test_rewrite_fallback_to_match_none() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
+    writer.add_document(&Document::new())?;
+    let reader = writer.get_reader()?;
+
+    // An empty BooleanQuery rewrites to a MatchNoDocsQuery; the wrapper matches the same docs as
+    // its fallback, so it collapses to that MatchNoDocsQuery instead of re-wrapping it.
+    let fallback_query: Arc<dyn Query> = Arc::new(BooleanQueryBuilder::new().build());
+    let query: Arc<dyn Query> = Arc::new(IndexSortSortedNumericDocValuesRangeQuery::new(
+        "field",
+        1,
+        42,
+        fallback_query,
+    ));
+    let expected: Arc<dyn Query> = Arc::new(MatchNoDocsQuery::instance());
+    assert_query_equals(
+        &expected,
+        &rewrite_once(&query, &LuceneTestCase::new_searcher(Arc::clone(&reader)))?,
+    );
+
+    writer.close()?;
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+fn test_rewrite_fallback_re_wrapped() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
+    writer.add_document(&Document::new())?;
+    let reader = writer.get_reader()?;
+
+    // A fallback that rewrites to a non-terminal query (BoostQuery with boost 1 unwraps to its
+    // inner query) keeps the index-sort wrapper, now wrapping the rewritten fallback.
+    let inner: Arc<dyn Query> = Arc::new(TermQuery::new(term("field", "x")));
+    let fallback_query: Arc<dyn Query> = Arc::new(BoostQuery::new(Arc::clone(&inner), 1.0)?);
+    let query: Arc<dyn Query> = Arc::new(IndexSortSortedNumericDocValuesRangeQuery::new(
+        "field",
+        1,
+        42,
+        fallback_query,
+    ));
+
+    let rewritten_query = rewrite_once(&query, &LuceneTestCase::new_searcher(Arc::clone(&reader)))?;
+    // assertThat(rewrittenQuery, instanceOf(IndexSortSortedNumericDocValuesRangeQuery.class))
+    let range_query = rewritten_query
+        .as_any()
+        .downcast_ref::<IndexSortSortedNumericDocValuesRangeQuery>();
+    randomizedtesting::junit::Assert::assert_true(range_query.is_some());
+    assert_query_equals(
+        &inner,
+        range_query
+            .expect("instanceOf checked")
+            .get_fallback_query(),
+    );
+
+    writer.close()?;
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+fn test_rewrite_fallback_to_field_exists() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = RandomIndexWriter::new_with_mock_analyzer(&*random(), dir.as_directory())?;
+    // Indexed (skip-indexed) sorted-numeric field on all docs but one, so the field is sparse and
+    // its values span [100, 109].
+    for i in 0..10 {
+        let mut doc = Document::new();
+        if i != 5 {
+            doc.add(SortedNumericDocValuesField::indexed_field("field", 100 + i));
+        }
+        writer.add_document(&doc)?;
+    }
+    let reader = writer.get_reader()?;
+
+    // A range covering every value of the sparse field: the fallback rewrites to a
+    // FieldExistsQuery, which the index-sort query must return directly rather than re-wrapping.
+    let query = create_query("field", 0, 250);
+    let expected: Arc<dyn Query> = Arc::new(FieldExistsQuery::new("field"));
+    assert_query_equals(
+        &expected,
+        &rewrite_once(&query, &LuceneTestCase::new_searcher(Arc::clone(&reader)))?,
+    );
+
+    writer.close()?;
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// `Weight#count` must not use the index sort when a document has multiple
+/// values: the index sort only reflects one value per document (the min by
+/// default), but the range query matches a document if any of its values is in
+/// range.
+fn test_count_with_multi_valued_field() -> Result<()> {
+    for with_missing_doc in [false, true] {
+        let dir = LuceneTestCase::new_directory();
+        let writer = sorted_writer(
+            &dir,
+            sort_of(SortedNumericSortField::new("field", SortFieldType::Long)?)?,
+        )?;
+
+        if with_missing_doc {
+            // sorts as the missing value 0, which is outside the query range
+            writer.add_document(&create_missing_value_document()?)?;
+        }
+        // these sort by their min value (1, 2 and 60) but match [50, 200] through their max value
+        for values in [[1, 100], [2, 3], [60, 70]] {
+            let mut doc = Document::new();
+            for value in values {
+                doc.add(SortedNumericDocValuesField::new("field", value));
+            }
+            writer.add_document(&doc)?;
+        }
+        writer.force_merge(1)?;
+
+        let reader = writer.get_reader()?;
+        let searcher = LuceneTestCase::new_searcher_wrap(Arc::clone(&reader), false);
+
+        let query = create_query("field", 50, 200);
+        assert_equals(
+            &2,
+            &searcher.count(SortedNumericDocValuesField::new_slow_range_query(
+                "field", 50, 200,
+            ))?,
+        );
+        assert_equals(&2, &searcher.count(Arc::clone(&query))?);
+
+        // the index sort can't be used and the fallback has no cheap count
+        let weight = query.create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)?;
+        for context in &Arc::clone(searcher.get_index_reader()).leaves()? {
+            assert_equals(&-1, &weight.count(context)?);
+        }
+
+        writer.close()?;
+        drop((weight, searcher));
+        reader.close()?;
+        dir.close()?;
+    }
+    Ok(())
+}
+
+/// With a parent field only the blocks are sorted, by the sort key of their
+/// parent, so the values by doc ID don't follow the sort order. Neither the
+/// doc values binary search nor the doc-ID range derived from the points can be
+/// used then.
+fn test_blocks_children_without_value() -> Result<()> {
+    // blocks [child, parent] with the parents added as 20, 10, 30; sorted by parent value, the
+    // values by doc ID are [missing, 10, missing, 20, missing, 30]
+    for with_points in [false, true] {
+        do_test_blocks(
+            with_points,
+            &[[0, -1, 1, 20], [2, -1, 3, 10], [4, -1, 5, 30]],
+            &[-1, 20, -1, 10, -1, 30],
+            10,
+            30,
+        )?;
+    }
+    Ok(())
+}
+
+fn test_blocks_children_with_value() -> Result<()> {
+    // blocks [child 2, parent 1] and [child 0, parent 0]: values by doc ID are [0, 0, 2, 1]
+    for with_points in [false, true] {
+        do_test_blocks(
+            with_points,
+            &[[0, 2, 1, 1], [2, 0, 3, 0]],
+            &[2, 1, 0, 0],
+            0,
+            2,
+        )?;
+    }
+    Ok(())
+}
+
+/// `blocks` holds one `{child id, child value, parent id, parent value}` per
+/// block; a negative value means the document has no value. `values_by_id` is
+/// the value of each document, by id, with -1 for none.
+fn do_test_blocks(
+    with_points: bool,
+    blocks: &[[i64; 4]],
+    values_by_id: &[i64],
+    min_value: i64,
+    max_value: i64,
+) -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let iwc = mock_iwc();
+    iwc.set_parent_field(Some("parent".to_string()));
+    iwc.set_index_sort(sort_of(SortedNumericSortField::new(
+        "field",
+        SortFieldType::Long,
+    )?)?)?;
+    let writer = RandomIndexWriter::new_with_config(&*random(), dir.as_directory(), iwc)?;
+    for block in blocks {
+        let child = block_document(block[0], block[1], with_points)?;
+        let parent = block_document(block[2], block[3], with_points)?;
+        writer.add_documents(&vec![child, parent])?;
+    }
+    writer.force_merge(1)?;
+    let reader = writer.get_reader()?;
+    let searcher = LuceneTestCase::new_searcher_wrap(Arc::clone(&reader), false);
+
+    for lower in min_value - 1..=max_value + 1 {
+        for upper in lower..=max_value + 1 {
+            let mut expected: BTreeSet<i32> = BTreeSet::new();
+            for (id, &value) in values_by_id.iter().enumerate() {
+                if value >= 0 && value >= lower && value <= upper {
+                    expected.insert(id as i32);
+                }
+            }
+            let query = create_query("field", lower, upper);
+            let mut actual: BTreeSet<i32> = BTreeSet::new();
+            let stored_fields = searcher.stored_fields()?;
+            for score_doc in &searcher.search(Arc::clone(&query), 10)?.score_docs {
+                let doc = stored_fields.document(score_doc.doc)?;
+                match doc.get_field("id").and_then(|f| f.numeric_value()) {
+                    Some(NumericValue::Int(id)) => {
+                        actual.insert(id);
+                    }
+                    other => panic!("no int id: {other:?}"),
+                }
+            }
+            let message = format!("withPoints={with_points} [{lower},{upper}]");
+            assert_equals_msg(Some(&message), &expected, &actual);
+            assert_equals_msg(
+                Some(&message),
+                &(expected.len() as i32),
+                &searcher.count(query)?,
+            );
+        }
+    }
+
+    writer.close()?;
+    drop(searcher);
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// One document of a block, with `addValue(doc, value, withPoints)`.
+fn block_document(id: i64, value: i64, with_points: bool) -> Result<Document> {
+    let mut doc = Document::new();
+    doc.add(StoredField::new_number("id", NumericValue::Int(id as i32))?);
+    if value >= 0 {
+        doc.add(SortedNumericDocValuesField::new("field", value));
+        if with_points {
+            doc.add(LongPoint::new("field", &[value])?);
+        }
+    }
+    Ok(doc)
+}
+
+/// `new SortField(field, SortField.Type.LONG)`.
+fn long_sort_field(field: &str) -> Result<SortField> {
+    SortField::new(Some(field.to_string()), SortFieldType::Long)
+}
+
+/// `Weight.scorer` of every leaf: not null, and without a two-phase iterator.
+fn assert_no_two_phase(searcher: &IndexSearcher, query: &Arc<dyn Query>, msg: &str) -> Result<()> {
+    let weight = query.create_weight(searcher, ScoreMode::TOP_SCORES, 1.0)?;
+    for context in &Arc::clone(searcher.get_index_reader()).leaves()? {
+        let mut scorer = weight.scorer(context)?;
+        assert_not_null(&scorer.as_ref().map(|_| ()));
+        randomizedtesting::junit::Assert::assert_true_msg(
+            msg,
+            scorer
+                .as_mut()
+                .expect("not null")
+                .two_phase_iterator()
+                .is_none(),
+        );
+    }
+    Ok(())
+}
+
+/// The body `testNoOpPrimarySort` and `testMissingPrimarySort` share.
+fn do_test_secondary_sort(with_constant_primary: bool, msg: &str) -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let iw = sorted_writer(
+        &dir,
+        Sort::new_fields(vec![long_sort_field("field1")?, long_sort_field("field2")?])?,
+    )?;
+    for i in 0..10 {
+        let mut doc = Document::new();
+        if with_constant_primary {
+            // constant; skip index present
+            doc.add(NumericDocValuesField::indexed_field("field1", 42));
+        }
+        doc.add(NumericDocValuesField::indexed_field("field2", i)); // varying
+        iw.add_document(&doc)?;
+    }
+    iw.force_merge(1)?;
+    let reader = iw.get_reader()?;
+    let searcher = LuceneTestCase::new_searcher(Arc::clone(&reader));
+    iw.close()?;
+
+    assert_no_two_phase(&searcher, &create_query("field2", 3, 7), msg)?;
+
+    drop(searcher);
+    reader.close()?;
+    dir.close()?;
+    Ok(())
+}
+
+/// Verifies that the binary-search optimization activates when the primary
+/// index sort field has a single constant value (detected as a no-op via its
+/// skip index), promoting the secondary field to effective primary and enabling
+/// direct doc-ID range iteration without a two-phase iterator.
+fn test_no_op_primary_sort() -> Result<()> {
+    do_test_secondary_sort(
+        true,
+        "binary-search optimization should be active when primary sort is a no-op",
+    )
+}
+
+/// Verifies that the binary-search optimization activates when the primary
+/// index sort field has no values in the segment at all (detected as a no-op
+/// via `FieldInfos`), promoting the secondary field to effective primary.
+fn test_missing_primary_sort() -> Result<()> {
+    do_test_secondary_sort(
+        false,
+        "binary-search optimization should be active when primary sort field has no values",
+    )
+}
+
+/// Not in Lucene: a `SORTED_NUMERIC` field with one value per document unwraps
+/// to numeric values, so the query takes its index-sort path. Its fallback, over
+/// a field without a skip index, has a two-phase iterator.
+fn test_single_valued_sorted_numeric_uses_the_index_sort() -> Result<()> {
+    let dir = LuceneTestCase::new_directory();
+    let writer = sorted_writer(
+        &dir,
+        sort_of(SortedNumericSortField::new("field", SortFieldType::Long)?)?,
+    )?;
+    for i in 0..10 {
+        writer.add_document(&create_document("field", i))?;
+    }
+    writer.force_merge(1)?;
+    let reader = writer.get_reader()?;
+    let searcher = LuceneTestCase::new_searcher_wrap(Arc::clone(&reader), false);
+    let query = create_query("field", 3, 7);
+    assert_no_two_phase(&searcher, &query, "the index-sort path was not taken")?;
+    let weight = query.create_weight(&searcher, ScoreMode::COMPLETE_NO_SCORES, 1.0)?;
+    let leaves = Arc::clone(searcher.get_index_reader()).leaves()?;
+    assert_equals(&5, &weight.count(&leaves[0])?);
+    writer.close()?;
+    drop((leaves, weight, searcher));
+    reader.close()?;
+    dir.close()?;
     Ok(())
 }

@@ -204,7 +204,7 @@ pub(crate) fn read_lines(text: &str) -> Vec<String> {
 /// `org.apache.lucene.analysis.WordlistLoader#getLines(InputStream, Charset)`.
 pub fn get_lines<R: std::io::Read>(stream: R, char_set: &str) -> Result<Vec<String>> {
     let decoded = crate::util::IOUtils::get_decoding_reader(stream, char_set)?;
-    let text = decoded.into_inner();
+    let text = decoded.read_to_string()?;
 
     let mut lines: Vec<String> = Vec::new();
     for line in read_lines(&text) {
@@ -336,25 +336,17 @@ impl<'r> LineReader<'r> {
 /// Java's `try (BufferedReader br = getBufferedReader(reader)) { ... }` does:
 /// a close failure after a body failure is suppressed into the body failure.
 fn with_lines(reader: &mut dyn CharReader, mut body: impl FnMut(&str)) -> Result<()> {
-    let read = {
-        let mut lines = LineReader::new(&mut *reader);
-        loop {
-            match lines.read_line() {
-                Ok(Some(line)) => body(&line),
-                Ok(None) => break Ok(()),
-                Err(e) => break Err(e),
+    crate::util::IOUtils::try_with_resource(
+        reader,
+        |reader| {
+            let mut lines = LineReader::new(reader);
+            while let Some(line) = lines.read_line()? {
+                body(&line);
             }
-        }
-    };
-    let closed = reader.close();
-    match (read, closed) {
-        (Ok(()), closed) => closed,
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
-    }
+            Ok(())
+        },
+        |reader| reader.close(),
+    )
 }
 
 /// Reads lines from `reader` into a new, unmodifiable [`CharArraySet`],
@@ -532,13 +524,18 @@ pub fn get_snowball_word_set_stream(
     get_snowball_word_set_reader(&mut reader)
 }
 
-/// `IOUtils.getDecodingReader(stream, charset)` as a [`CharReader`].
+/// `IOUtils.getDecodingReader(stream, charset)` as a [`CharReader`], which
+/// `stream`, not being `Send`, cannot back itself: its text is read here. The
+/// callers return nothing of a stream that fails, so an error raised here is
+/// the one they would raise while reading.
 fn decoding_reader(
     stream: &mut dyn std::io::Read,
     charset: &str,
 ) -> Result<crate::analysis::StringCharReader> {
-    let decoded = crate::util::IOUtils::get_decoding_reader(stream, charset)?;
-    Ok(crate::analysis::StringCharReader::new(decoded.into_inner()))
+    let mut decoded = crate::util::IOUtils::get_decoding_reader(stream, charset)?;
+    Ok(crate::analysis::StringCharReader::from_utf16(
+        decoded.read_to_end()?,
+    ))
 }
 
 #[cfg(test)]

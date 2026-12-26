@@ -189,6 +189,10 @@ impl SlotComparator for LongComparator {
         self.base.disable_skipping();
     }
 
+    fn disable_leaf_skipping(&mut self, leaf: &mut NumericLeafState) {
+        leaf.disable_skipping();
+    }
+
     fn set_bottom(&mut self, leaf: &mut NumericLeafState, slot: i32) -> Result<()> {
         self.bottom = self.values[slot as usize];
         self.base.set_bottom(

@@ -1,6 +1,6 @@
 //! The RAM the five doc-values writers charge while documents are buffered.
 //!
-//! Pins rmp #192 rows 64 and 66-69 against Apache Lucene Core 10.5.0: the
+//! Pins rmp #192 rows 64 and 66-69 against Apache Lucene Core 10.6.1: the
 //! writers buffer their values in `PackedLongValues` builders and a
 //! `PagedBytes` (`NumericDocValuesWriter.java`, `BinaryDocValuesWriter.java`,
 //! `SortedDocValuesWriter.java`, `SortedNumericDocValuesWriter.java`,
@@ -13,7 +13,7 @@
 //! # Where the expected values come from
 //!
 //! `DocValuesRamFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar DocValuesRamFixture.java`) builds one
+//! (`java -cp lucene-core-10.6.1.jar DocValuesRamFixture.java`) builds one
 //! writer of each kind as `IndexingChain.initializeFieldInfo` does — one shared
 //! `Counter`, and one `ByteBlockPool` over a `DirectTrackingAllocator` of it for
 //! the two sorted kinds — feeds them the same values, and prints the counter
@@ -43,15 +43,7 @@ use rucene::util::ByteBlockPool;
 const DOCS: i32 = 400;
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, "lucene-core")
 }
 
 fn field(name: &str, number: i32, doc_values_type: DocValuesType) -> FieldInfo {

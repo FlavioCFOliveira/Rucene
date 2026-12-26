@@ -16,7 +16,7 @@ use crate::util::BitUtil;
 /// [`crate::util::vector_util`] reaches them, as Java's `VectorUtil` does,
 /// through the `VectorUtilSupport` of the selected provider.
 ///
-/// # Divergence from Lucene 10.5.0
+/// # Divergence from Lucene 10.6.1
 ///
 /// Lucene declares this class package-private. Rust has no package visibility,
 /// and the type must be nameable for
@@ -64,7 +64,7 @@ impl DefaultVectorUtilSupport {
     /// `DefaultVectorUtilSupport.int4BitDotProductImpl(byte[], byte[])`.
     ///
     /// Lucene only asserts that `q` is exactly four times as long as `d`
-    /// (`DefaultVectorUtilSupport.java:285`); the port keeps that as a
+    /// (`DefaultVectorUtilSupport.java:293`); the port keeps that as a
     /// `debug_assert!`, and [`crate::util::vector_util::int4_bit_dot_product`]
     /// performs the argument check, as `VectorUtil.int4BitDotProduct` does.
     ///
@@ -87,7 +87,7 @@ impl DefaultVectorUtilSupport {
     /// shifted appropriately.
     ///
     /// Lucene only asserts that `q` is exactly twice as long as `d`
-    /// (`DefaultVectorUtilSupport.java:304`); the port keeps that as a
+    /// (`DefaultVectorUtilSupport.java:312`); the port keeps that as a
     /// `debug_assert!`, and [`crate::util::vector_util::int4_dibit_dot_product`]
     /// performs the argument check, as `VectorUtil.int4DibitDotProduct` does.
     ///
@@ -226,7 +226,7 @@ pub(crate) fn java_math_max(a: f32, b: f32) -> f32 {
 /// The scalar quantizer stores the result in a byte, so the difference is
 /// directly observable in the quantized vector.
 #[inline]
-fn java_math_round(a: f32) -> i32 {
+pub(crate) fn java_math_round(a: f32) -> i32 {
     /// `FloatConsts.SIGNIFICAND_WIDTH`.
     const SIGNIFICAND_WIDTH: i32 = 24;
     /// `FloatConsts.EXP_BIAS`.
@@ -546,6 +546,15 @@ impl VectorUtilSupport for DefaultVectorUtilSupport {
         Ok(total)
     }
 
+    fn int4_unpack(&self, packed: &[u8], unpacked: &mut [u8]) -> Result<()> {
+        check_single_packed(unpacked, packed)?;
+        for i in 0..packed.len() {
+            unpacked[i] = packed[i] >> 4;
+            unpacked[packed.len() + i] = packed[i] & 0x0F;
+        }
+        Ok(())
+    }
+
     fn cosine_bytes(&self, a: &[u8], b: &[u8]) -> Result<f32> {
         check_same_dimensions(a, b)?;
         let mut sum: i32 = 0;
@@ -689,15 +698,16 @@ impl VectorUtilSupport for DefaultVectorUtilSupport {
         min_score_inclusive: f64,
         up_to: usize,
     ) -> usize {
+        // PERF: slices of the same length, so that each entry is bounds-checked
+        // where it is written only.
+        let docs = &mut doc_buffer[..up_to];
+        let scores = &mut score_buffer[..up_to];
         let mut new_size = 0usize;
-        for i in 0..up_to {
-            let doc = doc_buffer[i];
-            let score = score_buffer[i];
-            doc_buffer[new_size] = doc;
-            score_buffer[new_size] = score;
-            if score >= min_score_inclusive {
-                new_size += 1;
-            }
+        for i in 0..docs.len() {
+            let score = scores[i];
+            docs[new_size] = docs[i];
+            scores[new_size] = score;
+            new_size += usize::from(score >= min_score_inclusive);
         }
         new_size
     }

@@ -1,4 +1,4 @@
-//! This crate ports Apache Lucene 10.5.0 `lucene/spatial3d` to Rust: shapes on
+//! This crate ports Apache Lucene 10.6.1 `lucene/spatial3d` to Rust: shapes on
 //! the surface of a sphere or ellipsoid modelled with 3D planar geometry
 //! (`geom`), and the `Geo3DPoint` field, its doc values, sorts and queries.
 //!

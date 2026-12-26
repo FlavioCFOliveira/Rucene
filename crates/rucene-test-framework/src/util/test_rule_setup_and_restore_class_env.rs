@@ -23,12 +23,8 @@
 //! * `Locale.setDefault` and `TimeZone.setDefault` set the port's default
 //!   slots ([`crate::jdk::locale::set_default`],
 //!   `LuceneTestCase::set_default_time_zone`); a Rust process has no JVM
-//!   default to save, so the saved value of a slot never set is "unset", and
-//!   `after()` restores that.
-//! * `TimeZone.getTimeZone(tests.timezone)` resolves the IDs of
-//!   `TimeZone.getAvailableIDs()`; any other ID gives `GMT`, as Java gives
-//!   for an unknown ID, including the custom `GMT±hh:mm` IDs Java parses
-//!   (the port's `TimeZone` holds an available ID only).
+//!   default locale to save, so the saved value of a locale never set is
+//!   "unset", and `after()` restores that.
 //! * `Codec.forName`, `PostingsFormat.forName` and `DocValuesFormat.forName`
 //!   read the global registries, which `LuceneTestCase`'s class
 //!   initialisation reloads with this crate's service providers
@@ -184,7 +180,7 @@ impl Codec for WiredAssertingCodec {
 pub struct ClassEnv {
     saved_codec: Option<Arc<dyn Codec>>,
     saved_locale: Option<Option<Locale>>,
-    saved_time_zone: Option<Option<TimeZone>>,
+    saved_time_zone: Option<TimeZone>,
     saved_info_stream: Option<Arc<dyn InfoStream>>,
     /// `locale`.
     pub locale: Option<Locale>,
@@ -535,7 +531,7 @@ impl AbstractBeforeAfterRule for TestRuleSetupAndRestoreClassEnv {
             locale::set_default(saved);
         }
         if let Some(saved) = env.saved_time_zone {
-            LuceneTestCase::set_default_time_zone(saved);
+            LuceneTestCase::set_default_time_zone(Some(saved));
         }
     }
 }

@@ -27,7 +27,6 @@ use rucene::search::abstract_multi_term_query_constant_score_wrapper::BOOLEAN_RE
 use rucene::search::index_searcher::IndexSearcher;
 use rucene::search::multi_term_query::doc_values_rewrite;
 use rucene::search::query_visitor::QueryVisitor;
-use rucene::search::sort::{Sort, SortField};
 use rucene::search::term_query::TermQuery;
 use rucene::search::{
     query_to_string, BooleanQueryBuilder, BoostQuery, ConstantScoreQuery, Occur, Query,
@@ -35,15 +34,18 @@ use rucene::search::{
 };
 use rucene::util::automaton::{ByteRunAutomaton, ByteRunnable};
 use rucene::util::bytes_ref_array::BytesRefIterator;
-use rucene::util::{Accountable, BytesRef};
+use rucene::util::{Accountable, BytesRef, FixedBitSet};
 use rucene_test_framework::index::random_index_writer::RandomIndexWriter;
+use rucene_test_framework::search::fixed_bit_set_collector::FixedBitSetCollector;
 use rucene_test_framework::search::query_utils::QueryUtils;
+use rucene_test_framework::util::lucene_test_case::Nightly;
 use rucene_test_framework::util::ram_usage_tester::{ModelBuilder, RamUsageTester};
 use rucene_test_framework::util::{LuceneTestCase, TestUtil};
 
 use crate::core_search::support::assert_query_equals;
 use crate::core_support::{
-    assert_equals, assert_equals_delta, assert_not_null, assert_null, class, random, test,
+    assert_equals, assert_equals_delta, assert_not_equals, assert_not_null, assert_null, class,
+    random, test,
 };
 
 /// `TestTermInSetQuery`.
@@ -52,7 +54,8 @@ pub fn class_def() -> Arc<Class> {
         "org.apache.lucene.search.TestTermInSetQuery",
         vec![
             test("testAllDocsInFieldTerm", test_all_docs_in_field_term),
-            test("testDuel", test_duel),
+            // TODO: incredibly slow
+            test("testDuel", test_duel).annotate(Nightly),
             test(
                 "testReturnsNullScoreSupplier",
                 test_returns_null_score_supplier,
@@ -182,7 +185,10 @@ fn test_duel() -> Result<()> {
         }
         iw.commit()?;
         let reader = iw.get_reader()?;
-        let searcher = LuceneTestCase::new_searcher(Arc::clone(&reader));
+        let mut searcher = LuceneTestCase::new_searcher(Arc::clone(&reader));
+        // This test checks query equivalence, not query-cache behavior. Keep the randomized
+        // test-framework searcher, but avoid retaining cached doc-id sets across iterations.
+        searcher.set_query_cache(None);
         iw.close()?;
 
         if reader.num_docs() == 0 {
@@ -390,28 +396,37 @@ fn assert_same_matches(
     scores: bool,
 ) -> Result<()> {
     let max_doc = searcher.get_index_reader().max_doc();
-    // `Sort.RELEVANCE` and `Sort.INDEXORDER`.
-    let sort = || -> Result<Sort> {
-        if scores {
-            Ok(Sort::new())
-        } else {
-            Sort::new_fields(vec![SortField::FIELD_DOC])
-        }
-    };
-    let td1 = searcher.search_with_sort(q1, max_doc, &sort()?)?;
-    let td2 = searcher.search_with_sort(q2, max_doc, &sort()?)?;
-    assert_equals(&td1.total_hits.value(), &td2.total_hits.value());
-    for i in 0..td1.score_docs.len() {
-        assert_equals(&td1.score_docs[i].doc(), &td2.score_docs[i].doc());
-        if scores {
+    if scores {
+        let td1 = searcher.search(q1, max_doc)?;
+        let td2 = searcher.search(q2, max_doc)?;
+
+        assert_equals(&td1.total_hits.value(), &td2.total_hits.value());
+        for i in 0..td1.score_docs.len() {
+            assert_equals(&td1.score_docs[i].doc, &td2.score_docs[i].doc);
             assert_equals_delta(
-                f64::from(td1.score_docs[i].score()),
-                f64::from(td2.score_docs[i].score()),
+                f64::from(td1.score_docs[i].score),
+                f64::from(td2.score_docs[i].score),
                 10e-7,
             );
         }
+    } else {
+        // For no-score comparisons, only doc-id set equality matters. Avoid materializing
+        // all hits as sorted TopDocs for every query pair.
+        let matches1 = collect_matches(searcher, q1, max_doc)?;
+        let matches2 = collect_matches(searcher, q2, max_doc)?;
+
+        Assert::assert_true(matches1 == matches2);
     }
     Ok(())
+}
+
+/// `private static FixedBitSet collectMatches(IndexSearcher searcher, Query query, int maxDoc)`.
+fn collect_matches(
+    searcher: &IndexSearcher,
+    query: Arc<dyn Query>,
+    max_doc: i32,
+) -> Result<FixedBitSet> {
+    searcher.search_with_manager(query, &FixedBitSetCollector::create_manager(max_doc))
 }
 
 /// Port of `TestTermInSetQuery.testHashCodeAndEquals`.
@@ -439,12 +454,12 @@ fn test_hash_code_and_equals() -> Result<()> {
 
     let tq1 = TermInSetQuery::new("thing", vec![nbr("apple")])?;
     let tq2 = TermInSetQuery::new("thing", vec![nbr("orange")])?;
-    Assert::assert_false(tq1.query_hash() == tq2.query_hash());
+    assert_not_equals(&tq1.query_hash(), &tq2.query_hash());
 
     // different fields with the same term should have differing hashcodes
     let tq1 = TermInSetQuery::new("thing", vec![nbr("apple")])?;
     let tq2 = TermInSetQuery::new("thing2", vec![nbr("apple")])?;
-    Assert::assert_false(tq1.query_hash() == tq2.query_hash());
+    assert_not_equals(&tq1.query_hash(), &tq2.query_hash());
     Ok(())
 }
 
@@ -840,7 +855,7 @@ impl QueryVisitor for SingletonVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        _automaton: &dyn Fn() -> ByteRunAutomaton,
+        _automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
         Assert::fail("Singleton TermInSetQuery should not try to build ByteRunAutomaton");
     }
@@ -860,9 +875,9 @@ impl QueryVisitor for AutomatonVisitor {
         &mut self,
         _query: &dyn Query,
         _field: &str,
-        automaton: &dyn Fn() -> ByteRunAutomaton,
+        automaton: &dyn Fn() -> Option<std::sync::Arc<ByteRunAutomaton>>,
     ) {
-        let a = automaton();
+        let a = automaton().expect("the query has a run automaton");
         let test = nbr("nonmatching");
         Assert::assert_false(a.run_range(&test.bytes, test.offset, test.length));
         for term in &self.terms {

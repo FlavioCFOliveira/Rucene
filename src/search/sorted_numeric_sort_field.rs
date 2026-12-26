@@ -142,8 +142,14 @@ impl SortedNumericSortField {
         let missing = match self.sort_field.missing_value() {
             Some(crate::search::MissingValue::Int(v)) => Some(i64::from(v)),
             Some(crate::search::MissingValue::Long(v)) => Some(v),
-            Some(crate::search::MissingValue::Float(v)) => Some(i64::from(v.to_bits() as i32)),
-            Some(crate::search::MissingValue::Double(v)) => Some(v.to_bits() as i64),
+            // `Float.floatToIntBits` and `Double.doubleToLongBits`
+            // (`IndexSorter.java:355, 419`).
+            Some(crate::search::MissingValue::Float(v)) => {
+                Some(i64::from(crate::search::sort::float_to_int_bits(v) as i32))
+            }
+            Some(crate::search::MissingValue::Double(v)) => {
+                Some(crate::search::sort::double_to_long_bits(v) as i64)
+            }
             _ => None,
         };
         let field = self
@@ -162,7 +168,7 @@ impl SortedNumericSortField {
             // (`SortedNumericSortField.java:373-376`). A single-valued numeric
             // field is promoted, a field the reader knows with another type is
             // refused, and an absent one reads as empty values
-            // (`DocValues.java:293-305`).
+            // (`DocValues.java:301-313`).
             std::sync::Arc::new(move |reader: &dyn crate::index::LeafReader| {
                 let values = crate::index::DocValues::get_sorted_numeric(reader, &field)?;
                 Ok(Some(

@@ -27,6 +27,7 @@ use rucene::analysis::{
 };
 use rucene::error::{LuceneError, Result};
 use rucene::util::atomic_ref_cell::AtomicRefCell;
+use rucene::util::IOUtils;
 
 use crate::flexible::core::messages::query_parser_messages::QueryParserMessages;
 use crate::flexible::core::nodes::boolean_query_node::{
@@ -139,21 +140,6 @@ fn add_child(node: &dyn QueryNode, child: Option<QueryNodeRef>) -> Result<()> {
     }
 }
 
-/// The outcome of a try-with-resources body followed by the resource's
-/// `close()`: the body's failure wins and carries a close failure as
-/// suppressed; otherwise the close failure, if any, is the outcome.
-fn close_after<T>(result: Result<T>, closed: Result<()>) -> Result<T> {
-    match (result, closed) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(close_error)) => Err(close_error),
-        (Err(e), Ok(())) => Err(e),
-        (Err(mut e), Err(close_error)) => {
-            e.add_suppressed(close_error);
-            Err(e)
-        }
-    }
-}
-
 /// What the first pass over the tokens counted.
 #[derive(Debug, Default)]
 struct Counts {
@@ -246,9 +232,11 @@ impl AnalyzerQueryNodeProcessor {
             let text = text.as_deref().ok_or_else(LuceneError::null_pointer)?;
             // the field may be `null` (an empty `MULTI_FIELDS`)
             let source = analyzer.token_stream_from_str_nullable_field(field.as_deref(), text)?;
-            let body = Self::count_tokens(&source, slot, &mut counts);
-            let closed = source.borrow_mut().close();
-            close_after(body, closed)
+            IOUtils::try_with_resource(
+                &mut (),
+                |()| Self::count_tokens(&source, slot, &mut counts),
+                |()| source.borrow_mut().close(),
+            )
         })();
         if let Err(e) = analyzed {
             if e.is_io_exception() {
@@ -516,17 +504,15 @@ impl QueryNodeProcessorImplOps for AnalyzerQueryNodeProcessor {
         }
 
         let mut buffer: Option<CachingTokenFilter> = None;
-        let result = self.analyze(&node, field_node, &mut buffer);
-        // finally
-        if let Some(mut buffer) = buffer {
-            if let Err(e) = buffer.close() {
+        IOUtils::try_finally(
+            &mut buffer,
+            |buffer| self.analyze(&node, field_node, buffer),
+            |buffer| match buffer.as_mut().map_or(Ok(()), |buffer| buffer.close()) {
                 // safe to ignore an IOException
-                if !e.is_io_exception() {
-                    return Err(e);
-                }
-            }
-        }
-        result
+                Err(e) if !e.is_io_exception() => Err(e),
+                _ => Ok(()),
+            },
+        )
     }
 
     fn pre_process_node(&self, node: QueryNodeRef) -> Result<QueryNodeRef> {

@@ -231,6 +231,12 @@ impl<S: Spans> Scorable for SpanScorer<S> {
 }
 
 impl<S: Spans> Scorer for SpanScorer<S> {
+    fn scorer_to_string(&self) -> String {
+        rucene::index::index_reader::java_object_to_string_stand_in(
+            "org.apache.lucene.queries.spans.SpanScorer",
+        )
+    }
+
     fn doc_id(&self) -> i32 {
         self.spans.doc_id()
     }

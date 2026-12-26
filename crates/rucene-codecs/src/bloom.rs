@@ -18,7 +18,7 @@
 //! Port of `org.apache.lucene.codecs.bloom`: codec `PostingsFormat` for
 //! fast access to low-frequency terms such as primary key fields.
 //!
-//! | Rucene | Apache Lucene 10.5.0 |
+//! | Rucene | Apache Lucene 10.6.1 |
 //! | --- | --- |
 //! | [`BloomFilteringPostingsFormat`] | `BloomFilteringPostingsFormat` |
 //! | [`BloomFilterFactory`] | `BloomFilterFactory` |

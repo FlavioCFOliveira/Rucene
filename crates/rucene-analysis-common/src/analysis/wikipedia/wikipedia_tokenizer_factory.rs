@@ -18,7 +18,7 @@
 //! Factory for `WikipediaTokenizer`, ported from
 //! `org.apache.lucene.analysis.wikipedia.WikipediaTokenizerFactory`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rucene::analysis::factories::{
@@ -27,6 +27,7 @@ use rucene::analysis::factories::{
 use rucene::analysis::Tokenizer;
 use rucene::error::Result;
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::java_collections::JavaHashMap;
 
 use super::wikipedia_tokenizer::{
     wikipedia_tokenizer_source, WikipediaTokenizerLogic, TOKENS_ONLY,
@@ -73,7 +74,7 @@ impl WikipediaTokenizerFactory {
     /// Returns what [`AbstractAnalysisFactory::new`] and
     /// [`AbstractAnalysisFactory::get_int`] return, and
     /// `IllegalArgumentException` for a leftover argument.
-    pub fn new(args: &mut HashMap<String, String>) -> Result<Self> {
+    pub fn new(args: &mut JavaHashMap<String>) -> Result<Self> {
         let base = AbstractAnalysisFactory::new(args)?;
         let token_output = AbstractAnalysisFactory::get_int(args, Self::TOKEN_OUTPUT, TOKENS_ONLY)?;
         let untokenized_types: HashSet<String> =
@@ -128,7 +129,7 @@ impl WikipediaTokenizerFactory {
 
     /// The `Map<String, String>` constructor, as [`class`](Self::class)
     /// exposes it.
-    fn new_from_map(args: &mut HashMap<String, String>) -> Result<Arc<dyn TokenizerFactory>> {
+    fn new_from_map(args: &mut JavaHashMap<String>) -> Result<Arc<dyn TokenizerFactory>> {
         Ok(Arc::new(Self::new(args)?))
     }
 }

@@ -41,7 +41,7 @@ const MAX_SKIP_INTERVAL: i32 = 8192;
 /// competitive iterator builds its ranges from the points index and assumes
 /// that the values in doc values and points agree.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's hook receives the whole
+/// **Divergence from Lucene 10.6.1.** Java's hook receives the whole
 /// [`LeafReaderContext`]; this port passes the leaf reader it would have read
 /// from it, because a context cannot be stored beyond the call that produced
 /// it, and the competitive iterator re-derives the doc values after the call
@@ -115,6 +115,16 @@ impl NumericLeafState {
         }
     }
 
+    /// Drops the competitive iterator, so that this segment is scanned without
+    /// skipping: the collector found that the search sort is a prefix of this
+    /// segment's index sort, and terminates early on its own.
+    ///
+    /// Equivalent to `NumericLeafComparator.disableSkipping()`, which sets
+    /// `competitiveDISIBuilder` to `null`.
+    pub(crate) fn disable_skipping(&mut self) {
+        self.competitive = None;
+    }
+
     fn competitive_common_mut(&mut self) -> Option<&mut CompetitiveCommon> {
         self.competitive.as_mut().map(|builder| &mut builder.common)
     }
@@ -180,7 +190,7 @@ impl CompetitiveDisiBuilder {
     /// Equivalent to the abstract `CompetitiveDISIBuilder.hasMissingDocs()`:
     /// `pointValues.getDocCount() != maxDoc` for the points-backed builder,
     /// `skipper.docCount() != maxDoc` for the skipper-backed one
-    /// (`NumericComparator.java:386-388`, `:516-518`).
+    /// (`NumericComparator.java:394-396`, `:524-526`).
     fn has_missing_docs(&self) -> Result<bool> {
         Ok(match &self.kind {
             CompetitiveKind::Points { point_values, .. } => {
@@ -206,7 +216,7 @@ impl CompetitiveDisiBuilder {
 /// The `field` given to the constructor names the field whose doc values and
 /// points the default implementations read.
 ///
-/// **Divergence from Lucene 10.5.0.** Java expresses the split between the
+/// **Divergence from Lucene 10.6.1.** Java expresses the split between the
 /// shared skipping machinery and the per-type value handling as an abstract
 /// class with four subclasses, whose inner leaf comparators call back into the
 /// outer instance. Rust has no implementation inheritance, so this type holds
@@ -243,7 +253,7 @@ pub struct NumericComparator {
     bytes_count: i32,
     /// The concrete comparator's `sortableBytesToLong` override.
     ///
-    /// **Divergence from Lucene 10.5.0.** Java declares
+    /// **Divergence from Lucene 10.6.1.** Java declares
     /// `protected abstract long sortableBytesToLong(byte[])`
     /// (`NumericComparator.java:95`), which each subclass overrides with a
     /// one-line call into `NumericUtils` and which the inner
@@ -433,10 +443,10 @@ impl NumericComparator {
     /// subclass's `getNumericDocValues(LeafReaderContext, String)` override
     /// returns for `context` — for example `asNumericDocValues(holder)` in
     /// `LongValuesSource.LongValuesComparatorSource`
-    /// (`LongValuesSource.java:357-362`).
+    /// (`LongValuesSource.java:358-362`).
     ///
     /// Equivalent to the `NumericLeafComparator(LeafReaderContext)`
-    /// constructor (`NumericComparator.java:117-153`) with that override in
+    /// constructor (`NumericComparator.java:103-107`) with that override in
     /// place.
     ///
     /// # Errors
@@ -730,7 +740,7 @@ impl NumericComparator {
     /// seeds `iteratorCost` with `((Scorer) scorer).iterator().cost()` when the
     /// scorable is a [`Scorer`](crate::search::Scorer) — tested, as Java's
     /// `instanceof Scorer`, with [`Scorable::as_scorer`] — and with `maxDoc`
-    /// otherwise (`NumericComparator.java:373-383`).
+    /// otherwise (`NumericComparator.java:381-391`).
     ///
     /// # Errors
     ///
@@ -957,7 +967,10 @@ impl NumericComparator {
                     };
                     point_values.intersect(&mut visitor)?;
                 }
-                let new_iterator = result.build()?.iterator()?;
+                let new_iterator = result
+                    .build()?
+                    .iterator()?
+                    .ok_or_else(LuceneError::null_pointer)?;
                 *iterator_cost = new_iterator.cost();
                 builder.common.competitive_iterator.update(new_iterator);
                 update_skip_interval(&mut builder.common, try_update_fail_count, true);
@@ -994,7 +1007,7 @@ fn update_skip_interval(
 /// Equivalent to the anonymous `PointValues.IntersectVisitor` that
 /// `PointsCompetitiveDISIBuilder.doUpdateCompetitiveIterator()` builds.
 ///
-/// **Divergence from Lucene 10.5.0.** Java keeps the `BulkAdder` returned by
+/// **Divergence from Lucene 10.6.1.** Java keeps the `BulkAdder` returned by
 /// `grow(int)` in a field and reuses it across `visit` calls. This crate's
 /// [`DocIdSetBuilder::grow`] returns an adder that borrows the builder, so it
 /// cannot be stored beside it; each `visit` therefore re-derives the adder with
@@ -1165,7 +1178,7 @@ mod scorer_cost_tests {
     /// `NumericLeafComparator.setScorer` seeds the points-backed builder's
     /// `iteratorCost` with `((Scorer) scorer).iterator().cost()` when the
     /// scorable is a `Scorer`, and with `maxDoc` otherwise
-    /// (`NumericComparator.java:373-383`): a term matching 16 of 64 documents
+    /// (`NumericComparator.java:381-391`): a term matching 16 of 64 documents
     /// yields 16 through a `Scorer`, and 64 through a plain `Scorable`.
     #[test]
     fn set_scorer_seeds_the_iterator_cost_with_a_scorers_cost() {

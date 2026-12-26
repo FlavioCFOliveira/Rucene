@@ -375,7 +375,7 @@ public final class SealBytesFixture {
   private static void writeMultiDiagnosticSegmentInfo(FSDirectory dir) throws IOException {
     Map<String, String> diagnostics = new HashMap<>();
     diagnostics.put("source", "flush");
-    diagnostics.put("lucene.version", "10.5.0");
+    diagnostics.put("lucene.version", "10.6.1");
     diagnostics.put("os", "Linux");
     diagnostics.put("os.arch", "amd64");
     diagnostics.put("os.version", "6.8.0");
@@ -453,7 +453,7 @@ public final class SealBytesFixture {
     SegmentInfo si = segmentInfo(dir, false);
     si.setFiles(files);
     // `IndexWriter.createCompoundFile` is package private, so this reproduces
-    // its body (`IndexWriter.java:5979-6009`): the clean-tracking-dir check, the
+    // its body (`IndexWriter.java:6325-6355`): the clean-tracking-dir check, the
     // one call that writes the files, and the `setFiles` that replaces the
     // segment's files with the `.cfs`/`.cfe` pair. Only the error path, which
     // deletes what the failed write created, is left out — nothing here fails.

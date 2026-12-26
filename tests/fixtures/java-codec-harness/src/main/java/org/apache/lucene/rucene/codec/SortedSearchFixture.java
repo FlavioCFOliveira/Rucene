@@ -52,10 +52,10 @@ import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.util.BytesRef;
 
 /**
- * Apache Lucene Core 10.5.0 oracle for sorted searches through {@code TopFieldCollectorManager}
+ * Apache Lucene Core 10.6.1 oracle for sorted searches through {@code TopFieldCollectorManager}
  * (rmp #242).
  *
- * <p>Usage: {@code java -cp lucene-core-10.5.0.jar SortedSearchFixture.java <index-dir>}.
+ * <p>Usage: {@code java -cp lucene-core-10.6.1.jar SortedSearchFixture.java <index-dir>}.
  *
  * <p>Writes {@value #DOCS} documents in {@value #SEGMENTS} segments (so that an executor-driven
  * search has several slices) and prints, for every sort of {@link #sorts()} and both queries, the

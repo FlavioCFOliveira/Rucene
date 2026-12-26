@@ -1,6 +1,6 @@
 //! Math helpers ported from `org.apache.lucene.util.MathUtil`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`MathUtil`] | `MathUtil` |
 

@@ -1,10 +1,10 @@
 //! Tests proving the behaviour closed by the sprint 7 census gaps
 //! (`census-d2a623c`) that is reachable through the crate's public API and
 //! needs an index. Each test names its gap (`gap_gNNN_...`) and cites the
-//! Lucene 10.5.0 source that defines the expected behaviour.
+//! Lucene 10.6.1 source that defines the expected behaviour.
 
 #[path = "../tests/jvm_fixture/mod.rs"]
-mod jvm_fixture;
+pub(crate) mod jvm_fixture;
 
 use std::sync::Arc;
 
@@ -181,7 +181,7 @@ mod search {
 
     /// G-019: `DocValues.getSortedSet` runs `checkField`, so a field indexed
     /// with another doc-values type raises `IllegalStateException`
-    /// (`DocValues.java:206-226, 317-330`) instead of matching nothing.
+    /// (`DocValues.java:214-234, 325-338`) instead of matching nothing.
     #[test]
     fn gap_g019_doc_values_rewrite_rejects_another_doc_values_type() {
         let mut doc = Document::new();
@@ -202,14 +202,21 @@ mod search {
 /// Runs one case of the Java oracle `CensusGapFixture` against
 /// `lucene-core-10.5.0.jar` and returns its standard output.
 pub(crate) fn run_oracle(jvm_args: &[&str], case_args: &[&str]) -> String {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = std::path::Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
+    run_oracle_on(jvm_fixture::DEFAULT_LUCENE, jvm_args, case_args)
+}
+
+/// [`run_oracle`] against `lucene-core-10.6.1.jar`, for behaviour that 10.6
+/// changed.
+pub(crate) fn run_oracle_10_6_1(jvm_args: &[&str], case_args: &[&str]) -> String {
+    run_oracle_on(jvm_fixture::LUCENE_10_6_1, jvm_args, case_args)
+}
+
+fn run_oracle_on(
+    lucene: jvm_fixture::LuceneVersion,
+    jvm_args: &[&str],
+    case_args: &[&str],
+) -> String {
+    let jar = jvm_fixture::jar(lucene, "lucene-core");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          CensusGapFixture.java",
@@ -231,6 +238,50 @@ pub(crate) fn run_oracle(jvm_args: &[&str], case_args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Runs one case of `RuceneFixIndexOracle` against `lucene-core-10.6.1.jar`
+/// and returns the lines it prints.
+pub(crate) fn run_index_oracle(args: &[&str]) -> Vec<String> {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/index/\
+         RuceneFixIndexOracle.java",
+    );
+    let output = jvm_fixture::launch(
+        std::process::Command::new("java")
+            .arg("--enable-native-access=ALL-UNNAMED")
+            .arg("-cp")
+            .arg(jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core"))
+            .arg(fixture)
+            .args(args),
+    )
+    .output()
+    .expect("a JDK is required to run the Lucene oracle");
+    assert!(
+        output.status.success(),
+        "RuceneFixIndexOracle {args:?} failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().map(str::to_string).collect()
+}
+
+/// `text` with every identity hash (`@<hex>`), hidden-class address
+/// (`0x<hex>`) and thread number (`#<n>`) replaced by its mark alone: they
+/// differ from one JVM run to the next.
+pub(crate) fn without_identities(text: &str) -> String {
+    let mut out = String::new();
+    let mut masked = false;
+    let mut previous = ' ';
+    for c in text.chars() {
+        if masked && c.is_ascii_hexdigit() {
+            continue;
+        }
+        masked = matches!(c, '@' | '#') || (c == 'x' && previous == '0');
+        previous = c;
+        out.push(c);
+    }
+    out
 }
 
 /// `Throwable.toString()` of the Java exception `error` stands for, for the
@@ -267,7 +318,7 @@ mod oracle {
 
     /// G-022: `QueryVisitor.termCollector(Set<Term>)` fills the caller's set;
     /// over a `java.util.HashSet` the terms iterate in `HashSet` order
-    /// (`QueryVisitor.java:79-86`), which `JavaObjectHashSet` reproduces.
+    /// (`QueryVisitor.java:92-99`), which `JavaObjectHashSet` reproduces.
     /// `Term.hashCode` hashes the bytes with `StringHelper.GOOD_FAST_HASH_SEED`,
     /// derived from `tests.seed` (`StringHelper.java:142-151`), so both sides
     /// run under the same seed.
@@ -610,7 +661,7 @@ mod oracle {
     /// names the timeout and the iterated object: `". Timeout: " +
     /// queryTimeout + ", DocValues=" + in` and so on, and, when the timeout
     /// has not fired but the thread is interrupted, `"Interrupted while ...
-    /// DocValues=" + in` (`ExitableDirectoryReader.java:439-914`). The
+    /// DocValues=" + in` (`ExitableDirectoryReader.java:450-925`). The
     /// messages equal Lucene's, class names included, up to the identity-hash
     /// digits of the objects that declare no `toString()`; the port's digits
     /// are the stable stand-in. The oracle also covers an exitable leaf over
@@ -644,8 +695,8 @@ mod oracle {
                 d.add(SortedNumericDocValuesField::new("sn", i));
                 d.add(SortedSetDocValuesField::new("ss", value()));
                 d.add(IntPoint::new("p", &[i as i32]).unwrap());
-                d.add(KnnFloatVectorField::new("fv", &[i as f32, 1.0], EUCLIDEAN).unwrap());
-                d.add(KnnByteVectorField::new("bv", &[i as u8, 1], EUCLIDEAN).unwrap());
+                d.add(KnnFloatVectorField::new("fv", [i as f32, 1.0], EUCLIDEAN).unwrap());
+                d.add(KnnByteVectorField::new("bv", [i as u8, 1], EUCLIDEAN).unwrap());
                 d
             })
             .collect();
@@ -772,10 +823,10 @@ mod oracle {
 
     /// G-429 and G-430: `MemorySegmentIndexInput` lets `MemorySegment.copy`
     /// raise `IndexOutOfBoundsException` for a destination out of range
-    /// (sequential `readBytes`, `MemorySegmentIndexInput.java:195-228`) or
+    /// (sequential `readBytes`, `MemorySegmentIndexInput.java:202-235`) or
     /// reports it as `EOFException` through `handlePositionalIOOBE`
     /// (positional), and `getFilePointer()` on a closed input raises
-    /// `AlreadyClosedException` (`MemorySegmentIndexInput.java:123-127, 330-333`).
+    /// `AlreadyClosedException` (`MemorySegmentIndexInput.java:130-134, 337-340`).
     #[test]
     fn gap_g429_g430_mmap_input_failures_match_lucene() {
         use crate::store::mmap::MMapDirectory;
@@ -983,7 +1034,7 @@ mod messages {
         );
     }
 
-    /// `DefaultIOContext(Set)` (`DefaultIOContext.java:27-38`) prints the
+    /// `DefaultIOContext(Set)` (`DefaultIOContext.java:27-42`) prints the
     /// offending `Map.Entry<Class, List<FileOpenHint>>`; the list order comes
     /// from `Set.of`, so only its members are fixed.
     #[test]
@@ -1018,8 +1069,8 @@ mod messages {
         );
     }
 
-    /// `Polygon`, `XYPolygon` and `XYLine` constructors (`Polygon.java:73-76`,
-    /// `XYPolygon.java:57-60`, `XYLine.java:53-56`).
+    /// `Polygon`, `XYPolygon` and `XYLine` constructors (`Polygon.java:74-76`,
+    /// `XYPolygon.java:58-60`, `XYLine.java:54-56`).
     #[test]
     fn gap_g109_geometry_equal_length_messages() {
         use crate::geo::geometry::{Polygon, XYLine, XYPolygon};
@@ -1092,7 +1143,7 @@ mod messages {
         );
     }
 
-    /// `CompressionAlgorithm.byCode` (`CompressionAlgorithm.java:56-62`).
+    /// `CompressionAlgorithm.byCode` (`CompressionAlgorithm.java:57-62`).
     #[test]
     fn gap_g109_blocktree_compression_code_message() {
         let error = crate::codecs::lucene103::blocktree::CompressionAlgorithm::by_code(3)
@@ -1152,7 +1203,7 @@ mod absent_throws {
     }
 
     /// `ConcurrentApproximatePriorityQueue(int)` checks the concurrency
-    /// range (`ConcurrentApproximatePriorityQueue.java:50-57`).
+    /// range (`ConcurrentApproximatePriorityQueue.java:52-57`).
     #[test]
     fn gap_g111_concurrent_approximate_priority_queue_concurrency_range() {
         let error = crate::index::index_utilities::ConcurrentApproximatePriorityQueue::<i32>::with_concurrency(0)
@@ -1260,7 +1311,18 @@ mod corrupt_files {
             let at = index_header_length("Lucene90SegmentInfo", "") + 12;
             bytes[at] = 2;
         });
-        assert_eq!(corrupt_message(&error), "Illegal boolean value 2");
+        // 10.6.1 names the segment and keeps the reader's exception as the
+        // cause (`SegmentInfos.java`, `CorruptSegmentInfoException`).
+        let LuceneErrorKind::CorruptIndex {
+            segment_name,
+            cause: Some(cause),
+            ..
+        } = &error.kind
+        else {
+            panic!("expected CorruptSegmentInfoException, got {error:?}");
+        };
+        assert_eq!(segment_name.as_deref(), Some("_0"));
+        assert_eq!(corrupt_message(cause), "Illegal boolean value 2");
     }
 
     /// G-109: `Lucene90PointsReader` (`Lucene90PointsReader.java:100-107`):
@@ -1415,7 +1477,7 @@ mod index_read_path {
 
     /// `SegmentInfos.readCommit` turns an `EOFException` into
     /// `CorruptIndexException("Unexpected file read error while reading
-    /// index.", input, e)` (`SegmentInfos.java:300-306`).
+    /// index.", input, e)` (`SegmentInfos.java:311-317`).
     #[test]
     fn gap_g111_read_commit_wraps_eof() {
         let dir = committed_index();
@@ -1440,7 +1502,7 @@ mod index_read_path {
     /// `SegmentCoreReaders` turns a `NoSuchFileException` into
     /// `CorruptIndexException("Problem reading index.", e.getFile(), e)` and
     /// an `EOFException` into `CorruptIndexException("Problem reading index
-    /// from " + dir, dir.toString(), e)` (`SegmentCoreReaders.java:140-147`).
+    /// from " + dir, dir.toString(), e)` (`SegmentCoreReaders.java:143-146`).
     #[test]
     fn gap_g111_segment_core_readers_wrap_missing_and_short_files() {
         let dir = committed_index();
@@ -1481,7 +1543,7 @@ mod term_vectors {
 
     /// `TVPostingsEnum.checkPosition()` throws `IllegalStateException("Position
     /// enum not started")` when an offset is read before `nextPosition()`
-    /// (`Lucene90CompressingTermVectorsReader.java:1253-1262`).
+    /// (`Lucene90CompressingTermVectorsReader.java:1257-1264`).
     #[test]
     fn gap_g111_term_vectors_position_enum_not_started() {
         let field_type = FieldType::new();
@@ -1580,7 +1642,7 @@ mod check_index {
     }
 
     /// G-207: `TermIndexStatus.blockTreeStats` holds each field's
-    /// `Terms.getStats()` object (`CheckIndex.java:317`, `testPostings`), the
+    /// `Terms.getStats()` object (`CheckIndex.java:324`, `testPostings`), the
     /// blocktree `Stats` for the default codec.
     #[test]
     fn gap_g207_block_tree_stats_are_stats_objects() {
@@ -1624,7 +1686,7 @@ mod index_writer {
 
     /// G-301: `advanceSegmentInfosVersion` and `advanceSegmentInfosCounter`
     /// call `changed()`, which bumps `changeCount`
-    /// (`IndexWriter.java:1424-1444`): the writer then has uncommitted
+    /// (`IndexWriter.java:1426-1445`): the writer then has uncommitted
     /// changes, and the next commit writes a new generation.
     #[test]
     fn gap_g301_advancing_segment_infos_is_a_change() {
@@ -1671,7 +1733,7 @@ mod index_writer {
     }
 
     /// G-304: `buildDocValuesUpdate` casts a NUMERIC field's value with
-    /// `(Long) f.numericValue()` (`IndexWriter.java:2071`): an `Integer`
+    /// `(Long) f.numericValue()` (`IndexWriter.java:2121`): an `Integer`
     /// value is a `ClassCastException`.
     #[test]
     fn gap_g304_numeric_update_with_an_int_value_is_a_class_cast() {
@@ -1701,7 +1763,7 @@ mod index_writer {
     }
 
     /// G-305: `softUpdateDocument` builds the doc-values updates before any
-    /// `ensureOpen` (`IndexWriter.java:1949-1959`): on a closed writer an
+    /// `ensureOpen` (`IndexWriter.java:1950-1960`): on a closed writer an
     /// invalid soft-delete field is reported, not the closed writer.
     #[test]
     fn gap_g305_soft_update_validates_fields_before_ensure_open() {
@@ -1725,7 +1787,7 @@ mod index_writer {
 
     /// G-306 (b): `tryModifyDocument` on a reader without leaves:
     /// `ReaderUtil.subIndex` answers `-1` and `leaves.get(-1)` throws
-    /// `IndexOutOfBoundsException` (`IndexWriter.java:1812-1813`).
+    /// `IndexOutOfBoundsException` (`IndexWriter.java:1813-1814`).
     #[test]
     fn gap_g306_try_delete_on_an_empty_reader_is_out_of_bounds() {
         let (_dir, writer) = new_writer(IndexWriterConfig::new());
@@ -1947,7 +2009,7 @@ mod terms_and_queries {
 
     /// G-113: `CompressionAlgorithm.byCode`'s `IllegalArgumentException` is
     /// rethrown as `CorruptIndexException(e.getMessage(), in, e)`
-    /// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:182-187`).
+    /// (`SegmentTermsEnumFrame.java:197-201`, `IntersectTermsEnumFrame.java:183-187`).
     #[test]
     fn gap_g113_compression_code_failure_is_corrupt_index_with_cause() {
         let by_code = crate::codecs::lucene103::blocktree::CompressionAlgorithm::by_code(3)
@@ -2201,7 +2263,7 @@ mod members {
     }
 
     /// G-107: `PriorityQueue(int, Supplier)` pre-populates the queue with
-    /// sentinels, so `size() == maxSize` (`PriorityQueue.java:96-112`).
+    /// sentinels, so `size() == maxSize` (`PriorityQueue.java:97-112`).
     #[test]
     fn gap_g107_priority_queue_sentinels_fill_the_queue() {
         struct Less;
@@ -2217,7 +2279,7 @@ mod members {
     }
 
     /// G-108: `RamUsageEstimator.humanReadableUnits(long, DecimalFormat)`
-    /// (`RamUsageEstimator.java:606-616`); expected values printed by
+    /// (`RamUsageEstimator.java:626-636`); expected values printed by
     /// `lucene-core-10.5.0.jar` with `new DecimalFormat("#,##0.0#",
     /// DecimalFormatSymbols.getInstance(Locale.ROOT))`.
     #[test]
@@ -2235,7 +2297,7 @@ mod members {
 
     /// G-416: `FSTCompiler.NullFSTReader` throws
     /// `UnsupportedOperationException("FST was not constructed with
-    /// getOnHeapReaderWriter()")` (`FSTCompiler.java:205-217`).
+    /// getOnHeapReaderWriter()")` (`FSTCompiler.java:206-217`).
     #[test]
     fn gap_g416_null_fst_reader_message() {
         use crate::util::fst::{FSTReader, NullFSTReader};

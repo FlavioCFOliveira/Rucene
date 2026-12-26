@@ -440,7 +440,7 @@ fn visit_all_unguarded(
     fixture: &Fixture,
 ) -> usize {
     let infos = field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
     let reader = match codec().points_format().fields_reader(&read_state) {
         Ok(reader) => reader,
         // Refusing to open a corrupt segment is a perfectly good answer.
@@ -802,7 +802,7 @@ fn intersect_field(
     visitor: &mut dyn IntersectVisitor,
 ) -> rucene::error::Result<()> {
     let infos = field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), info, &infos, &*DEFAULT_IO_CONTEXT);
     let reader = codec().points_format().fields_reader(&read_state)?;
     let name = &infos
         .field_info_by_number(number)
@@ -1053,7 +1053,7 @@ fn get_values_answers_exactly_as_lucene_does() {
     let fixture = &fixtures()[0];
     let (directory, info, _) = build(fixture);
     let infos = field_infos();
-    let read_state = SegmentReadState::new(directory.as_ref(), &info, &infos, &*DEFAULT_IO_CONTEXT);
+    let read_state = SegmentReadState::new(directory.clone(), &info, &infos, &*DEFAULT_IO_CONTEXT);
     let reader = codec()
         .points_format()
         .fields_reader(&read_state)

@@ -290,11 +290,16 @@ mod tests {
     }
 
     fn test_read_state<'a>(
-        dir: &'a dyn crate::store::Directory,
+        dir: &Arc<dyn crate::store::Directory>,
         info: &'a SegmentInfo,
         infos: &'a FieldInfos,
     ) -> SegmentReadState<'a> {
-        SegmentReadState::new(dir, info, infos, &*crate::store::DEFAULT_IO_CONTEXT)
+        SegmentReadState::new(
+            Arc::clone(dir),
+            info,
+            infos,
+            &*crate::store::DEFAULT_IO_CONTEXT,
+        )
     }
 
     #[test]
@@ -385,7 +390,6 @@ mod tests {
     #[test]
     fn fields_producer_returns_reader_after_writing_empty_fields() {
         let dir: Arc<dyn crate::store::Directory> = Arc::new(ByteBuffersDirectory::default());
-        let dir_ref: &dyn crate::store::Directory = &*dir;
         let segment_info = test_segment_info("_0", 10);
         let field_infos = FieldInfos::default();
         let write_state = test_write_state(&dir, &segment_info, &field_infos);
@@ -399,7 +403,7 @@ mod tests {
             .expect("write should succeed on empty fields");
         consumer.close().expect("close should succeed");
 
-        let read_state = test_read_state(dir_ref, &segment_info, &field_infos);
+        let read_state = test_read_state(&dir, &segment_info, &field_infos);
         let producer = format
             .fields_producer(&read_state)
             .expect("producer should build");

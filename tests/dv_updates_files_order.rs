@@ -1,11 +1,11 @@
 //! `segments_N` lists a segment's doc-values update files in the iteration
 //! order of `SegmentCommitInfo.dvUpdatesFiles`, a `java.util.HashMap<Integer,
-//! Set<String>>` (`SegmentCommitInfo.java:72`, `SegmentInfos.java:696-702`).
+//! Set<String>>` (`SegmentCommitInfo.java:72`, `SegmentInfos.java:733-753`).
 //! The port kept a Rust `HashMap`, whose order is randomised per process, so
 //! with two or more updated fields its `segments_N` differed from Lucene's.
 //!
 //! `DvUpdatesFilesFixture` from `tests/fixtures/java-codec-harness`
-//! (`java -cp lucene-core-10.5.0.jar DvUpdatesFilesFixture.java <dir>`)
+//! (`java -cp lucene-core-10.6.1.jar DvUpdatesFilesFixture.java <dir>`)
 //! updates five fields, two pairs of which share a bucket of the 16-slot map,
 //! and prints the commit's random ids and the map's order. Rucene runs the same
 //! operations; its `segments_N` must be Lucene's byte for byte once Lucene's
@@ -31,15 +31,7 @@ use rucene::util::BytesRef;
 const UPDATED: [&str; 5] = ["f17", "f1", "f19", "f3", "f8"];
 
 fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
+    jvm_fixture::jar(jvm_fixture::LUCENE_10_6_1, "lucene-core")
 }
 
 fn decode_hex(text: &str) -> [u8; 16] {
@@ -173,8 +165,8 @@ fn segments_n_lists_doc_values_update_files_in_lucenes_order() {
         );
     }
     // `SegmentInfos.version` counts every change the writer records
-    // (`IndexWriter.java:1024, 2139, 2876, 3812`); it sits right after the
-    // header and the four version vInts (`SegmentInfos.java:606-616`) and is
+    // (`IndexWriter.java:1024, 2191, 2928, 3875`); it sits right after the
+    // header and the four version vInts (`SegmentInfos.java:643-653`) and is
     // compared like every other byte.
     let suffix = segments.strip_prefix("segments_").unwrap();
     let version_at = 4 + 1 + "segments".len() + 4 + 16 + 1 + suffix.len() + 4;

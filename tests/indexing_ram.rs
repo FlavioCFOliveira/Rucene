@@ -1,10 +1,10 @@
 //! The RAM the writer charges while indexing, and where that RAM cuts
-//! segments, compared with Apache Lucene Core 10.5.0.
+//! segments, compared with Apache Lucene Core 10.6.1.
 //!
 //! `FlushByRamOrCountsPolicy.onChange` (`FlushByRamOrCountsPolicy.java:43-55`)
 //! compares the per-thread writers' RAM with the RAM buffer, and
 //! `IndexWriter` writes buffered doc-values updates once the reader pool's
-//! RAM exceeds it (`IndexWriter.java:1886-1895`), so these estimates decide
+//! RAM exceeds it (`IndexWriter.java:1887-1896`), so these estimates decide
 //! segment names and doc-values generations.
 //!
 //! * `trace` (Java oracle `IndexingRamFixture trace <kind> <docs>`): one kind
@@ -14,12 +14,12 @@
 //!   after every document (`DocumentsWriterFlushControl.java:205-213`), so the
 //!   figure is the per-thread writer's `ramBytesUsed()`
 //!   (`DocumentsWriterPerThread.java:722-728`): the postings' int and byte
-//!   blocks and postings arrays (`TermsHashPerField.java`, `IndexingChain.java:2112-2135`),
+//!   blocks and postings arrays (`TermsHashPerField.java`, `IndexingChain.java:2123-2143`),
 //!   the stored fields and term vectors, and each doc-values writer.
 //! * `dv-updates` (same oracle): `DocValuesFieldUpdates.ramBytesUsed()` of the
 //!   numeric, min/max numeric and binary subclasses after each update and
-//!   after `finish()` (`DocValuesFieldUpdates.java:416-423`,
-//!   `NumericDocValuesFieldUpdates.java:129-134`,
+//!   after `finish()` (`DocValuesFieldUpdates.java:426-433`,
+//!   `NumericDocValuesFieldUpdates.java:138-143`,
 //!   `BinaryDocValuesFieldUpdates.java:135-143`).
 //! * `flushing` (same oracle): `IndexWriter.ramBytesUsed()` and
 //!   `getFlushingBytes()` read while each per-thread writer flushes; the
@@ -31,7 +31,7 @@
 //!   every segment's size, deletions and generations. Some points of such a
 //!   grid have no single Lucene answer: `writeSomeDocValuesUpdates` writes the
 //!   readers of equal RAM in the order of a map keyed by identity hash codes
-//!   (`ReaderPool.java:47, 280-306`), and with `RAM 0.35 MB, 2000 ops, seed 9`
+//!   (`ReaderPool.java:47, 284-310`), and with `RAM 0.35 MB, 2000 ops, seed 9`
 //!   or `0.3 MB, 2500, 17` the oracle's own doc-values generations change with
 //!   `PERTURB`, which only shifts those hash codes. The test asserts that every
 //!   point it uses is unchanged by `PERTURB` before comparing.
@@ -39,7 +39,7 @@
 #[path = "jvm_fixture/mod.rs"]
 mod jvm_fixture;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -55,23 +55,12 @@ use rucene::index::merge_policy::NoMergePolicy;
 use rucene::index::merge_scheduler::SerialMergeScheduler;
 use rucene::index::terms::Term;
 use rucene::index::{DocValuesFieldUpdates, DocValuesType, IndexOptions, SegmentInfos};
+use rucene::search::{Sort, SortField, SortFieldType};
 use rucene::store::{ByteBuffersDirectory, Directory};
 use rucene::util::{Accountable, BytesRef, InfoStream};
 
 fn ensure_codec() {
     let _ = register_codec("Lucene104", Lucene104Codec::new());
-}
-
-fn lucene_jar() -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    let jar = Path::new(&home)
-        .join(".m2/repository/org/apache/lucene/lucene-core/10.5.0/lucene-core-10.5.0.jar");
-    assert!(
-        jar.is_file(),
-        "the Lucene 10.5.0 jar is required: {}",
-        jar.display()
-    );
-    jar
 }
 
 /// Runs `IndexingRamFixture` with `args` and returns its standard output.
@@ -81,6 +70,11 @@ fn run_java(args: &str) -> String {
 
 /// [`run_java`] with the environment variable `key` set to `value`.
 fn run_java_with_env(args: &str, key: &str, value: &str) -> String {
+    run_java_on(jvm_fixture::DEFAULT_LUCENE, args, key, value)
+}
+
+/// [`run_java_with_env`] on the given Lucene.
+fn run_java_on(lucene: jvm_fixture::LuceneVersion, args: &str, key: &str, value: &str) -> String {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "tests/fixtures/java-codec-harness/src/main/java/org/apache/lucene/rucene/codec/\
          IndexingRamFixture.java",
@@ -89,7 +83,7 @@ fn run_java_with_env(args: &str, key: &str, value: &str) -> String {
         Command::new("java")
             .env(key, value)
             .arg("-cp")
-            .arg(lucene_jar())
+            .arg(jvm_fixture::jar(lucene, "lucene-core"))
             .arg(fixture)
             .args(args.split(' ')),
     )
@@ -187,6 +181,16 @@ fn doc(kind: &str, id: i32) -> Document {
             d.add(SortedDocValuesField::new(
                 "sorted",
                 bytes(&format!("s{}", id % 13)),
+            ));
+        }
+        "sortedvectors" => {
+            d.add(StringField::new("id", format!("d{id}"), Store::YES).unwrap());
+            d.add(StoredField::new_string("s", format!("v{id}")).unwrap());
+            d.add(StoredField::new_number("n", NumericValue::Int(id)).unwrap());
+            d.add(Field::new("tv", text(id), tv_type()).unwrap());
+            d.add(NumericDocValuesField::new(
+                "num",
+                i64::from(id) * 7919 % 1000,
             ));
         }
         other => panic!("unknown kind {other}"),
@@ -465,6 +469,54 @@ fn ram_flushes_cut_lucenes_segments() {
             &run_java_with_env(&format!("files {args}"), "TRACE", "1"),
             &format!("{args} trace"),
         );
+    }
+    assert_no_failures(&failures);
+}
+
+/// `IndexingRamFixture.sorted(double, int)`.
+fn sorted(ram_mb: f64, docs: i32) -> String {
+    let dir: Arc<dyn Directory> = Arc::new(ByteBuffersDirectory::new());
+    let config = IndexWriterConfig::new();
+    config
+        .set_merge_scheduler(Some(Arc::new(SerialMergeScheduler::new())))
+        .unwrap();
+    config
+        .set_merge_policy(Some(NoMergePolicy::instance()))
+        .unwrap();
+    config.set_ram_buffer_size_mb(ram_mb).unwrap();
+    let field = SortField::new(Some("num".to_string()), SortFieldType::Long).unwrap();
+    config
+        .set_index_sort(Sort::new_fields(vec![field]).unwrap())
+        .unwrap();
+    let writer = IndexWriter::new(Arc::clone(&dir), config).unwrap();
+    let mut lines = Vec::new();
+    for i in 0..docs {
+        writer.add_document(&doc("sortedvectors", i)).unwrap();
+        if i % 10 == 0 {
+            lines.push(format!("{i} ram={}", writer.ram_bytes_used().unwrap()));
+        }
+    }
+    writer.commit().unwrap();
+    for info in SegmentInfos::read_latest_commit(dir).unwrap().iter() {
+        let max_doc = info.info.max_doc().unwrap();
+        lines.push(format!("{} maxDoc={max_doc}", info.info.name));
+    }
+    writer.close().unwrap();
+    lines.join("\n")
+}
+
+/// Under an index sort the stored fields and the term vectors go to temporary
+/// outputs until the flush, so only their own buffers count: Lucene 10.6.1
+/// charges the same RAM and cuts the same segments.
+#[test]
+fn ram_flushes_of_a_sorted_index_cut_lucenes_segments() {
+    ensure_codec();
+    let mut failures = Vec::new();
+    for (ram_mb, docs) in [(0.12, 3000), (0.15, 4000), (0.2, 5000)] {
+        let args = format!("sorted {ram_mb} {docs}");
+        let expected = run_java_on(jvm_fixture::LUCENE_10_6_1, &args, "RUCENE_UNUSED", "");
+        assert!(expected.contains("_1 maxDoc="), "{args}: no RAM flush");
+        check(&mut failures, &sorted(ram_mb, docs), &expected, &args);
     }
     assert_no_failures(&failures);
 }

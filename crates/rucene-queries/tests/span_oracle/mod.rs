@@ -60,7 +60,10 @@ use rucene_queries::spans::field_masking_span_query::FieldMaskingSpanQuery;
 use rucene_queries::spans::span_collector::SpanCollector;
 use rucene_queries::spans::span_containing_query::SpanContainingQuery;
 use rucene_queries::spans::span_first_query::SpanFirstQuery;
-use rucene_queries::spans::span_multi_term_query_wrapper::SpanMultiTermQueryWrapper;
+use rucene_queries::spans::span_multi_term_query_wrapper::{
+    FrequentTermsSpanBooleanQueryRewrite, ScoreTermOrder, SpanMultiTermQueryWrapper,
+    SpanRewriteMethod,
+};
 use rucene_queries::spans::span_near_query::{Builder as SpanNearBuilder, SpanNearQuery};
 use rucene_queries::spans::span_not_query::SpanNotQuery;
 use rucene_queries::spans::span_or_query::SpanOrQuery;
@@ -141,6 +144,8 @@ fn payload_list(v: &Value) -> Vec<Option<BytesRef>> {
 // ---------------------------------------------------------------------------
 
 const SPANS_PKG: &str = "org.apache.lucene.queries.spans.";
+/// `SpanMultiTermQueryWrapper.FrequentTermsSpanBooleanQueryRewrite`.
+const FREQUENT_TERMS: &str = "SpanMultiTermQueryWrapper$FrequentTermsSpanBooleanQueryRewrite";
 const PAYLOADS_PKG: &str = "org.apache.lucene.queries.payloads.";
 
 fn spans_class(name: &str) -> String {
@@ -332,6 +337,59 @@ pub fn registry() -> Registry {
         Ok(span_value(Arc::new(SpanMultiTermQueryWrapper::new(
             a[0].get::<Arc<dyn MultiTermQuery>>(),
         ))))
+    });
+    r.call_fn(
+        &spans_class("SpanMultiTermQueryWrapper"),
+        "setRewriteMethod",
+        1,
+        |recv, a| {
+            let method: Arc<dyn SpanRewriteMethod> =
+                Arc::new(a[0].get::<FrequentTermsSpanBooleanQueryRewrite>());
+            recv.with_mut(|q: &mut Arc<dyn Query>| {
+                let mut wrapper = q
+                    .as_any()
+                    .downcast_ref::<SpanMultiTermQueryWrapper>()
+                    .unwrap_or_else(|| harness_fail("no SpanMultiTermQueryWrapper".to_string()))
+                    .clone();
+                wrapper.set_rewrite_method(method);
+                *q = span_value(Arc::new(wrapper)).as_query();
+            });
+            Ok(Value::Null)
+        },
+    );
+    let frequent = spans_class(FREQUENT_TERMS);
+    {
+        let class = frequent.clone();
+        r.new_fn(&frequent, 1, move |a| {
+            Ok(Value::object(
+                &class,
+                FrequentTermsSpanBooleanQueryRewrite::new(a[0].as_int()),
+            ))
+        });
+    }
+    {
+        let class = frequent.clone();
+        r.new_fn(&frequent, 2, move |a| {
+            Ok(Value::object(
+                &class,
+                FrequentTermsSpanBooleanQueryRewrite::with_order(
+                    a[0].as_int(),
+                    a[1].get::<Arc<dyn ScoreTermOrder>>(),
+                ),
+            ))
+        });
+    }
+    r.field_fn(&frequent, "DF_ORDER", || {
+        Value::object(
+            "java.util.Comparator",
+            FrequentTermsSpanBooleanQueryRewrite::df_order(),
+        )
+    });
+    r.field_fn(&frequent, "DF_THEN_TTF_ORDER", || {
+        Value::object(
+            "java.util.Comparator",
+            FrequentTermsSpanBooleanQueryRewrite::df_then_ttf_order(),
+        )
     });
 
     // queries.payloads
@@ -853,4 +911,15 @@ pub fn perturb(dump: &str, header: &str, prefix: &str) -> String {
     }
     assert!(done, "record `{header}` has a `{prefix}` line to perturb");
     out
+}
+
+/// `new FrequentTermsSpanBooleanQueryRewrite(maxSize[, order])`, `order` the
+/// name of one of its constants.
+pub fn frequent_terms(max_size: i32, order: Option<&str>) -> String {
+    let class = spans_class(FREQUENT_TERMS);
+    let size = format!("i:{max_size}");
+    match order {
+        None => expr("new", &[&class, &size]),
+        Some(order) => expr("new", &[&class, &size, &expr("field", &[&class, order])]),
+    }
 }

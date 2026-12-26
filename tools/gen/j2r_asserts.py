@@ -30,7 +30,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-JAVA_ROOT = Path("/tmp/lucene1050/lucene/core/src/java/org/apache/lucene")
+JAVA_ROOT = Path("/tmp/lucene1061/lucene/core/src/java/org/apache/lucene")
 RUST_ROOT = Path("src")
 KEYWORDS = {"if", "for", "while", "switch", "catch", "synchronized", "return", "new", "else", "try"}
 RUST_ASSERT = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*\(")

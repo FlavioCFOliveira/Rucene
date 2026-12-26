@@ -13,7 +13,7 @@ use crate::index::SegmentCommitInfo;
 ///
 /// Equivalent to `org.apache.lucene.internal.tests.IndexWriterAccess`.
 ///
-/// # Divergences from Lucene 10.5.0
+/// # Divergences from Lucene 10.6.1
 ///
 /// * **`newest_segment` returns an owned value.** Java hands back the live
 ///   `SegmentCommitInfo` the writer holds; Rust cannot lend it out past the

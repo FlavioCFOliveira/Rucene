@@ -47,7 +47,7 @@ const POSTINGS_PRE_PROCESS_THRESHOLD: i32 = 512;
 /// of the most costly terms while rewriting the remaining terms into a filter
 /// bit set.
 ///
-/// **Divergence from Lucene 10.5.0.** As with
+/// **Divergence from Lucene 10.6.1.** As with
 /// [`MultiTermQueryConstantScoreWrapper`](crate::search::MultiTermQueryConstantScoreWrapper),
 /// Java's type parameter over the wrapped query's class is erased at run time
 /// and is replaced here by the erased `Arc<dyn MultiTermQuery>`.
@@ -308,7 +308,12 @@ impl RewriteInner for BlendedRewrite {
             let scorer = wrap_with_dummy_scorer(disi);
             subs.push(DisiWrapper::new(scorer, false));
         }
-        let scorer = wrap_with_dummy_scorer(other_terms.build()?.iterator()?);
+        let scorer = wrap_with_dummy_scorer(
+            other_terms
+                .build()?
+                .iterator()?
+                .ok_or_else(crate::error::LuceneError::null_pointer)?,
+        );
         subs.push(DisiWrapper::new(scorer, false));
 
         Ok(WeightOrDocIdSetIterator::Iterator(Box::new(

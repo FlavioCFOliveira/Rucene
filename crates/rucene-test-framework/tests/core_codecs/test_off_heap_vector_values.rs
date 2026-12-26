@@ -175,7 +175,7 @@ impl IndexInput for CountingIndexInput {
         Ok(())
     }
 
-    /// **Divergence.** Java returns `null` (`TestOffHeapVectorValues.java:115`);
+    /// **Divergence.** Java returns `null` (`TestOffHeapVectorValues.java:117-118`);
     /// Rucene's `slice` returns an input, so it reports the `null` as an
     /// `IllegalStateException`. The test never slices the input.
     fn slice(

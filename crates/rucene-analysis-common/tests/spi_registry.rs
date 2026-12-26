@@ -24,21 +24,24 @@
 //!   a stub that reuses a name already taken (`LowerCase`) does not replace
 //!   the first registration, and an invalid name fails the reload without
 //!   changing the registry (`AnalysisSPILoader.reload`).
-//! * The registry equals Lucene 10.5.0's on the class path `lucene-core` +
+//! * The registry equals Lucene 10.6.1's on the class path `lucene-core` +
 //!   `lucene-analysis-common`: the same names, each resolved to the same
 //!   class (`AnalysisOracle.java --spi`). Lucene's `availableServices()` is a
 //!   `Set.copyOf`, whose iteration order is salted per JVM, so names are
-//!   compared as sets.
+//!   compared as sets; the order is that of the service files of the
+//!   `lucene-analysis-common` jar, compared line by line.
 //!
 //! The stubs' names (`RuceneStub…`) are left out of the comparison with
-//! Lucene, so the tests hold in any order within one process.
+//! Lucene, so the tests hold in any order within one process; one lock
+//! ([`registry_lock`]) keeps them from running at the same time.
 
 mod analysis_oracle;
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::collections::BTreeSet;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use analysis_oracle::{ensure_spi, java_errors, run_java};
+use analysis_oracle::jvm_fixture::LUCENE_10_6_1;
+use analysis_oracle::{ensure_spi, fixture, java_errors, run_java_file_on};
 use rucene::analysis::factories::{
     available_char_filters, available_token_filters, available_tokenizers, char_filter_for_name,
     char_filter_lookup_class, reload_char_filters, reload_token_filters, reload_tokenizers,
@@ -50,12 +53,14 @@ use rucene::analysis::standard::StandardTokenizerLogic;
 use rucene::analysis::{CharReader, TokenStream, Tokenizer};
 use rucene::error::{LuceneError, Result};
 use rucene::util::attribute::AttributeFactory;
+use rucene::util::extra::Version;
+use rucene::util::java_collections::JavaHashMap;
 use rucene::util::resource_loader::{ClassLoader, ServiceProvider};
 use rucene_analysis_common::spi;
 
 /// `Unknown parameters: …` when a stub is given more than
 /// `luceneMatchVersion`.
-fn no_unknown(args: &HashMap<String, String>) -> Result<()> {
+fn no_unknown(args: &JavaHashMap<String>) -> Result<()> {
     if args.is_empty() {
         Ok(())
     } else {
@@ -230,6 +235,16 @@ fn stub_class_loader() -> &'static Arc<ClassLoader> {
     &LOADER
 }
 
+/// Held by every test that reads or changes the registry, which is one per
+/// process: a test that compares it before and after a call must not see
+/// another test's reload.
+fn registry_lock() -> MutexGuard<'static, ()> {
+    static REGISTRY: Mutex<()> = Mutex::new(());
+    // The lock guards no data: a test that failed while it held it leaves
+    // nothing inconsistent.
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Reloads the three registries from the stub loader.
 fn reload_stubs() {
     reload_char_filters(stub_class_loader()).expect("reload the char filters");
@@ -237,13 +252,17 @@ fn reload_stubs() {
     reload_token_filters(stub_class_loader()).expect("reload the token filters");
 }
 
-fn version_args() -> HashMap<String, String> {
-    HashMap::from([("luceneMatchVersion".to_string(), "10.5.0".to_string())])
+fn version_args() -> JavaHashMap<String> {
+    JavaHashMap::from_iter([(
+        "luceneMatchVersion".to_string(),
+        Version::LATEST.to_string(),
+    )])
 }
 
 /// The stubs are found through every entry point, by any letter case.
 #[test]
 fn stub_factories_are_found_through_the_core_entry_points() {
+    let _registry = registry_lock();
     ensure_spi();
     reload_stubs();
 
@@ -310,6 +329,7 @@ fn stub_factories_are_found_through_the_core_entry_points() {
 /// replaces `lowercase` nor adds a second name.
 #[test]
 fn a_duplicate_name_keeps_the_first_registration() {
+    let _registry = registry_lock();
     ensure_spi();
     reload_stubs();
     assert_eq!(
@@ -329,6 +349,7 @@ fn a_duplicate_name_keeps_the_first_registration() {
 /// An unknown name fails as `AnalysisSPILoader.lookupClass` does.
 #[test]
 fn an_unknown_name_is_an_illegal_argument() {
+    let _registry = registry_lock();
     ensure_spi();
     for error in [
         tokenizer_lookup_class("noSuchTokenizer")
@@ -350,6 +371,7 @@ fn an_unknown_name_is_an_illegal_argument() {
 /// which leaves the registry as it was.
 #[test]
 fn an_invalid_name_fails_the_reload_and_changes_nothing() {
+    let _registry = registry_lock();
     ensure_spi();
     let bad = ClassLoader::with_services(
         "rucene-analysis-common-bad-name",
@@ -373,16 +395,22 @@ fn an_invalid_name_fails_the_reload_and_changes_nothing() {
     assert_eq!(before, after);
 }
 
-/// The registry, stubs left out, equals Lucene 10.5.0's: the same names
-/// (130 factories of the module plus `lucene-core`'s `standard` tokenizer),
-/// each resolved to the same class.
+/// The registry, stubs left out, equals Lucene 10.6.1's: the same names
+/// (134 factories of the module plus `lucene-core`'s `standard` tokenizer),
+/// each resolved to the same class; and the module's providers stand in the
+/// order of its service files.
 #[test]
 fn the_registry_matches_lucene() {
+    let _registry = registry_lock();
     ensure_spi();
-    let (ok, stdout, stderr) = run_java(&["--spi"]);
+    let (ok, stdout, stderr) = run_java_file_on(LUCENE_10_6_1, &fixture(), &["--spi"]);
     assert!(ok, "AnalysisOracle --spi failed:\n{}", java_errors(&stderr));
-    let java: BTreeSet<String> = stdout.lines().map(str::to_string).collect();
-    assert_eq!(java.len(), 5 + 14 + 112, "Lucene lists every factory");
+    let java: BTreeSet<String> = stdout
+        .lines()
+        .filter(|l| !l.starts_with("order "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(java.len(), 6 + 14 + 115, "Lucene lists every factory");
 
     let mut rust = BTreeSet::new();
     for name in available_char_filters() {
@@ -404,4 +432,29 @@ fn the_registry_matches_lucene() {
         missing.is_empty() && extra.is_empty(),
         "registry differs from Lucene's:\nonly in Lucene: {missing:#?}\nonly in Rucene: {extra:#?}"
     );
+
+    // the service files, in order
+    let java: Vec<String> = stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("order "))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(java.len(), 134, "every provider of the module");
+    let mut rust = Vec::new();
+    for kind in [
+        "CharFilterFactory",
+        "TokenizerFactory",
+        "TokenFilterFactory",
+    ] {
+        let service = format!("org.apache.lucene.analysis.{kind}");
+        for provider in spi::class_loader().get_resources(&service) {
+            // `lucene-core`'s own provider comes from the parent loader
+            if provider.class_name()
+                != "org.apache.lucene.analysis.standard.StandardTokenizerFactory"
+            {
+                rust.push(format!("{kind} {}", provider.class_name()));
+            }
+        }
+    }
+    assert_eq!(rust, java, "the order of the service files");
 }

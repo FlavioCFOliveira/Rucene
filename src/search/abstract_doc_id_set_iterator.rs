@@ -15,7 +15,7 @@ use crate::search::doc_id_set_iterator::DocIdSetIterator;
 /// `final docID()` returning it. Extending it — rather than tracking the doc ID
 /// ad hoc — reduces the polymorphism of call sites to `docID()`.
 ///
-/// **Divergence from Lucene 10.5.0.** Rust has no implementation inheritance,
+/// **Divergence from Lucene 10.6.1.** Rust has no implementation inheritance,
 /// so the base class becomes a field an implementation embeds: hold an
 /// `AbstractDocIdSetIterator`, keep it up to date from `next_doc`/`advance`,
 /// and implement `doc_id()` as [`Self::doc_id`]. The state and its contract are
@@ -87,7 +87,7 @@ impl std::fmt::Debug for FilterDocIdSetIterator {
 }
 
 impl DocIdSetIterator for FilterDocIdSetIterator {
-    /// Java tests `instanceof FilterDocIdSetIterator` (`TestScorerUtil.java:76`).
+    /// Java tests `instanceof FilterDocIdSetIterator` (`TestScorerUtil.java:79`).
     fn disi_as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }

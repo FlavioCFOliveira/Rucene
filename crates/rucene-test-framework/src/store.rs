@@ -141,6 +141,9 @@ macro_rules! forward_mock_index_input {
             ) -> rucene::error::Result<()> {
                 self.inner.update_io_context(context)
             }
+            fn is_efficient_for(&self, context: &dyn rucene::store::IOContext) -> bool {
+                self.inner.is_efficient_for(context)
+            }
             fn is_loaded(&self) -> Option<bool> {
                 self.inner.is_loaded()
             }

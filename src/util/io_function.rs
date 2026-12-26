@@ -1,7 +1,7 @@
 //! Fallible functional interfaces and iterator helpers ported from
 //! `org.apache.lucene.util`.
 //!
-//! | Rucene | Apache Lucene Core 10.5.0 |
+//! | Rucene | Apache Lucene Core 10.6.1 |
 //! | --- | --- |
 //! | [`IOSupplier`] | `IOSupplier<T>` |
 //! | [`IOBooleanSupplier`] | `IOBooleanSupplier` |
@@ -127,7 +127,7 @@ where
 ///
 /// Port of `org.apache.lucene.util.FilterIterator`.
 ///
-/// **Divergence from Lucene 10.5.0.** Java's class is abstract, with
+/// **Divergence from Lucene 10.6.1.** Java's class is abstract, with
 /// `predicateFunction` supplied by the subclass, and a closure is the natural
 /// way to supply the predicate, so this is a concrete type parameterised by
 /// one. Java's `remove()` throws `UnsupportedOperationException`; Rust's

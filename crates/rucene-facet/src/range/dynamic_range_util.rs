@@ -211,7 +211,11 @@ impl SegmentTask {
 
     /// Equivalent to `call()`.
     fn call(&self) -> Result<()> {
-        let mut matching_parent_docs_itr = self.matching_docs.bits.iterator()?;
+        let mut matching_parent_docs_itr = self
+            .matching_docs
+            .bits
+            .iterator()?
+            .ok_or_else(rucene::error::LuceneError::null_pointer)?;
         let mut field_value =
             Arc::clone(&self.field_value_source).get_values(&self.matching_docs.context, None)?;
         let mut weight_value =

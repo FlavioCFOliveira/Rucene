@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TempPathResource`
-//! (randomizedtesting 2.8.1, `TempPathResource.java`).
+//! (randomizedtesting 2.9.2, `TempPathResource.java`).
 
 use std::path::{Path, PathBuf};
 

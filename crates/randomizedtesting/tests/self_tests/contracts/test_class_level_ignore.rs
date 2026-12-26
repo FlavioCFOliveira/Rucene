@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.contracts.TestClassLevelIgnore`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): class-level `@Ignore`.
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): class-level `@Ignore`.
 
 use std::sync::{Arc, LazyLock};
 

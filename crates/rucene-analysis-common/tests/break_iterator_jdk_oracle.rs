@@ -74,12 +74,9 @@ fn oracle_source() -> PathBuf {
     )
 }
 
-/// A Lucene 10.5.0 jar of the local Maven repository.
+/// The jar of `artifact` in the default oracle version.
 fn lucene_jar(artifact: &str) -> PathBuf {
-    let home = std::env::var("HOME").expect("HOME is set");
-    Path::new(&home).join(format!(
-        ".m2/repository/org/apache/lucene/{artifact}/10.5.0/{artifact}-10.5.0.jar"
-    ))
+    jvm_fixture::jar(jvm_fixture::DEFAULT_LUCENE, artifact)
 }
 
 /// Runs `BreakIteratorOracle.java` with `args`; its stdout.
@@ -451,7 +448,7 @@ fn multilingual_sentences(r: &JdkRandom, n: usize) -> Vec<Vec<u16>> {
         .collect()
 }
 
-/// Lucene 10.5.0's Thai test texts (`TestThaiAnalyzer`,
+/// Lucene 10.6.1's Thai test texts (`TestThaiAnalyzer`,
 /// `TestThaiTokenizerFactory`).
 const LUCENE_THAI_TEXTS: &[&str] = &[
     "การที่ได้ต้องแสดงว่างานดี",

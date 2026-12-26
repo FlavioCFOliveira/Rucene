@@ -1,5 +1,5 @@
 //! Port of `com.carrotsearch.randomizedtesting.TestExpected`
-//! (randomized-runner 2.8.1 test sources, Apache-2.0): `@Test(expected)`.
+//! (randomized-runner 2.9.2 test sources, Apache-2.0): `@Test(expected)`.
 
 use std::sync::{Arc, LazyLock};
 

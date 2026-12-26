@@ -206,9 +206,10 @@ impl BrowserSupplier {
 impl index_dictionary::BrowserSupplier for BrowserSupplier {
     fn get(&self) -> Result<Box<dyn index_dictionary::Browser>> {
         let dictionary = {
-            let mut state = self.state.lock().map_err(|_| {
-                LuceneError::illegal_state("the dictionary supplier's lock is poisoned")
-            })?;
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match &state.dictionary {
                 Some(dictionary) => Arc::clone(dictionary),
                 None => {

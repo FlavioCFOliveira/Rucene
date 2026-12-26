@@ -433,12 +433,7 @@ fn float_to_int_bits(value: f32) -> u32 {
 fn float_arrays_equal(a: &Option<Vec<f32>>, b: &Option<Vec<f32>>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| float_to_int_bits(*x) == float_to_int_bits(*y))
-        }
+        (Some(a), Some(b)) => crate::util::java_collections::java_arrays_equals_floats(a, b),
         _ => false,
     }
 }
@@ -635,7 +630,7 @@ impl ScorerSupplier for LogOddsFusionScorerSupplier {
     }
 
     fn cost(&self) -> i64 {
-        // **Divergence from Lucene 10.5.0.** Java memoises the sum in a mutable
+        // **Divergence from Lucene 10.6.1.** Java memoises the sum in a mutable
         // field read from `cost()`. `ScorerSupplier::cost` takes `&self` in this
         // port, so the sum is recomputed; `ScorerSupplier::cost` is documented
         // as costly and is called sparingly, and the value is the same.
