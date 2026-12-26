@@ -24,6 +24,7 @@ use crate::index::point_values::Relation;
 use crate::index::{DocValuesType, IndexableField, IndexableFieldType};
 use crate::search::Query;
 use crate::store::{DataInput, DataOutput};
+use crate::util::java_math;
 use crate::util::selector::{intro_select, PivotOps};
 use crate::util::BytesRef;
 
@@ -364,7 +365,7 @@ impl TreeNode {
             TriangleType::Line => {
                 let bx = encoder.decode_x(t.b_x);
                 let by = encoder.decode_y(t.b_y);
-                let length = (ax - bx).hypot(ay - by);
+                let length = java_math::hypot(ax - bx, ay - by);
                 // Weighted by length.
                 (
                     0.5 * (ax + bx) * length,
@@ -1993,6 +1994,47 @@ shape_doc_values_field_delegates!(
 mod tests {
     use super::*;
     use crate::error::LuceneErrorKind;
+
+    /// The length of a line is that of `ShapeDocValues.TreeNode` in Lucene
+    /// 10.6.1. The bits are those of the private Java field; the `hypot` of the
+    /// platform gives other ones for every line here.
+    #[test]
+    fn line_lengths_equal_lucene() {
+        for ([a_x, a_y, b_x, b_y], bits) in [
+            (
+                [289_763_000, 223_906_000, -1_786_254_000, -338_350_000],
+                0x4065_f322_8023_c0ec_u64,
+            ),
+            (
+                [440_597_000, 1_674_214_000, -213_029_000, 1_041_594_000],
+                0x404e_6ea2_7101_bbee,
+            ),
+            (
+                [-1_463_367_000, 1_654_619_000, -1_661_243_000, 1_644_828_000],
+                0x4030_9741_ef8e_57e7,
+            ),
+            (
+                [-1_483_597_000, -1_571_327_000, -399_070_000, 1_292_204_000],
+                0x4062_d1a5_a5e6_4bc9,
+            ),
+            (
+                [273_809_000, -1_406_152_000, -1_050_434_000, 2_076_007_000],
+                0x4066_eb38_f84b_bdcb,
+            ),
+            (
+                [-257_331_000, 1_859_853_000, -995_432_000, -1_009_941_000],
+                0x4060_e806_eba9_02a1,
+            ),
+        ] {
+            let mut t = DecodedTriangle {
+                triangle_type: TriangleType::Line,
+                ..DecodedTriangle::default()
+            };
+            t.set_values(a_x, a_y, true, b_x, b_y, true, a_x, a_y, true);
+            let node = TreeNode::new(t, ShapeCoordinateSystem::Geographic).unwrap();
+            assert_eq!(node.length.to_bits(), bits, "{t:?}");
+        }
+    }
 
     /// A value that ends inside its header fails as `ByteArrayDataInput`'s
     /// `bytes[pos++]` does, with an `ArrayIndexOutOfBoundsException` that

@@ -524,6 +524,13 @@ Defects of the port itself, which Lucene does not have:
   last digit for exponents such as -25 or 33. It now computes the power. #890.
 * **Rounding in `OptimizedScalarQuantizer`:** a value beyond the range of a `long`
   now becomes the nearest `long`, as `Math.round` returns. #890.
+* **`acos`, `hypot` and `log1p`** now return the bits of Java where Lucene calls
+  them: the C library of the platform rounds them differently. This corrects the
+  last digit of `Rectangle::axis_lat` and of the angles that the tessellator
+  compares, and the centroid that a shape doc value stores for a line. The
+  log-odds queries use the same `log1p`, with unchanged scores. `java_math` has
+  two new functions, `log1p` and `hypot` (`tests/java_math_callers.rs`,
+  `tests/java_math_oracle.rs`). #890.
 * **A closed `FSDirectory`** rejected `delete_file` and `get_pending_deletions`;
   Lucene checks that the directory is open in neither
   (`tests/core_contracts.rs`). #850.

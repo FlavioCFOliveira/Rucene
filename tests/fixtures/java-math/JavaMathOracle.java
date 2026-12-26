@@ -197,5 +197,11 @@ public class JavaMathOracle {
     unary(10, "exp", seed, n, StrictMath::exp, Math::exp);
     unary(11, "tanh", seed, n, StrictMath::tanh, Math::tanh);
     unary(12, "log", seed, n, StrictMath::log, Math::log);
+    unary(13, "log1p", seed, n, StrictMath::log1p, Math::log1p);
+    binary(14, "hypot", seed, n, false, StrictMath::hypot, Math::hypot);
+    // Small operands, down to the subnormal ones.
+    binary(15, "hypotSmall", seed, n, false,
+        (x, y) -> StrictMath.hypot(x * 0x1p-1040, y * 0x1p-1040),
+        (x, y) -> Math.hypot(x * 0x1p-1040, y * 0x1p-1040));
   }
 }

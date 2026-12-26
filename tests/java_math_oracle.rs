@@ -17,7 +17,7 @@
 
 //! Portability test of `rucene::util::strict_math` and
 //! `rucene::util::java_math` (rmp #628; `exp` and `tanh`, rmp #647;
-//! `log`, rmp #782): over the edge cases and 1,000,000 seeded inputs per function, every [`StrictMath`] function equals JDK 25
+//! `log`, rmp #782; `log1p` and `hypot`, rmp #890): over the edge cases and 1,000,000 seeded inputs per function, every [`StrictMath`] function equals JDK 25
 //! `java.lang.StrictMath`, and every `java_math` function equals
 //! `java.lang.Math` under `-XX:-UseLibmIntrinsic` (the divergence
 //! `java_math` declares), bit for bit (`NaN`s compared as
@@ -288,6 +288,10 @@ fn check(oracle: &Oracle, name: &str, side: &str, rust: &[String]) {
 fn strict_math_and_java_math_equal_the_jdk() {
     let oracle = oracle();
 
+    let small = |f: fn(f64, f64) -> f64| {
+        let scale = f64::from_bits(1 << 34); // 0x1p-1040
+        binary(15, false, move |x, y| f(x * scale, y * scale))
+    };
     // StrictMath: every function, against java.lang.StrictMath.
     check(&oracle, "sin", "StrictMath", &unary(0, StrictMath::sin));
     check(&oracle, "cos", "StrictMath", &unary(1, StrictMath::cos));
@@ -317,6 +321,24 @@ fn strict_math_and_java_math_equal_the_jdk() {
     check(&oracle, "exp", "StrictMath", &unary(10, StrictMath::exp));
     check(&oracle, "tanh", "StrictMath", &unary(11, StrictMath::tanh));
     check(&oracle, "log", "StrictMath", &unary(12, StrictMath::log));
+    check(
+        &oracle,
+        "log1p",
+        "StrictMath",
+        &unary(13, StrictMath::log1p),
+    );
+    check(
+        &oracle,
+        "hypot",
+        "StrictMath",
+        &binary(14, false, StrictMath::hypot),
+    );
+    check(
+        &oracle,
+        "hypotSmall",
+        "StrictMath",
+        &small(StrictMath::hypot),
+    );
 
     // java_math: every function, against java.lang.Math (without the LIBM
     // intrinsics).
@@ -343,4 +365,12 @@ fn strict_math_and_java_math_equal_the_jdk() {
     check(&oracle, "exp", "Math", &unary(10, java_math::exp));
     check(&oracle, "tanh", "Math", &unary(11, java_math::tanh));
     check(&oracle, "log", "Math", &unary(12, java_math::log));
+    check(&oracle, "log1p", "Math", &unary(13, java_math::log1p));
+    check(
+        &oracle,
+        "hypot",
+        "Math",
+        &binary(14, false, java_math::hypot),
+    );
+    check(&oracle, "hypotSmall", "Math", &small(java_math::hypot));
 }

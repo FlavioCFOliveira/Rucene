@@ -1337,7 +1337,7 @@ impl Rectangle {
             l1 + PIO2
         };
 
-        let mut l2 = (l1.cos() / r.cos()).acos();
+        let mut l2 = java_math::acos(l1.cos() / r.cos());
         debug_assert!(!l2.is_nan());
 
         // now adjust back to range [-pi/2, pi/2], ie latitude in radians

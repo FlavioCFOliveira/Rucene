@@ -22,6 +22,7 @@
 use crate::error::{LuceneError, Result};
 use crate::geo::encoding::{GeoEncodingUtils, GeoUtils, WindingOrder, XYEncodingUtils};
 use crate::geo::geometry::{Point, Polygon, XYPolygon};
+use crate::util::java_math;
 use crate::util::BitUtil;
 use std::fmt;
 
@@ -1480,7 +1481,7 @@ impl Tessellation {
         let dot_product = ax * cx + ay * cy;
         let a_length = (ax * ax + ay * ay).sqrt();
         let b_length = (cx * cx + cy * cy).sqrt();
-        (dot_product / (a_length * b_length)).acos()
+        java_math::acos(dot_product / (a_length * b_length))
     }
 
     /// David Eberly's algorithm for finding a bridge between a hole and the
@@ -2424,6 +2425,46 @@ mod tests {
                 -10050987923893
             ]
         );
+    }
+
+    /// `Tessellator.angle` returns the angle of Lucene 10.6.1. The bits are those
+    /// of the private Java method; the `acos` of the platform gives other ones
+    /// for every angle here.
+    #[test]
+    fn angles_equal_lucene() {
+        for (points, bits) in [
+            (
+                [-17.0, 14.0, -16.0, 14.5, 3.5, 13.0],
+                0x4004_cf33_dec5_e9e0_u64,
+            ),
+            (
+                [-16.5, -17.0, 3.5, -2.0, -12.0, 16.0],
+                0x3ff8_0de0_a413_9812,
+            ),
+            ([8.0, -7.0, 15.0, 13.0, 14.0, 16.0], 0x4003_dd86_ce8a_2082),
+            ([-5.5, 2.0, 14.0, -12.0, 17.0, 9.0], 0x3ff1_70bb_87b4_c69e),
+            (
+                [20.0, -9.5, -12.0, -15.0, -16.0, -19.0],
+                0x4004_3614_9117_0df8,
+            ),
+            ([7.5, 16.0, 19.0, -5.0, 20.0, -6.0], 0x4006_db8f_cdac_91aa),
+            ([9.0, -14.0, 3.0, 1.0, -8.0, 9.5], 0x4004_df9f_b16c_5fa8),
+            (
+                [-6.0, -15.0, -8.0, -13.5, -17.5, 13.0],
+                0x4004_77d7_4c7c_65fa,
+            ),
+        ] {
+            let [ax, ay, bx, by, cx, cy] = points;
+            let mut t = Tessellation::new();
+            let mut last = None;
+            for i in 0..3 {
+                last = Some(
+                    t.insert_node(&[ax, bx, cx], &[ay, by, cy], i, i, last, true)
+                        .unwrap(),
+                );
+            }
+            assert_eq!(t.angle(0, 1, 2).to_bits(), bits, "{points:?}");
+        }
     }
 
     /// A 100-vertex polygon takes the Morton-ordered path (more than
