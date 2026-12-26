@@ -94,6 +94,8 @@ fn run_jvm(class: &str, source: &str, args: &[String]) -> String {
     let output = jvm_fixture::launch(
         Command::new("java")
             .current_dir(work.path())
+            // Java decodes its arguments in the encoding of the locale.
+            .env("LC_ALL", "C.UTF-8")
             .arg(format!("-Djava.io.tmpdir={}", work.path().display()))
             .arg("-Xmx512m")
             .arg("-cp")

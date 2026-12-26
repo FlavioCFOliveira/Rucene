@@ -1077,6 +1077,7 @@ impl TransliteratorRegistry {
     ///
     /// Lookup sequence for ss_SS_SSS-tt_TT_TTT/v:
     ///
+    /// ```text
     ///   ss_SS_SSS-tt_TT_TTT/v -- in hashtable
     ///   ss_SS_SSS-tt_TT_TTT/v -- in ss_SS_SSS (no fallback)
     ///
@@ -1086,6 +1087,7 @@ impl TransliteratorRegistry {
     ///     ss_SS-t/*
     ///     ss-t/*
     ///     sscript-t/*
+    /// ```
     ///
     /// Here * matches the first variant listed.
     ///
